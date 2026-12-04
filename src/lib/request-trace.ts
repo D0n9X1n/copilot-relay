@@ -8,6 +8,7 @@ import { createUpstreamDeadline } from "./deadline"
 import { sameFile, sameOpenedFile } from "./file-identity"
 import { log, registerLogSecret } from "./log"
 import { formatLogDate, paths } from "./paths"
+import { credentialPattern } from "./redact"
 import type { RuntimeState } from "./state"
 import { appVersion } from "./version"
 
@@ -48,7 +49,6 @@ export const markDiscardedResponse = (response: Response): void => {
   }
 }
 
-const credentialPattern = /(?:gh[pousr]_|github_pat_|sk-|eyJ)[A-Za-z0-9_-]+/
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 
 // Node defines no O_NOFOLLOW on Windows.

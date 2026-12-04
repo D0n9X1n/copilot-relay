@@ -123,7 +123,7 @@ export async function applyClaudeConfig(
     const seen = new Set(options.flatMap((row) => isRecord(row) && typeof row.model === "string" ? [keyOf(row.model)] : []))
     for (const model of optionalModels) {
       const key = keyOf(model)
-      if (!seen.has(key)) {
+      if (key.trim() !== "" && !seen.has(key)) {
         options.push({ model })
         seen.add(key)
       }

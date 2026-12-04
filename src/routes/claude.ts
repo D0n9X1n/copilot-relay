@@ -37,8 +37,9 @@ import {
 } from "~/claude/web-search"
 import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
 import type { ProxyEnv } from "~/lib/config"
-import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
+import { HTTPError, ModelCapabilityError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
+import { credentialPattern, redactedMarker } from "~/lib/redact"
 import { printableCell } from "~/lib/terminal"
 import { getRequestReasoningEffort, getSlotModelIds, normalizeCopilotModelId, routeModelSlot, slotModelId } from "~/lib/models"
 import { getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
@@ -68,19 +69,46 @@ const createTokenCountModel = (modelId: string, tokenizer = "o200k_base"): Token
   id: modelId,
 })
 
-const modelErrorResponse = (model: string, text: string, status: number, headers?: Headers): Response => {
-  const label = `model=${printableCell(model)}`
-  try {
-    const body = JSON.parse(text)
-    if (typeof body?.error?.message === "string") {
-      body.error.message += ` (${label})`
-      return Response.json(body, { status, headers })
+const errorHeaders = (response: Response): Headers => {
+  const headers = new Headers()
+  for (const name of ["content-type", "retry-after", "x-request-id", "x-github-request-id", "x-copilot-service-request-id"]) {
+    const value = response.headers.get(name)
+    if (value !== null) {
+      headers.set(name, value)
     }
-  } catch {
-    // Copilot can reject a model with a plain-text response.
   }
 
-  return Response.json({ type: "error", error: { type: "api_error", message: `Upstream request failed (${label}, HTTP ${status}).` } }, { status, headers })
+  return headers
+}
+
+const safeErrorText = (text: string): string => {
+  const value = printableCell(text)
+  return credentialPattern.test(value) ? redactedMarker : value
+}
+
+const safeModelLabel = (model: string): string => {
+  const label = safeErrorText(model)
+  return /^[\w.\[\]-]{1,128}$/.test(label) ? label : redactedMarker
+}
+
+const modelErrorResponse = (model: string, text: string, response: Response): Response => {
+  const label = `model=${safeModelLabel(model)}`
+  const message = `Upstream request failed (${label}, HTTP ${response.status}).`
+  const headers = errorHeaders(response)
+  headers.set("content-type", "application/json")
+  const init = { status: response.status, statusText: response.statusText, headers }
+  try {
+    const body = JSON.parse(text, (_key, value: unknown) => typeof value === "string" ? safeErrorText(value) : value)
+    if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+      const details = typeof body.error === "object" && body.error !== null && !Array.isArray(body.error) ? body.error : body
+      details.message = typeof details.message === "string" ? `${details.message} (${label})` : message
+      return Response.json(body, init)
+    }
+  } catch {
+    // A non-JSON upstream error can contain transport details that are not safe to return.
+  }
+
+  return Response.json({ type: "error", error: { type: "api_error", message } }, init)
 }
 
 const isNonStreamingResponse = (
@@ -666,23 +694,14 @@ claudeRoutes.post("/messages", async (c) => {
 
     log.error(`request_id=${requestId} ${error.message}`)
     // Decoded error bytes need fresh framing and must survive upstream-body cleanup.
-    const headers = new Headers()
-    for (const name of ["content-type", "retry-after", "x-request-id", "x-github-request-id", "x-copilot-service-request-id"]) {
-      const value = error.response.headers.get(name)
-      if (value !== null) {
-        headers.set(name, value)
-      }
-    }
-
-    if (optionalSlot) {
-      headers.set("content-type", "application/json")
-      return modelErrorResponse(upstreamModel, await error.response.text(), error.response.status, headers)
+    if (optionalSlot && error instanceof ModelCapabilityError) {
+      return modelErrorResponse(upstreamModel, await error.response.text(), error.response)
     }
 
     return new Response(await error.response.arrayBuffer(), {
       status: error.response.status,
       statusText: error.response.statusText,
-      headers,
+      headers: errorHeaders(error.response),
     })
   }
 
@@ -718,7 +737,7 @@ claudeRoutes.post("/messages", async (c) => {
         const errorEvent = translateErrorToClaudeErrorEvent(error)
         if (errorEvent.type === "error") {
           if (optionalSlot) {
-            errorEvent.error.message += ` (model=${printableCell(upstreamModel)})`
+            errorEvent.error.message += ` (model=${safeModelLabel(upstreamModel)})`
           }
 
           errorEvent.error.message += ` (request_id=${requestId})`
@@ -762,7 +781,7 @@ claudeRoutes.post("/messages", async (c) => {
       const text = await error.response.text().catch(() => "")
       c.set("requestErrorMessage", error.detail ?? text.slice(0, 240))
       if (optionalSlot) {
-        return modelErrorResponse(upstreamModel, text, error.response.status)
+        return modelErrorResponse(upstreamModel, text, error.response)
       }
 
       return new Response(text, {
@@ -772,6 +791,10 @@ claudeRoutes.post("/messages", async (c) => {
             error.response.headers.get("content-type") ?? "application/json",
         },
       })
+    }
+
+    if (optionalSlot) {
+      c.set("requestErrorModel", safeModelLabel(upstreamModel))
     }
 
     throw error

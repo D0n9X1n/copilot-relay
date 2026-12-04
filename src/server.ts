@@ -262,7 +262,9 @@ export const createServer = (config: ProxyConfig) => {
       error,
     })
     c.get("requestTrace")?.recordFailure("internal-error")
-    return c.json({ error: { message: `Internal server error (request_id=${c.get("requestId")})` } }, 500)
+    const model = c.get("requestErrorModel")
+    const context = model === undefined ? "" : `model=${model}, `
+    return c.json({ error: { message: `Internal server error (${context}request_id=${c.get("requestId")})` } }, 500)
   })
 
   app.get("/", (c) =>

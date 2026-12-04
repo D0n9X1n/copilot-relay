@@ -216,8 +216,8 @@ export const configuredSlots = (routing: ModelRoutingConfig): Array<[ModelSlot, 
 export const getSlotModelIds = (): Array<string> => {
   const seen = new Set<string>()
   return configuredSlots(getConfiguredModelRouting()).flatMap(([slot, configured]) => {
-    const id = slotModelId(slot)
-    if (seen.has(id)) {
+    const id = getPreparedSlots().wire[slot]!
+    if (id.trim() === "" || seen.has(id)) {
       return []
     }
 
@@ -245,16 +245,24 @@ export const routeModelSlot = (model: string): ModelSlot => {
     return "opusModel"
   }
 
-  if (slots.wire.geminiModel && requested.includes("gemini")) {
+  if (slots.wire.geminiModel !== undefined && requested.includes("gemini")) {
     return "geminiModel"
   }
 
-  return slots.wire.grokModel && requested.includes("grok") ? "grokModel" : "gptModel"
+  return slots.wire.grokModel !== undefined && requested.includes("grok") ? "grokModel" : "gptModel"
 }
 
 // A slot's ID in the current catalog's spelling. After discovery replaces the catalog it reads the
 // same slot again, so a chosen slot keeps its route and takes the refreshed spelling.
-export const slotModelId = (slot: ModelSlot): string => getPreparedSlots().wire[slot]!
+export const slotModelId = (slot: ModelSlot): string => {
+  const id = getPreparedSlots().wire[slot]!
+  if ((slot === "geminiModel" || slot === "grokModel") && id.trim() === "") {
+    const message = `${slot} has no upstream model ID after removing [1m].`
+    throw new HTTPError(message, Response.json({ type: "error", error: { type: "invalid_request_error", message } }, { status: 400 }))
+  }
+
+  return id
+}
 
 export const routeModelId = (model: string): string => slotModelId(routeModelSlot(model))
 

@@ -172,6 +172,23 @@ test("CLI setup appends missing optional choices once and leaves the user's sele
   assert.equal(await fs.readFile(settings, "utf8"), written)
 })
 
+test("CLI setup does not add a marker-only optional slot to the picker", async (t) => {
+  const { setupClaudeCodeCli } = await import("../../src/lib/client-setup")
+  const dir = process.env.CLAUDE_CONFIG_DIR!
+  await fs.mkdir(dir, { recursive: true })
+  const settings = path.join(dir, "settings.json")
+  t.after(() => fs.rm(settings, { force: true }))
+  const options = [{ model: "custom", label: "My default" }]
+  await fs.writeFile(settings, JSON.stringify({ model: "custom", modelPicker: { options } }))
+  await setupClaudeCodeCli({
+    appConfig: { gptModel: "main", opusModel: "other", geminiModel: "[1m]", grokModel: "[1M][1m]" } as never,
+    baseUrl: "http://127.0.0.1:4142",
+    catalog: undefined,
+    force: false,
+  })
+  assert.deepEqual(JSON.parse(await fs.readFile(settings, "utf8")).modelPicker.options, options)
+})
+
 test("Claude Code CLI setup reports a settings file it will not touch as a failure", async (t) => {
   const { setupClaudeCodeCli } = await import("../../src/lib/client-setup")
   const dir = process.env.CLAUDE_CONFIG_DIR!

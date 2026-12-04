@@ -37,6 +37,7 @@ export interface ProxyEnv {
   Variables: {
     config: ProxyConfig
     requestErrorMessage?: string
+    requestErrorModel?: string
     requestId: string
     requestTrace?: RequestTrace
   }

@@ -1,5 +1,5 @@
 import type { ProxyConfig } from "~/lib/config"
-import { HTTPError } from "~/lib/error"
+import { ModelCapabilityError } from "~/lib/error"
 import { isClaudeModelId } from "~/lib/models"
 import { getCachedCopilotModel } from "./models"
 
@@ -146,5 +146,5 @@ export function requireCopilotEndpoint(config: ProxyConfig, model: string) {
     },
   }, { status: 400 })
 
-  throw new HTTPError(message, response, message)
+  throw new ModelCapabilityError(message, response, message)
 }

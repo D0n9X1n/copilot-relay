@@ -23,6 +23,8 @@ const sensitiveOrigins = new Set<string>()
 /** Marker written in place of everything after the origin, and in place of a registered secret. */
 export const redactedMarker = "[redacted]"
 
+export const credentialPattern = /(?:gh[pousr]_|github_pat_|sk-|eyJ)[A-Za-z0-9_-]+/
+
 /**
  * ANSI escape sequences: CSI (`ESC [ … final`), OSC (`ESC ] … BEL/ST`), and the
  * two-byte Fe forms. Matched whole rather than stripping the ESC byte alone,

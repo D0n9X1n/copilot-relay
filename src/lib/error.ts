@@ -18,6 +18,8 @@ export class HTTPError extends Error {
   }
 }
 
+export class ModelCapabilityError extends HTTPError {}
+
 // A prompt over the model's input limit, reported as Anthropic's API reports it. Claude Code
 // recognizes the overflow only by this wording, and reads both counts from it.
 export class PromptTooLongError extends HTTPError {

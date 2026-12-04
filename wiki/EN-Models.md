@@ -39,7 +39,7 @@ and context window:
 copilot-relay models
 ```
 
-Set each enabled slot to the exact upstream ID you want. Startup checks and probes only `gptModel` and `opusModel` and stops if either is missing. A missing or blank optional value disables its slot. If Copilot rejects an enabled optional model, the request reports the model ID; it does not retry on GPT or stop the relay.
+Set each enabled slot to the exact upstream ID you want. Startup checks and probes only `gptModel` and `opusModel` and stops if either is missing. A missing or blank optional value disables its slot. A value made up of `[1m]` markers has no model ID. The relay omits it from `GET /v1/models`, and CLI setup does not add it to the picker. A request for that slot fails without contacting Copilot. If Copilot rejects an enabled optional model, the request reports the model ID; it does not retry on GPT or stop the relay.
 
 A config written by an earlier release may still have a `models:` line. It has no
 effect and its value is not checked; you can delete it.

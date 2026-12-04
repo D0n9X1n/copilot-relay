@@ -1,6 +1,6 @@
 import { publishCopilotModelCatalog, type ProxyConfig } from "~/lib/config"
 import { withUpstreamDeadline } from "~/lib/deadline"
-import { HTTPError } from "~/lib/error"
+import { HTTPError, ModelCapabilityError } from "~/lib/error"
 import { log } from "~/lib/log"
 import {
   normalizeCopilotModelId,
@@ -221,7 +221,7 @@ export function resolveModelReasoningEffort(
     },
   }, { status: 400 })
 
-  throw new HTTPError(message, response, message)
+  throw new ModelCapabilityError(message, response, message)
 }
 
 const parseStringArray = (value: unknown): string[] | undefined => {
