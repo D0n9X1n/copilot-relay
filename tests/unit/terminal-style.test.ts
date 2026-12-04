@@ -66,8 +66,8 @@ test("boldText and a heading's title are bold only with color on", () => {
   // SGR 22 ends bold alone, so a color around the bold text stays on.
   assert.equal(boldText("Copilot models", true), "\u001b[1mCopilot models\u001b[22m")
   assert.equal(boldText("Copilot models", false), "Copilot models")
-  assert.equal(heading("Copilot models", "35", true), "\u001b[1mCopilot models\u001b[22m · 35")
-  assert.equal(heading("Copilot models", "35"), "Copilot models · 35")
+  assert.equal(heading("Copilot models", "35", true, true), "\u001b[1mCopilot models\u001b[22m · 35")
+  assert.equal(heading("Copilot models", "35", false, true), "Copilot models · 35")
 })
 
 interface Row {

@@ -5,13 +5,16 @@ import { fileURLToPath } from "node:url"
 
 import {
   configurableReasoningEfforts,
+  defaultModelRouting,
   defaultReasoningEffort,
   isConfiguredReasoningEffort,
   type ConfiguredReasoningEffort,
 } from "~/lib/models"
 import {
+  assertFileSnapshotUnchanged,
   FileConflictError,
   readFileSnapshot,
+  sameFileSnapshot,
   writeFileSnapshot,
   type FileSnapshot,
 } from "~/lib/atomic-file"
@@ -24,14 +27,11 @@ export type LogLevelName = (typeof logLevels)[number]
 
 export interface AppConfig {
   apiKey: string
-  claudeSetup: boolean
-  codexSetup: boolean
   copilotBaseUrl: string
-  gptModel: string
   host: string
   logLevel: LogLevelName
   logRetentionDays: number
-  opusModel: string
+  models: string[]
   port: number
   thinkEffort: ConfiguredReasoningEffort
   upstreamTimeoutSeconds: number
@@ -50,14 +50,11 @@ export interface AppConfig {
  */
 const defaultConfig: AppConfig = {
   apiKey: "",
-  claudeSetup: true,
-  codexSetup: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
-  gptModel: "gpt-6.2-astra",
   host: "127.0.0.1",
   logLevel: "info",
   logRetentionDays: 3,
-  opusModel: "claude-opus-5.5",
+  models: [...defaultModelRouting.models],
   port: 4142,
   thinkEffort: defaultReasoningEffort,
   upstreamTimeoutSeconds: 180,
@@ -105,28 +102,6 @@ const normalizeClaudeUpstreamApi = (value: unknown): AppConfig["claudeUpstreamAp
   }
 
   throw new Error("Invalid claudeUpstreamApi: expected auto, messages, or chat-completions")
-}
-
-const normalizeBoolean = (value: unknown, name: string): boolean | undefined => {
-  if (value === undefined) {
-    return undefined
-  }
-
-  if (typeof value === "boolean") {
-    return value
-  }
-
-  if (typeof value === "string") {
-    if (value.toLowerCase() === "true") {
-      return true
-    }
-
-    if (value.toLowerCase() === "false") {
-      return false
-    }
-  }
-
-  throw new Error(`Invalid ${name}: expected true or false`)
 }
 
 const normalizeInteger = (
@@ -416,21 +391,6 @@ export const normalizeUpstreamTimeoutSeconds = (
   return timeout
 }
 
-const readStartupDocument = async (snapshot: FileSnapshot): Promise<string> => {
-  if (snapshot.raw !== null) {
-    return snapshot.raw
-  }
-
-  for (const legacyPath of paths.legacyConfigPaths) {
-    const legacy = await readFileSnapshot(legacyPath)
-    if (legacy.raw !== null) {
-      return legacy.raw
-    }
-  }
-
-  return readDefaultConfigTemplate()
-}
-
 const readDefaultConfigTemplate = async (): Promise<string> => {
   let currentDir = dirname(fileURLToPath(import.meta.url))
 
@@ -455,13 +415,9 @@ const readDefaultConfigTemplate = async (): Promise<string> => {
 
 const configAliases: Record<string, keyof AppConfig> = {
   api_key: "apiKey",
-  claude_setup: "claudeSetup",
-  codex_setup: "codexSetup",
   copilot_base_url: "copilotBaseUrl",
-  gpt_model: "gptModel",
   log_level: "logLevel",
   log_retention_days: "logRetentionDays",
-  opus_model: "opusModel",
   think_effort: "thinkEffort",
   upstream_proxy: "upstreamProxy",
   upstream_timeout_seconds: "upstreamTimeoutSeconds",
@@ -471,12 +427,20 @@ const configAliases: Record<string, keyof AppConfig> = {
 
 const configKeys = Object.keys(defaultConfig) as Array<keyof AppConfig>
 
-const retiredConfigKeys = new Set(["models"])
+const removedConfigKey = /^(gptModel|gpt_model|opusModel|opus_model|claudeSetup|claude_setup|codexSetup|codex_setup)[ \t]*:/m
 
-// This is deliberately a flat scalar subset, not a permissive partial YAML
-// parser. Quoted hashes stay literal; only whitespace-delimited hashes comment.
+// Only the whitelisted key names and their line numbers may reach the CLI, never config values.
+export class RemovedConfigKeysError extends Error {
+  constructor(locations: string[]) {
+    super(`Removed keys in config.yaml: ${locations.join(", ")}. Move config.yaml aside and run copilot-relay setup, or edit it manually: remove those keys and set models to an ordered block list.`)
+    this.name = "RemovedConfigKeysError"
+  }
+}
+
+// The only collection supported by this configuration is the ordered models block list.
+// Quoted hashes in scalar values stay literal; only whitespace-delimited hashes comment.
 const parseYamlScalar = (value: string): string => {
-  const trimmed = value.trim()
+  const trimmed = value.replace(/^[ \t]+|[ \t]+$/g, "")
   if (trimmed.startsWith("'")) {
     const match = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?[ \t]*$/.exec(trimmed)
     if (match) {
@@ -492,12 +456,12 @@ const parseYamlScalar = (value: string): string => {
       }
     }
   } else {
-    const plain = trimmed.replace(/(^|[ \t]+)#.*$/, "").trim()
+    const plain = trimmed.replace(/(^|[ \t]+)#.*$/, "")
 
     // A value that starts with one of these YAML indicators, or contains ": ", means something
     // other than a plain string to a full YAML parser, so it is rejected rather than read
     // differently here.
-    if (!/^[\[\]{},&*!>|%@`]/.test(plain) && !/:[ \t]/.test(plain)) {
+    if (!/^[\[\]{},&*!>|%@`]/.test(plain) && !/^[-?](?:[ \t]|$)|:(?:[ \t]|$)/.test(plain)) {
       return plain
     }
   }
@@ -505,21 +469,87 @@ const parseYamlScalar = (value: string): string => {
   throw new Error("Invalid config scalar: unsupported YAML syntax")
 }
 
-const parseConfigYaml = (content: string): Record<string, unknown> => {
+const invalidModels = "Invalid models: expected a nonempty block list of unique model IDs"
+const unsafeConfigText = /[\x00-\x08\x0a-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}\uFFFD]/u
+
+const modelSpelling = /^ *([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})(?:\[1[mM]\])* *$/
+
+const normalizeModels = (values: unknown): string[] => {
+  if (!Array.isArray(values) || !values.length) {
+    throw new Error(invalidModels)
+  }
+
+  const models = new Set<string>()
+  for (const value of values) {
+    // Validate before trimming or case folding, so a control or Unicode lookalike can't disappear.
+    const match = typeof value === "string" && modelSpelling.exec(value)
+    if (!match || unsafeConfigText.test(value)) {
+      throw new Error(invalidModels)
+    }
+
+    const id = match[1].toLowerCase()
+    if (models.has(id)) {
+      throw new Error(invalidModels)
+    }
+
+    models.add(id)
+  }
+
+  return [...models]
+}
+
+const listItem = /^( *)- +(.*)$/
+
+// The editor requests item line numbers; ordinary reads need only the parsed values.
+const parseConfigYaml = (document: string, itemLines?: number[]): Record<string, unknown> => {
+  // Ignore one leading UTF-8 BOM for parsing only. Editors use line numbers in the original bytes.
+  const content = document.startsWith("﻿") ? document.slice(1) : document
+  const lines = content.split(/\r?\n/)
+  // The cheap whole-document check normally misses. Only a legacy document needs a diagnostic
+  // pass: report every removed key, even if a different value would fail our subset parser.
+  if (removedConfigKey.test(content)) {
+    const removed: string[] = []
+    for (const [index, line] of lines.entries()) {
+      const key = removedConfigKey.exec(line)?.[1]
+      if (key) {
+        removed.push(`${key} (line ${index + 1})`)
+      }
+    }
+
+    throw new RemovedConfigKeysError(removed)
+  }
+
   const config: Record<string, unknown> = {}
   const seen = new Set<string>()
+  let models: string[] | undefined
+  let indent: number | undefined
+  for (const [index, line] of lines.entries()) {
+    if (unsafeConfigText.test(line)) {
+      throw new Error(`Invalid config text on line ${index + 1}`)
+    }
 
-  for (const [index, line] of content.split(/\r?\n/).entries()) {
     if (!line.trim() || line.trimStart().startsWith("#")) {
       continue
     }
 
-    const match = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(.*)$/.exec(line)
-    if (!match) {
-      // Do not echo an invalid line: config values can contain private data.
-      throw new Error(`Invalid config syntax on line ${index + 1}: expected a flat scalar key`)
+    const item = models && listItem.exec(line)
+    if (item && models) {
+      indent ??= item[1].length
+      if (item[1].length !== indent) {
+        throw new Error(`Invalid models indentation on line ${index + 1}`)
+      }
+
+      models.push(parseYamlScalar(item[2]))
+      itemLines?.push(index)
+      continue
     }
 
+    const match = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)[ \t]*(.*)$/.exec(line)
+    if (!match) {
+      throw new Error(`Invalid config syntax on line ${index + 1}: expected a key or a model list item`)
+    }
+
+    models = undefined
     const [, key, value] = match
     const canonical = Object.hasOwn(configAliases, key) ? configAliases[key] : key
     if (seen.has(canonical)) {
@@ -527,16 +557,22 @@ const parseConfigYaml = (content: string): Record<string, unknown> => {
     }
 
     seen.add(canonical)
+    if (canonical === "models") {
+      if (value !== "" && !value.startsWith("#")) {
+        throw new Error(invalidModels)
+      }
 
-    // A retired key has no effect. Its value is not checked, so a line that remains in an existing
-    // config never stops startup, and the line stays as the user left it.
-    if (retiredConfigKeys.has(canonical)) {
-      continue
-    }
+      models = []
+      config.models = models
+    } else {
+      const scalar = parseYamlScalar(value)
+      if (unsafeConfigText.test(scalar)) {
+        throw new Error(`Invalid config scalar on line ${index + 1}`)
+      }
 
-    const scalar = parseYamlScalar(value)
-    if (Object.hasOwn(defaultConfig, canonical)) {
-      config[canonical] = scalar
+      if (Object.hasOwn(defaultConfig, canonical)) {
+        config[canonical] = scalar
+      }
     }
   }
 
@@ -568,7 +604,8 @@ const materializeMissingKeys = (
   // Follow the document's own line endings, so a CRLF file is not left with mixed ones.
   const newline = document.includes("\r\n") ? "\r\n" : "\n"
   const separator = document && !document.endsWith("\n") ? newline : ""
-  return document + separator + newline + additions.replaceAll("\n", newline) + newline
+  const ending = document.endsWith("\n") ? newline : ""
+  return document + separator + newline + additions.replaceAll("\n", newline) + ending
 }
 
 const serializeConfig = (config: AppConfig): string =>
@@ -576,7 +613,7 @@ const serializeConfig = (config: AppConfig): string =>
     "# copilot-relay configuration",
     "#",
     "# Valid complete edits hot-reload without rewriting this file.",
-    "# host, port, claudeSetup, codexSetup, and upstreamProxy require restart.",
+    "# host, port, and upstreamProxy require restart.",
     "",
     "# Local host for the Claude Code-compatible HTTP server.",
     `host: ${config.host}`,
@@ -595,12 +632,6 @@ const serializeConfig = (config: AppConfig): string =>
     "# HTTPS_PROXY, HTTP_PROXY and NO_PROXY; or a URL such as http://proxy.example:3128.",
     `upstreamProxy: ${config.upstreamProxy ?? ""}`,
     "",
-    "# Update ~/.claude/settings.json on start.",
-    `claudeSetup: ${config.claudeSetup}`,
-    "",
-    "# Update Codex's config.toml and model list on start, when Codex is installed.",
-    `codexSetup: ${config.codexSetup}`,
-    "",
     "# Log verbosity:",
     "#   error - startup/preflight/request failures only",
     "#   info  - errors plus status, model/effort and semantic completion summaries",
@@ -616,36 +647,28 @@ const serializeConfig = (config: AppConfig): string =>
     "# Max seconds for one request's upstream calls; 0 disables the relay deadline.",
     `upstreamTimeoutSeconds: ${config.upstreamTimeoutSeconds}`,
     "",
-    "# Copilot model used for bridge-managed Claude WebSearch. Empty uses gptModel.",
+    "# Copilot model used for bridge-managed Claude WebSearch. Empty uses the first compatible selected Responses model.",
     `webSearchBackend: ${config.webSearchBackend ?? ""}`,
     "",
     "# Claude upstream protocol: auto, messages, or chat-completions.",
     `claudeUpstreamApi: ${config.claudeUpstreamApi ?? "chat-completions"}`,
     "",
-    "# Model routing for Claude requests: a name equal to gptModel or opusModel uses that model;",
-    "# any other name containing \"opus\" uses opusModel, and the rest use gptModel.",
-    "",
-    "# Upstream Copilot model used for non-Opus requests.",
-    `gptModel: ${config.gptModel}`,
-    "",
-    "# Upstream Copilot model used for Opus requests.",
-    `opusModel: ${config.opusModel}`,
+    "# Ordered upstream Copilot model IDs. The first is the default.",
+    "models:",
+    ...config.models.map((id) => `  - ${id}`),
     "",
   ].join("\n")
 
 const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   apiKey: normalizeApiKey(raw.apiKey) ?? defaultConfig.apiKey,
-  claudeSetup: normalizeBoolean(raw.claudeSetup, "claudeSetup") ?? defaultConfig.claudeSetup,
-  codexSetup: normalizeBoolean(raw.codexSetup, "codexSetup") ?? defaultConfig.codexSetup,
   copilotBaseUrl: normalizeCopilotBaseUrl(
     normalizeRequiredString(raw.copilotBaseUrl, "copilotBaseUrl"),
   ) ?? defaultConfig.copilotBaseUrl,
-  gptModel: normalizeRequiredString(raw.gptModel, "gptModel") ?? defaultConfig.gptModel,
   host: normalizeRequiredString(raw.host, "host") ?? defaultConfig.host,
   logLevel: normalizeLogLevel(raw.logLevel) ?? defaultConfig.logLevel,
   logRetentionDays: normalizeInteger(raw.logRetentionDays, "logRetentionDays", 1)
     ?? defaultConfig.logRetentionDays,
-  opusModel: normalizeRequiredString(raw.opusModel, "opusModel") ?? defaultConfig.opusModel,
+  models: raw.models === undefined ? [...defaultConfig.models] : normalizeModels(raw.models),
   port: normalizeInteger(raw.port, "port", 1, 65_535) ?? defaultConfig.port,
   thinkEffort: normalizeThinkEffort(raw.thinkEffort) ?? defaultConfig.thinkEffort,
   upstreamTimeoutSeconds: normalizeUpstreamTimeoutSeconds(raw.upstreamTimeoutSeconds)
@@ -657,7 +680,7 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
 
 export async function readAppConfig(): Promise<AppConfig> {
   const snapshot = await readFileSnapshot(paths.configPath)
-  const document = await readStartupDocument(snapshot)
+  const document = snapshot.raw ?? await readDefaultConfigTemplate()
   const raw = parseConfigYaml(document)
   const config = resolveConfig(raw)
   const content = document ? materializeMissingKeys(document, raw, config) : serializeConfig(config)
@@ -672,7 +695,7 @@ export async function readAppConfig(): Promise<AppConfig> {
 /**
  * Reads and resolves config.yaml without creating, completing or rewriting it, for a command that
  * writes no file, such as `usage`. Returns undefined when there is no config.yaml; unlike
- * readAppConfig, it consults neither a legacy config file nor the default template. An invalid
+ * readAppConfig, it does not read the default template. An invalid
  * file throws the error readAppConfig would.
  */
 export const readExistingAppConfig = async (): Promise<AppConfig | undefined> => {
@@ -684,11 +707,73 @@ export const readExistingAppConfig = async (): Promise<AppConfig | undefined> =>
   return resolveConfig(parseConfigYaml(snapshot.raw))
 }
 
-const sameSnapshot = (left: FileSnapshot, right: FileSnapshot): boolean =>
-  left.resolvedPath === right.resolvedPath
-  && left.raw === right.raw
-  && left.mode === right.mode
-  && JSON.stringify(left.identity) === JSON.stringify(right.identity)
+export interface SelectionDocument {
+  config: AppConfig
+  snapshot: FileSnapshot
+}
+
+// Capture the expected bytes and identity before prompting. Cancellation has no disk effects.
+export const readSelectionDocument = async (): Promise<SelectionDocument> => {
+  const snapshot = await readFileSnapshot(paths.configPath)
+  return { snapshot, config: resolveConfig(parseConfigYaml(snapshot.raw ?? "")) }
+}
+
+const editModelList = (text: string, models: string[]): string => {
+  const itemLines: number[] = []
+  const raw = parseConfigYaml(text, itemLines)
+  const newline = text.includes("\r\n") ? "\r\n" : "\n"
+  const ending = text.endsWith("\n") ? newline : ""
+  if (!itemLines.length) {
+    const separator = text && !ending ? newline : ""
+    return text + separator + "models:" + newline + models.map((id) => `  - ${id}`).join(newline) + ending
+  }
+
+  // Keep the original spelling, spacing and inline note of every unchanged item. Splice only
+  // the scalar tokens that change. Even a removed item's comment survives as a standalone note.
+  const previous = normalizeModels(raw.models)
+  const lines = text.split(/(?<=\n)/)
+  for (const [position, index] of itemLines.entries()) {
+    if (models[position] === previous[position]) {
+      continue
+    }
+
+    const line = lines[index]
+    const prefix = /^ *- +/.exec(line)![0]
+    const suffix = /[ \t]*(?:#.*)?(?:\r?\n)?$/.exec(line)![0]
+    if (position < models.length) {
+      lines[index] = prefix + models[position] + suffix
+    } else {
+      const note = suffix.indexOf("#")
+      lines[index] = note === -1 ? "" : prefix.slice(0, prefix.indexOf("-")) + suffix.slice(note)
+    }
+  }
+
+  if (models.length > itemLines.length) {
+    const last = itemLines[itemLines.length - 1]
+    const prefix = /^ *- +/.exec(lines[last])![0]
+    const extra = models.slice(itemLines.length).map((id) => prefix + id).join(newline)
+    const separator = lines[last].endsWith("\n") ? "" : newline
+    lines[last] += separator + extra + (last < lines.length - 1 ? newline : ending)
+  }
+
+  const edited = lines.join("")
+  return !ending && edited.endsWith("\n") ? edited.replace(/\r?\n$/, "") : edited
+}
+
+export const writeModelSelection = async (document: SelectionDocument, values: readonly string[]): Promise<void> => {
+  const models = normalizeModels(values)
+  const { snapshot } = document
+  const text = snapshot.raw ?? await readDefaultConfigTemplate()
+  const edited = snapshot.raw === null && !text
+    ? serializeConfig({ ...defaultConfig, models })
+    : editModelList(text, models)
+  if (edited === snapshot.raw) {
+    await assertFileSnapshotUnchanged(snapshot)
+    return
+  }
+
+  await writeFileSnapshot(snapshot, edited)
+}
 
 // A reload failure the watcher has reported. snapshot is undefined when the file could not
 // be read at all.
@@ -710,7 +795,7 @@ const isSameFailure = (
     return reported.snapshot === snapshot
   }
 
-  return sameSnapshot(reported.snapshot, snapshot)
+  return sameFileSnapshot(reported.snapshot, snapshot)
 }
 
 // One read of the config file for a reload. Returns undefined when the file changed while it was
@@ -751,7 +836,7 @@ export const watchAppConfig = (
         return
       }
 
-      if (lastSnapshot && sameSnapshot(lastSnapshot, snapshot)) {
+      if (lastSnapshot && sameFileSnapshot(lastSnapshot, snapshot)) {
         // A clean read of the applied file ends any failure logged since it was applied.
         reportedFailure = undefined
         return
@@ -772,7 +857,7 @@ export const watchAppConfig = (
 
       // A save that lands while this one is being validated is picked up on the next tick.
       const current = await readConfigSnapshot()
-      if (!current || !sameSnapshot(snapshot, current)) {
+      if (!current || !sameFileSnapshot(snapshot, current)) {
         return
       }
 

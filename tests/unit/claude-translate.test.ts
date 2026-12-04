@@ -239,7 +239,7 @@ for (const [argumentsText, reason] of [
 }
 
 test("translateToOpenAI sends the admitted model instead of routing the payload's name again", () => {
-  runtimeState.modelRouting = { gptModel: "gpt-6.2-astra", opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: ["gpt-6.2-astra", "claude-opus-5.5"] }
   try {
     const payload = translateToOpenAI(
       { model: "opus", max_tokens: 16, messages: [{ role: "user", content: "hi" }] },

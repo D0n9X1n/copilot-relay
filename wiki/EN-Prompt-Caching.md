@@ -140,8 +140,8 @@ makes a hit possible, not certain.
 ## Measure the hit rate
 
 `copilot-relay cache` reports how much of each model's input the prompt cache
-served, per upstream route. It reads only the relay's log files: it contacts neither
-the relay nor Copilot, and writes nothing. Its options and exit codes are under
+served, per upstream route. It reads retained logs and, for the summary, the local configuration.
+It does not contact the relay or Copilot, refresh credentials, or write files. Its options and exit codes are under
 `cache` in [Commands](EN-Commands.md). To find the hour a hit rate changed, or one
 cache-read size repeated across many requests, see "Finding a regression" in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
@@ -156,27 +156,37 @@ copilot-relay cache --goal 97.5          # rates below 97.5% marked ✗ (default
 copilot-relay cache --json               # an array of rows, for scripts
 ```
 
+The summary starts with the selected `models` in configuration order, then lists other IDs
+observed in the window, including models no longer selected. `--model` filters both groups.
+Without a config file it uses the factory selection without creating a file. If the file is
+invalid or uses removed keys, a warning goes to stderr and only observed rows are shown.
+Hourly and daily trends contain actual observations only, never empty time buckets.
+
+Example with illustrative counters, not a benchmark:
+
 ```text
 Prompt-cache hit rate · last 24 h · goal 95%
 
-  MODEL               ROUTE              REQUESTS  TOKENS  HIT RATE
-  claude-opus-5-5     /v1/messages              1   31.7K  ✓ 98.36%
-  claude-opus-5.5     /chat/completions         2   31.4K  ✓ 98.38%
-  gpt-5.5-2026-04-23  /responses                1   19.3K  ✗ 92.86%
+  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE
+  gpt-unused          –                        0/0       –         –
+  claude-opus-5.5     /chat/completions        1/2   31.4K  ✓ 98.38%
+  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%
+  gpt-5.5-2026-04-23  /responses               1/1   19.3K  ✗ 92.86%
 
 1 of 3 rows with a known rate is below the goal.
+0/0: no eligible completion observed in retained logs for this window.
 HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 ```
 
 | Column | Meaning |
 | --- | --- |
-| `MODEL`, `ROUTE` | The model the upstream reported, or `unknown` when the entry has none, and the upstream path. One model can be reported under different names on different routes, such as `claude-opus-5.5` and `claude-opus-5-5`. |
-| `REQUESTS` | Upstream calls that answered HTTP 200 and logged `input_tokens`, including calls cut off after their usage arrived and calls whose caching is unknown. |
+| `MODEL`, `ROUTE` | The upstream model ID and path. When Copilot changes or omits the model ID, the completion retains the reported `model` if present and records the actual outbound ID as `wire_model`. The report prefers `wire_model`, otherwise uses `model` (or `unknown`). For a selected ID, the summary combines logged spellings that differ only in case or trailing `[1m]` suffixes; hourly and daily trends preserve each logged spelling. Dotted, dashed and friendly names are never guessed to be aliases. |
+| `KNOWN/ALL` | Calls with a cache-read count / eligible upstream calls, per row: `(requests - unknownCacheRequests) / requests` in JSON. `1/2` means one of two calls contributed tokens; `0/0` means no eligible call in the window. |
 | `TOKENS` | Total input of the calls whose caching is known, shortened to K, M or B. It shows how much traffic a rate rests on: a 0% hour of 12K tokens matters less than one of 300M. |
-| `HIT RATE` | Input tokens read from the prompt cache, divided by total input, truncated to two decimals, after a mark: `✓` at or above `--goal`, `✗` below it. On a color terminal the mark and rate are also green or red. It is `–`, in gray, when no call in the row reported its caching. Where the terminal cannot show those marks (the Windows console host outside Windows Terminal, or a locale that is not UTF-8), they are `ok`, `x` and `-`. |
+| `HIT RATE` | Input tokens read from the prompt cache, divided by total input, truncated to two decimals, after a mark: `✓` at or above `--goal`, `✗` below it. On a color terminal the mark and rate are also green or red. A measured zero read with positive input gives `0.00%`; known zero total input gives `n/a`. `–` means there is no measurement. Where the terminal cannot show those marks (the Windows console host outside Windows Terminal, or a locale that is not UTF-8), they are `ok`, `x` and `-`. |
 
 A call whose entry carried no `cache_read_input_tokens` has unknown caching, not
-zero. It counts in `REQUESTS` but not in `HIT RATE`, and the line under the table
+zero. It counts in `ALL` but contributes no tokens, including writes, to the rate. The line under the table
 says how many such calls there are; with none, the line is left out. The token
 counts behind the rate (total input, cache read, uncached and cache write), and
 the counts of calls with unknown caching and with a cache read of 0, are in
@@ -200,10 +210,10 @@ or `responses`, such as `claude-opus-5.5 (messages)`.
 ```text
 Prompt-cache hit rate by hour · last 24 h · goal 95%
 
-  HOUR         MODEL               REQUESTS  TOKENS  HIT RATE
-  10-03 12:00  claude-opus-5-5            1   31.7K  ✓ 98.36%
-               claude-opus-5.5            2   31.4K  ✓ 98.38%
-               gpt-5.5-2026-04-23         1   19.3K  ✗ 92.86%
+  HOUR         MODEL               KNOWN/ALL  TOKENS  HIT RATE
+  10-03 12:00  claude-opus-5-5           1/1   31.7K  ✓ 98.36%
+               claude-opus-5.5           1/2   31.4K  ✓ 98.38%
+               gpt-5.5-2026-04-23        1/1   19.3K  ✗ 92.86%
 ```
 
 When clocks go back, a local hour that happens twice gets one row per real hour,
@@ -218,8 +228,9 @@ without `Z` or an offset, is local.
 `unknownCacheRequests`, `zeroCacheReadRequests`, `totalInputTokens`,
 `cacheReadTokens`, `uncachedInputTokens`, `cacheWriteTokens`, `hitRate` and
 `belowGoal`. `hitRate` is a fraction from 0 to 1, or `null`; `bucket` is `null`
-in the summary, and `cacheWriteTokens` is `null` when no call in the row reported
-it. With no data it prints `[]`.
+in the summary, and `cacheWriteTokens` is `null` when no measured call reported writes. A selected model with no eligible completion has `route: null`,
+`requests: 0`, `hitRate: null` and `belowGoal: false`: no route or miss is inferred.
+With no matching observations or selections, the array is empty.
 
 ### What is counted
 
@@ -232,7 +243,8 @@ it read from cache. The `request outcome` entry reports usage again, for the
 client request (both entries are described under "HTTP requests" in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md)), so it is
 never read: counting it would count calls twice. Malformed lines, and a last line
-the relay is still writing, are skipped.
+the relay is still writing, are skipped. JSON and SSE use the same per-hop record, including
+translated and raw Responses traffic, WebSearch passes and retries; a failed attempt does not count.
 
 `input_tokens` means different things per route, so the total input that `HIT RATE`
 divides by (`totalInputTokens` in `--json`) is normalized:
@@ -247,5 +259,5 @@ days are local time.
 
 How far back the command can see depends on `logRetentionDays` (default `3`).
 `completion` entries are written at `info`, so a relay running with
-`logLevel: error` leaves nothing to read, and the command says it found no data
-rather than printing an empty table.
+`logLevel: error` throughout the window leaves nothing to measure. An unobserved selection
+is not evidence of a cache miss.

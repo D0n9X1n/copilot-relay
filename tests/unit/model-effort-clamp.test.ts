@@ -25,7 +25,7 @@ test.after(async () => {
 })
 
 test.beforeEach(() => {
-  runtimeState.modelRouting = { gptModel: "grok-4.7", opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: ["grok-4.7", "claude-opus-5.5"] }
 })
 
 test.afterEach(() => {

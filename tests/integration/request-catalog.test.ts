@@ -184,7 +184,7 @@ test("first auto request after provider reload discovers native support before v
   const root = configFor(providerA)
   root.modelCatalog = { baseUrl: providerA, models: new Map([[nativeModel, { supportedEndpoints: ["/chat/completions"] }]]) }
   runtimeState.modelCatalog = root.modelCatalog
-  runtimeState.modelRouting = { gptModel: model, opusModel: nativeModel }
+  runtimeState.modelRouting = { models: [model, nativeModel] }
   runtimeState.upstreamBaseUrl = providerA
   const app = createServer(root)
 
@@ -269,12 +269,42 @@ test("first auto request after provider reload discovers native support before v
   })
 })
 
-test("a model the refreshed catalog lists still routes to its slot, chosen once", async () => {
+test("an exact Claude ID discovered on provider change gets native validation, not fallback validation", async () => {
+  const root = configFor(providerB)
+  root.claudeUpstreamApi = "messages"
+  root.modelCatalog = { baseUrl: providerA, models: new Map() }
+  runtimeState.modelRouting = { models: ["gpt-default"] }
+  const id = "claude-sonnet-new"
+  const paths: string[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      paths.push(request.path)
+      if (request.path === "/models") {
+        return Response.json({ data: [{ id, supported_endpoints: ["/v1/messages"] }] })
+      }
+
+      return Response.json({ id: "msg_native", type: "message", role: "assistant", model: id, content: [{ type: "text", text: "OK" }], stop_reason: "end_turn", usage: { input_tokens: 4, output_tokens: 1 } })
+    },
+    refresh: async () => {},
+  }, async () => {
+    const response = await createServer(root).request("http://localhost/v1/messages", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: id, max_tokens: 16, messages: [
+        { role: "system", content: "Keep it brief", clear_at: "next_user_message" },
+        { role: "user", content: "Hi" },
+      ] }),
+    })
+    assert.equal(response.status, 200, await response.text())
+    assert.deepEqual(paths, ["/models", "/v1/messages"])
+  })
+})
+
+test("a model the refreshed catalog lists reaches its exact ID instead of the default", async () => {
   const root = configFor(providerB)
   const stale = () => ({ baseUrl: providerA, models: new Map() })
   root.modelCatalog = stale()
   runtimeState.modelCatalog = root.modelCatalog
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = providerB
   const app = createServer(root)
   // Each entry is a picker-enabled chat model with a vendor, so a newest-per-vendor selection would
@@ -321,7 +351,7 @@ test("a model the refreshed catalog lists still routes to its slot, chosen once"
 
     assert.equal(response.status, 200, await response.clone().text())
     assert.deepEqual(requests.map((request) => request.path), ["/models", "/responses"])
-    assert.equal(requests.at(-1)?.body.model, model)
+    assert.equal(requests.at(-1)?.body.model, "grok-4.7")
     // The catalog asks for the API version that reports prices; inference keeps the default one.
     assert.deepEqual(requests.map((request) => request.apiVersion), ["2026-06-01", "2025-04-01"])
   })
@@ -338,7 +368,7 @@ test("late provider A discovery updates its admitted request without overwriting
 
   runtimeState.modelCatalog = root.modelCatalog
   runtimeState.upstreamBaseUrl = providerA
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-before" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-before"] }
   runtimeState.thinkEffort = "low"
   const admittedA = snapshotProxyConfig(root)
   const runtimeA = snapshotRuntimeState()
@@ -367,7 +397,7 @@ test("late provider A discovery updates its admitted request without overwriting
     root.upstreamTimeoutMs = 9000
     root.claudeUpstreamApi = "chat-completions"
     runtimeState.upstreamBaseUrl = providerB
-    runtimeState.modelRouting = { gptModel: "gpt-after", opusModel: "claude-after" }
+    runtimeState.modelRouting = { models: ["gpt-after", "claude-opus-after"] }
     runtimeState.thinkEffort = "max"
     await admittedA.refreshCopilotToken?.("fixture-catalog-token", 1)
 
@@ -402,12 +432,12 @@ test("late provider A discovery updates its admitted request without overwriting
     assert.equal(root.upstreamTimeoutMs, 9000)
     assert.equal(root.claudeUpstreamApi, "chat-completions")
     await withRuntimeState(runtimeA, async () => {
-      assert.equal(routeModelId("opus"), "claude-before")
+      assert.equal(routeModelId("opus"), "claude-opus-before")
       assert.equal(resolveReasoningEffort(), "low")
       assert.equal(await boundModelOutputTokens(admittedA, model, 256), aLimits.max_output_tokens)
     })
 
-    assert.equal(routeModelId("opus"), "claude-after")
+    assert.equal(routeModelId("opus"), "claude-opus-after")
     assert.equal(resolveReasoningEffort(), "max")
   } finally {
     release.resolve()
@@ -495,11 +525,11 @@ test("concurrent request traces discover independently while same-config callers
   }
 })
 
-test("a refreshed catalog's spelling of the chosen slot reaches the native request", async () => {
+test("a refreshed catalog's spelling of the chosen model reaches the native request", async () => {
   const root = configFor(providerB)
   root.modelCatalog = { baseUrl: providerA, models: new Map() }
   runtimeState.modelCatalog = root.modelCatalog
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5-lab" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5-lab"] }
   runtimeState.upstreamBaseUrl = providerB
   const app = createServer(root)
 
@@ -539,7 +569,7 @@ test("a refreshed catalog's spelling of the chosen slot reaches the native reque
     assert.deepEqual(requests.map((request) => request.path), ["/models", "/v1/messages"])
     assert.equal(requests.at(-1)?.body.model, "claude-opus-5.5-Lab")
 
-    // A warm request on the same catalog takes the native route with no slot normalization.
+    // A warm request on the same catalog takes the native route with no repeated ID normalization.
     const before = modelNormalizations()
     const warm = await post()
 

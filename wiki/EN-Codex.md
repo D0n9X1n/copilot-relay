@@ -2,27 +2,17 @@
 
 The relay serves the OpenAI Responses API at `POST /v1/responses`, the only wire
 API Codex speaks. Codex CLI, the Codex app, and the IDE extension read the same
-`~/.codex/config.toml` and run the same `codex app-server`, so one setup covers all
-three. Codex offers the same two models Claude Code does, `gptModel` and
-`opusModel` (see [Models](EN-Models.md)), and needs no ChatGPT sign-in.
+`~/.codex/config.toml` and run the same `codex app-server`. Explicit setup writes the eligible subset of the [selected models](EN-Models.md); no ChatGPT sign-in is required.
 
-This was checked with Codex CLI 0.164.0 against a live relay: `codex exec` turns on
+Earlier transport testing used Codex CLI 0.164.0 against a live relay, not the current setup writer: `codex exec` turns on
 GPT-6 Astra and on Claude Opus 5.5 each created a file with `apply_patch`, ran a
 shell command and completed, and the app server listed exactly those two models.
 
 ## Set up Codex
 
-With `codexSetup: true`, the default, `copilot-relay start` sets Codex up when it
-is installed, that is when `$CODEX_HOME` (default `~/.codex`) exists. Restart Codex,
-or the Codex app, afterwards so it reads the files. `copilot-relay setup codex-app`
-does the same without starting the relay, and `--force` sets Codex up before it
-has run here.
+Run `copilot-relay setup codex-cli` or `copilot-relay setup codex-app`. They share one configuration. Restart Codex or the app after applying, so it reads the files; restarting the relay never configures Codex. `--force` permits setup before the client has run.
 
-`start` writes two things:
-
-- `~/.copilot-relay/codex-models.json`: the model list Codex shows, holding
-  `gptModel` and `opusModel` as plain Copilot IDs without `[1m]`, with `gptModel`
-  first as the default.
+- `~/.copilot-relay/codex-models.json`: eligible plain Copilot IDs in selected order, with friendly catalog names. The first eligible ID becomes the Codex default.
 - In `~/.codex/config.toml`:
 
 ```toml
@@ -31,7 +21,7 @@ model_catalog_json = "/Users/you/.copilot-relay/codex-models.json"
 model = "gpt-6.2-astra"
 
 [model_providers.copilot-relay]
-# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start.
+# Written by copilot-relay setup; edits in this table are replaced on the next setup.
 name = "copilot-relay"
 base_url = "http://127.0.0.1:4142/v1"
 wire_api = "responses"
@@ -39,15 +29,11 @@ requires_openai_auth = false
 supports_websockets = false
 ```
 
-`model` is changed only when it is not already one of the listed models. With an
-`apiKey` set, the table also gets `http_headers = { "x-api-key" = "…" }`, and the
-file is published owner-only. Every other key, table and comment is left as it is.
-`start` logs `codex settings updated`, `codex settings already up to date`, or
-`codex setup skipped` when Codex is not installed.
+With `apiKey` set, the table also gets `http_headers = { "x-api-key" = "…" }`, and the file is published owner-only. Unrelated keys, tables and comments are preserved. A conflicting provider table not owned by setup is left unchanged.
 
 | Key | Why |
 | --- | --- |
-| `model_catalog_json` | Codex takes this file as its whole model list, so the CLI and the app picker show only these models. |
+| `model_catalog_json` | Points Codex at the generated eligible model list. Reopen Codex to load it; a verified file is not proof of what every client version displays. |
 | `base_url` | The relay's address with `/v1`. Codex appends `/responses`. |
 | `wire_api = "responses"` | The only value Codex accepts. |
 | `requires_openai_auth = false` | Codex skips the ChatGPT sign-in and sends no OpenAI credential to the relay. |
@@ -55,23 +41,18 @@ file is published owner-only. Every other key, table and comment is left as it i
 | `name` | Anything except `OpenAI`. Codex turns on OpenAI-only behavior for that name, such as remote compaction, which the relay does not serve. |
 | `http_headers` | Sends the `apiKey`. The Codex app is often started without your shell's variables, so an `env_key` would stop every turn there. |
 
-`start` refuses to edit, and logs why, when `config.toml` defines
+Setup refuses to edit, and reports why, when `config.toml` defines
 `model_providers.copilot-relay` outside its own table, with dotted keys or an inline
 table, or when the edited file would not read back as the original with only these
 values changed. A project's `.codex/config.toml` cannot set a provider; Codex ignores it there.
 
 ### Set it up by hand
 
-With `codexSetup: false`, write the same keys yourself. Without
-`model_catalog_json` Codex shows its own model list instead, and only GPT models
-work.
+Alternatively, write these keys yourself. Without `model_catalog_json`, Codex shows its own model list.
 
 ## Models
 
-The list holds `gptModel` and `opusModel` from `config.yaml`, as plain Copilot IDs,
-one entry when both name the same model. Change either and restart the relay to
-change the list; see [Models](EN-Models.md). A Codex `model` setting that is one of
-them is kept; any other is replaced by `gptModel`.
+A non-Claude ID needs advertised `/responses`; a Claude ID needs native `/v1/messages`. Setup explains excluded models and does not create an empty catalog when none qualify. After changing `models`, reapply setup; a relay restart does not update the picker.
 
 - A model Codex ships itself, such as `gpt-6-astra`, keeps Codex's own entry: its
   tuned instructions, `apply_patch` tool and reasoning levels.
@@ -86,8 +67,7 @@ room for a full reply: `min(input limit, total window - output limit)`, for exam
 922k for GPT-6 Astra and 872k for Claude Opus 5.5, or the whole input limit when a
 full reply may fill the total window. `max_context_window` is
 Copilot's input limit; it only bounds a `model_context_window` you set in
-`config.toml`. When setup cannot read Copilot's catalog, a model Codex ships keeps
-Codex's own window and any other model gets none.
+`config.toml`. If the catalog is unavailable, setup cannot verify eligible models and makes no changes. Missing limit metadata for an otherwise eligible model leaves the bundled window in place, or none if the model has no bundled entry.
 
 Both come from files copied from `openai/codex` at `rust-v0.164.0`, under its
 Apache-2.0 license, in the package's `vendor/codex/`.
@@ -98,8 +78,8 @@ How the relay serves each model:
 | --- | --- |
 | a GPT ID Copilot lists with `/responses` | `/responses`, forwarded |
 | a `claude-*` ID Copilot lists with `/v1/messages` | `/v1/messages`, translated; see "Claude models" |
-| an ID the catalog does not list, such as Codex's internal `codex-auto-review` | `gptModel` from `config.yaml` |
-| a `claude-*` ID Copilot does not list | refused with HTTP 400 `relay_unsupported_model` |
+| an ID the catalog does not list, such as Codex's internal `codex-auto-review` | the default in `models` |
+| an unknown `claude-*` ID with no recognized family match | refused with HTTP 400 `relay_unsupported_model` |
 | a listed ID without a usable endpoint | refused with HTTP 400 `relay_unsupported_endpoint` |
 
 ## What the relay changes for GPT models
@@ -187,10 +167,10 @@ request is often logged with `body=cancelled` next to
 
 | Symptom | Cause |
 | --- | --- |
-| Codex shows its own models or asks you to sign in | `codexSetup` is `false`, Codex was not installed when the relay started, or Codex was not restarted. Check the `codex settings` line in the relay log. |
-| `codex settings` line says it refused | `config.toml` defines `copilot-relay` or `model_providers` with dotted keys or an inline table, is not valid TOML, or holds something the edit would change; the line says which. Fix it, or set up Codex by hand. |
-| HTTP 401 | The relay has an `apiKey` and the request lacks it; restart the relay so `start` writes it. |
-| HTTP 400 `relay_unsupported_model` | A `claude-*` model Copilot does not list. |
+| Codex shows its own models or asks you to sign in | Check the result of `copilot-relay setup codex-cli`, `$CODEX_HOME`, and whether Codex has been reopened. |
+| Setup refused to edit | `config.toml` defines `copilot-relay` or `model_providers` with dotted keys or an inline table, is not valid TOML, or holds something the edit would change; the line says which. Fix it, or set up Codex by hand. |
+| HTTP 401 | The relay has an `apiKey` and the request lacks it; reapply Codex setup and reopen the client. |
+| HTTP 400 `relay_unsupported_model` | An unknown Claude identity without a family match, or a retired synthetic desktop route. |
 | HTTP 400 `relay_unsupported_endpoint` | The model has no usable endpoint on Copilot; check `copilot-relay models`. |
 | HTTP 400 `unsupported_value` from Copilot | Codex sent a field Copilot rejects that the relay does not yet change. The log line before it names the request. |
 | HTTP 415 | The request was not sent as `application/json`. |

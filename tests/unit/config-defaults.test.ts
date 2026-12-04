@@ -4,11 +4,12 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
+import { testHomeEnv } from "../fixtures/test-home.mjs"
+
 // See log-rotation.test.ts: the home directory must be redirected before
 // paths.ts loads, and Windows resolves it from USERPROFILE rather than HOME.
 const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-cfg-"))
-process.env.HOME = tempHome
-process.env.USERPROFILE = tempHome
+Object.assign(process.env, testHomeEnv(tempHome))
 process.env.CONSOLA_LEVEL = "0"
 
 const { readAppConfig, watchAppConfig } = await import("../../src/lib/app-config")
@@ -33,8 +34,9 @@ test.beforeEach(async () => {
 test("returns persisted values unchanged", async () => {
   await writeConfigFile(
     [
-      "opusModel: claude-opus-4.8",
-      "gptModel: gpt-5.5",
+      "models:",
+      "  - gpt-5.5",
+      "  - claude-opus-4.8",
       "port: 5000",
       "logLevel: debug",
       "logRetentionDays: 7",
@@ -46,8 +48,7 @@ test("returns persisted values unchanged", async () => {
 
   const config = await readAppConfig()
 
-  assert.equal(config.opusModel, "claude-opus-4.8")
-  assert.equal(config.gptModel, "gpt-5.5")
+  assert.deepEqual(config.models, ["gpt-5.5", "claude-opus-4.8"])
   assert.equal(config.port, 5000)
   assert.equal(config.logLevel, "debug")
   assert.equal(config.logRetentionDays, 7)
@@ -59,11 +60,11 @@ test("returns persisted values unchanged", async () => {
 // directly records the accepted tradeoff - a superseded model stays until the
 // user edits it, and no start silently moves them off it.
 test("never rewrites a superseded model on repeated reads", async () => {
-  await writeConfigFile("opusModel: claude-opus-4.8\n")
+  await writeConfigFile("models:\n  - claude-opus-4.8\n")
 
-  assert.equal((await readAppConfig()).opusModel, "claude-opus-4.8")
-  assert.equal((await readAppConfig()).opusModel, "claude-opus-4.8")
-  assert.match(await readConfigFile(), /opusModel: claude-opus-4\.8/)
+  assert.deepEqual((await readAppConfig()).models, ["claude-opus-4.8"])
+  assert.deepEqual((await readAppConfig()).models, ["claude-opus-4.8"])
+  assert.match(await readConfigFile(), /  - claude-opus-4\.8/)
 })
 
 // Why: a default applies exactly where a key is absent, and nowhere else.
@@ -73,8 +74,7 @@ test("applies defaults only to absent keys", async () => {
   const config = await readAppConfig()
 
   assert.equal(config.port, 5000)
-  assert.equal(config.opusModel, "claude-opus-5.5")
-  assert.equal(config.gptModel, "gpt-6.2-astra")
+  assert.deepEqual(config.models, ["gpt-6.2-astra", "claude-opus-5.5"])
   assert.equal(config.logRetentionDays, 3)
 })
 
@@ -82,26 +82,12 @@ test("applies defaults only to absent keys", async () => {
 test("uses shipped defaults for a fresh install", async () => {
   const config = await readAppConfig()
 
-  assert.equal(config.opusModel, "claude-opus-5.5")
-  assert.equal(config.gptModel, "gpt-6.2-astra")
-  assert.equal(Object.hasOwn(config, "models"), false)
-  assert.doesNotMatch(await readConfigFile(), /^models:/m)
-})
-
-test("preserves an existing Opus 5 selection after the default changes", async () => {
-  await writeConfigFile("opusModel: claude-opus-5\n")
-
-  assert.equal((await readAppConfig()).opusModel, "claude-opus-5")
-  assert.equal((await readAppConfig()).opusModel, "claude-opus-5")
-  assert.match(await readConfigFile(), /^opusModel: claude-opus-5$/m)
-})
-
-test("keeps an existing Sol model through repeated reads", async () => {
-  await writeConfigFile("gptModel: gpt-5.6-sol\n")
-
-  assert.equal((await readAppConfig()).gptModel, "gpt-5.6-sol")
-  assert.equal((await readAppConfig()).gptModel, "gpt-5.6-sol")
-  assert.match(await readConfigFile(), /gptModel: gpt-5\.6-sol/)
+  assert.deepEqual(config.models, ["gpt-6.2-astra", "claude-opus-5.5"])
+  assert.match(await readConfigFile(), /^models:\r?\n  - gpt-6\.2-astra\r?\n  - claude-opus-5\.5$/m)
+  for (const key of ["gptModel", "opusModel", "claudeSetup", "codexSetup"]) {
+    assert.ok(!Object.hasOwn(config, key))
+    assert.doesNotMatch(await readConfigFile(), new RegExp(`^${key}:`, "m"))
+  }
 })
 
 test("materializes an explicitly disabled deadline without restoring the default", async () => {
@@ -179,11 +165,11 @@ test("invalid effort reload reports an error, keeps runtime settings, and can re
 // Why: v0.2.3 wrote configVersion into real user configs. It remains inert,
 // just like any other unknown key, and preservation must not resurrect migration.
 test("preserves but ignores a leftover configVersion line from v0.2.3", async () => {
-  await writeConfigFile("configVersion: 2\nopusModel: claude-opus-4.8\n")
+  await writeConfigFile("configVersion: 2\nmodels:\n  - claude-opus-4.8\n")
 
   const config = await readAppConfig()
 
-  assert.equal(config.opusModel, "claude-opus-4.8")
+  assert.deepEqual(config.models, ["claude-opus-4.8"])
   assert.ok(!("configVersion" in config))
   assert.match(await readConfigFile(), /^configVersion: 2$/m)
 })

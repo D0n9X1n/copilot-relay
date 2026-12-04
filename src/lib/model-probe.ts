@@ -3,7 +3,7 @@ import { createUpstreamDeadline } from "~/lib/deadline"
 import type { ProxyConfig } from "~/lib/config"
 import { log, scrubLogSecrets, withoutConsoleLogging, withoutLogging } from "~/lib/log"
 import { RequestTrace, withTraceObserver, type RequestDiagnostic } from "~/lib/request-trace"
-import { colorEnabled, heading } from "~/lib/terminal"
+import { colorEnabled, heading, unicodeEnabled } from "~/lib/terminal"
 import {
   probeColumnWidth,
   probeHint,
@@ -56,8 +56,8 @@ const safeId = (id: unknown, config: ProxyConfig): id is string =>
   && !/(?:gh[pousr]_|github_pat_|sk-|eyJ)/.test(id)
 
 // The probe run's title: how many models, and that each check is a real, billed request.
-export const modelCheckTitle = (count: number, color: boolean): string =>
-  heading("Model check", `${count} ${count === 1 ? "model" : "models"} · real Copilot usage`, color)
+export const modelCheckTitle = (count: number, color: boolean, unicode = unicodeEnabled()): string =>
+  heading("Model check", `${count} ${count === 1 ? "model" : "models"} ${unicode ? "·" : "-"} real Copilot usage`, color, unicode)
 
 // Every line probeModels prints, --details included, is scrubbed again as a backstop behind
 // safeId and the trace's allowlist.
@@ -270,7 +270,7 @@ export async function probeModels(
         // client trace. The request's own signal carries only the interrupt and the command-wide cap.
         const probeDeadline = createUpstreamDeadline(timeoutMs)
         const signal = AbortSignal.any([controller.signal, totalDeadline])
-        runtimeState.modelRouting = { gptModel: id, opusModel: id }
+        runtimeState.modelRouting = { models: [id] }
         const started = performance.now()
         row.sent = true
 

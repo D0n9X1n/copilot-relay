@@ -1,10 +1,7 @@
 # GitHub Copilot app and Copilot CLI
 
 The GitHub Copilot app and Copilot CLI can use a custom model provider, a preview
-feature GitHub calls bring your own key. Pointed at the relay, they reach the same
-two models Claude Code and Codex use, `gptModel` and `opusModel` (see
-[Models](EN-Models.md)), and their usage
-shows up in the relay's logs and in `copilot-relay cache`.
+feature GitHub calls bring your own key (BYOK). The relay advertises your ordered selection through `GET /v1/models`. Forwarded usage appears in its logs and in `copilot-relay cache`.
 
 The app already talks to GitHub Copilot directly, with the same models. Route it
 through the relay when you want one place to see logs and the prompt-cache hit
@@ -46,15 +43,7 @@ Open **Settings → Model providers**, add a provider, and fill it in:
 | Wire API | Responses |
 | API key | your relay `apiKey` |
 
-Then add the two models, one entry per slot:
-
-| Model ID | Display name |
-| --- | --- |
-| `gpt-6.2-astra` (your `gptModel`) | `GPT-6.2 Astra · Relay` |
-| `claude-opus-5.5` (your `opusModel`) | `Claude Opus 5.5 · Relay` |
-
-The display names keep Copilot's own model names and add `· Relay`, so the
-picker does not show a relay model and a built-in one under the same label. Use the IDs from your `config.yaml`, without `[1m]`.
+Save the provider and refresh model discovery. The relay publishes the ordered IDs and display names from [Models](EN-Models.md). If a client version requires manual entries, use the actual IDs for this provider, not an alias for a different vendor. For example, label `gpt-6.2-astra` as `GPT-6.2 Astra · Relay` and `claude-opus-5.5` as `Claude Opus 5.5 · Relay`.
 
 If the form offers no Responses choice, use the Anthropic type with base URL
 `http://127.0.0.1:4142` and the same key and models instead.
@@ -69,13 +58,13 @@ The relay logs them at startup, on its `Model token limits` lines, and
 [Configuration](EN-Configuration.md) explains them and why output needs room
 within the total context.
 
-`copilot-relay setup` has no target for the app. The app keeps providers in its
-own local storage and keys in the operating system's secure storage, neither of
-which is a documented interface, so the relay does not write them.
+`copilot-relay setup copilot-app` reports `manual` and gives the compatible wire APIs and IDs. It does not write private app storage or operating-system credentials. `start` never configures either Copilot client.
 
 ## Set up Copilot CLI
 
-Copilot CLI reads the provider from environment variables. In zsh or bash:
+Run `copilot-relay setup copilot-cli` to configure the relay as a provider with eligible named models, preserving unrelated providers. Existing provider environment variables can override the file; check the setup result. The default file is `$COPILOT_HOME/providers.json` (`~/.copilot/providers.json`); `COPILOT_PROVIDERS_CONFIG` selects an explicit file. Setup adds or updates only its owned provider/model entries. It assigns a Responses provider to models usable on that wire API and an Anthropic provider to eligible Messages-only models, using the catalog name when available. With a conflicting `COPILOT_PROVIDER_BASE_URL` and no explicit providers file, the result is `overridden`, not a successful write.
+
+For a manual shell-specific alternative, in zsh or bash:
 
 ```sh
 export COPILOT_PROVIDER_BASE_URL=http://127.0.0.1:4142/v1
@@ -101,7 +90,7 @@ URL `http://127.0.0.1:4142`, and leave `COPILOT_PROVIDER_WIRE_API` unset.
 
 ## Check it works
 
-1. Pick `GPT-6 Astra · Relay` and send a message, then do the same with
+1. Pick `GPT-6.2 Astra · Relay` and send a message, then do the same with
    `Claude Opus 5.5 · Relay`.
 2. Watch the relay log while you do:
 
@@ -135,4 +124,4 @@ URL `http://127.0.0.1:4142`, and leave `COPILOT_PROVIDER_WIRE_API` unset.
 | `500 Unsupported Claude API route` on another path, such as `/v1/v1/messages` or `/responses` | The base URL has the wrong ending: `/v1` for Responses, none for Anthropic. |
 | `401` with `authentication_error` | The key does not match `apiKey`. Copy it again from `config.yaml`. |
 | Connection refused | The relay is not running, or listens on another port. Run `copilot-relay status`. |
-| A model is missing from the picker | Add it to the provider by hand, with its `gptModel` or `opusModel` ID from `config.yaml`, without `[1m]`. |
+| A model is missing from the picker | Refresh provider discovery, check `models` and the wire API above; if necessary, add the eligible wire ID manually. |

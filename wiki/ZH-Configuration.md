@@ -2,17 +2,20 @@
 
 ## 最小配置
 
-大多数安装什么都不用改：第一次启动会写入带有可用默认值的 `~/.copilot-relay/config.yaml`。
-常改的是这三个键：
+第一次启动会创建 `~/.copilot-relay/config.yaml`。`models` 中的第一项是默认模型：
 
 ```yaml
-gptModel: gpt-6.2-astra     # 模型名不含 "opus" 的每个请求
-opusModel: claude-opus-5.5  # 模型名含 "opus" 的每个请求
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 apiKey:                     # 绑定到 127.0.0.1 以外的地址前先设置一个 key
 ```
 
-它们对新请求立即生效，无需重启。选择这两个模型见[为每个客户端选择模型](ZH-Models.md)。
-旧版本写入的 `models:` 行不起任何作用，可以删除。
+修改后对新请求生效，无需重启。核对或应用列表的方法见[选择模型](ZH-Models.md)。
+
+### 从双模型配置升级
+
+只要文件包含 `gptModel`、`opusModel`、`claudeSetup`、`codexSetup` 中的任何一个旧键（包括相应的 snake_case 拼写），中继就拒绝加载，文件保持原样。没有自动迁移。请先备份：可以把旧文件移到别处，再运行 `copilot-relay setup`，核对后创建新配置；也可以编辑原文件，删除全部旧键，按上例写一个非空的 `models:` 列表。保留无关设置，特别是 `apiKey`、监听地址、代理和端口。若重建配置，**在开放监听前**恢复这些设置。需要更新客户端时，另行运行 `copilot-relay setup`。
 
 ## 配置文件
 
@@ -27,7 +30,7 @@ apiKey:                     # 绑定到 127.0.0.1 以外的地址前先设置一
 （snapshot），原子替换解析后的目标，因此符号链接本身不被替换，已检测到的并发编辑
 不会被覆盖。升级不会把已保存的值迁移为新默认值。
 
-仅支持扁平标量 YAML。已知键的无效值、重复键（包括别名）及不受支持的语法会在写回前
+除 `models:` 块列表外，其余键使用扁平标量。已知键的无效值、重复键（包括别名）及不受支持的语法会在写回前
 报错，文件保留原样供你修正。`webSearchBackend` 留空合法，不代表应清空其他设置。
 热重载是**只读（read-only）**的，只接受稳定、有效且包含全部已落盘键的文档；编辑器
 保存中的片段或空文件不会替换上一次有效的运行时设置。请补回缺失键，不要靠删除键来
@@ -46,16 +49,15 @@ port: 4142
 apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
-claudeSetup: true
-codexSetup: true
 logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
 webSearchBackend:
 claudeUpstreamApi: chat-completions
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 ```
 
 ## 字段说明
@@ -67,20 +69,17 @@ opusModel: claude-opus-5.5
 | `apiKey` | 可选的客户端密钥，客户端须以 `x-api-key` 或 `Authorization: Bearer` 发送。留空（默认）即关闭该检查。设置的密钥至少 16 个可见 ASCII 字符且不含空格；更短的会被拒绝，并保留原来的密钥。为空时中继接受任何密钥，setup 给每个客户端写入占位值。支持热重载。参见[要求客户端密钥](#要求客户端密钥)。 |
 | `copilotBaseUrl` | GitHub Copilot API 地址。必须是绝对的 `http://` 或 `https://` 地址，且不能包含账号密码。一般不要改。参见 [copilotBaseUrl 规则](#copilotbaseurl-规则)。 |
 | `upstreamProxy` | Copilot 与 GitHub 调用（包括登录）使用的出站代理。留空（默认）表示直连；`env` 表示使用 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`；否则写绝对的 `http://` 或 `https://` 代理地址。需要重启。参见 [upstreamProxy 规则](#upstreamproxy-规则)。 |
-| `claudeSetup` | 为 `true` 时，`start` 会自动更新 `~/.claude/settings.json`。 |
-| `codexSetup` | 为 `true` 时，如果 `$CODEX_HOME`（默认 `~/.codex`）存在，`start` 会为 Codex CLI 和 Codex app 完成配置：由 `gptModel` 和 `opusModel` 组成的模型列表，以及指向本中继、无需登录 ChatGPT 的 `config.toml`。见 [Codex](ZH-Codex.md)。 |
 | `logLevel` | 只能是 `error`、`info`、`debug`。`debug` 除有界日志外还会自动捕获完整的已观察请求/响应正文；启用前先看[日志与问题排查](ZH-Logging-Troubleshooting.md)。其他值会导致启动失败。 |
 | `logRetentionDays` | 普通 relay 日志与 debug 捕获保留的本地日历天数，包含今天；正整数，默认 `3`。活动/未知捕获受到保护，清理规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
 | `thinkEffort` | 请求未指定时使用的默认推理强度：`low`、`medium`、`high`、`xhigh`、`max`。 |
 | `upstreamTimeoutSeconds` | 单个 Claude 请求等待上游 Copilot 调用的最长秒数，默认 `180`；`0` 禁用 relay 的总超时。 |
-| `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；留空使用 `gptModel`。 |
+| `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；显式设置优先；留空时使用所选列表中第一个兼容 Responses 的模型。 |
 | `claudeUpstreamApi` | Claude 上游协议：`chat-completions`（默认）、`auto` 或 `messages`。不改变非 Claude 模型的路由。 |
-| `gptModel` | Claude 请求的模型名是这个槽位自己的名称、或不含 `opus` 时使用的上游模型；Codex 请求的模型不在目录中时也使用它。默认 `gpt-6.2-astra`。目录窗口至少为 1M 的 ID 在 Claude Code 中显示为 `<id>[1m]`。见[为每个客户端选择模型](ZH-Models.md)。 |
-| `opusModel` | Claude 请求的模型名是这个槽位自己的名称、或其他包含 `opus` 的名称时使用的上游模型。 |
+| `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），第一项为默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
 
 ## 选择 Claude 的上游协议
 
-先按原规则选择模型（`opusModel` 或 `gptModel`）。如果选中的上游 ID 以 `claude-`
+先选择模型。如果选中的上游 ID 以 `claude-`
 开头，再由 `claudeUpstreamApi` 决定协议：
 
 | 值 | 行为 |
@@ -129,15 +128,7 @@ copilot-relay models
 
 该命令每次都会向配置的 `copilotBaseUrl` 发起认证的 `GET /models`，复用 relay 的
 缓存凭据、token 刷新逻辑及 `upstreamTimeoutSeconds`。没有可用缓存凭据时，现有的
-设备登录流程可能要求你完成认证。输出保留上游原始 ID，排序并去重，不会添加
-`[1m]` 等 relay 别名，也不会只列出 `gptModel` 和 `opusModel` 配置中的模型。
-
-每行先列出 `gptModel` 或 `opusModel` 可直接使用的准确 ID，再列出目录中的显示名称。
-请求准入会拒绝的 ID 标为 `cannot be gptModel or opusModel` 并附原因，例如
-`not a chat model`；判断与真实请求使用的 `selectCopilotEndpoint` 相同。为确保显示
-安全，终端控制字符会被移除，敏感网关 URL 的尾部会被脱敏；普通模型 ID 保持不变。
-列表之后，命令会打印配置文件路径、当前的 `gptModel` 和 `opusModel` 行及各自处理的
-请求。配置的 ID 未被上游公布或无法使用时会给出警告，因为启动检查会拒绝它。
+设备登录流程可能要求你完成认证。输出保留上游 ID，排序去重，也包含所选列表之外的模型。默认显示聊天模型，`--all` 同时列出非聊天条目。各行列出准确 ID、有空间时显示目录名称，以及费用、窗口和选择顺序；不可用的模型附原因。显示前会移除控制字符，并遮盖敏感网关 URL 的尾部。
 
 要查找某个模型应填写的值，可按 ID 或显示名称搜索，搜索忽略大小写、空格和标点：
 
@@ -145,14 +136,9 @@ copilot-relay models
 copilot-relay models sol fast
 ```
 
-搜索只对应一个可路由的模型，或与某个 ID 完全一致时，命令会打印应写入 `config.yaml`
-的行，例如 `gptModel: gpt-5.6-sol-fast`；包含 `opus` 的 ID 按路由规则给出
-`opusModel`。没有匹配时，会列出与搜索词开头或结尾最长相同部分的 ID，并以退出码 `1`
-结束。在 2026-10-02 检查的目录中，`gpt6-fast` 没有匹配，建议了 `gpt-5.6-sol-fast` 及
-`gpt-6` 系列模型。搜索不能与 `--deep` 同时使用；检查单个模型请用 `--deep --model <id>`。
+搜索不会选择或保存模型；请用 `copilot-relay models select` 核对并保存列表。无匹配时会建议最接近的 ID，并以 `1` 退出。搜索不能与 `--deep` 合用；测试指定模型请用 `--deep --model <id>`。
 
-正在运行的 relay 会把 `gptModel` 或 `opusModel` 的修改应用到新请求；重启会重新执行
-启动检查（见下文“热重载与重启”）。空目录会明确提示，退出码为 `0`；搜索无匹配，以及
+运行中的中继会把修改后的 `models` 应用到新请求。空目录退出码为 `0`；搜索无匹配，以及
 配置、认证、网络、HTTP、超时及目录格式错误时退出码为 `1`。本地超时与上游真正返回的
 HTTP 504 会使用不同提示。
 
@@ -162,8 +148,7 @@ Relay 未运行或配置的模型 ID 已不在上游目录中时，仍可使用�
 token 缓存。
 
 **公布在目录中不等于已验证可用。** 目录条目不能证明推理请求一定成功，也不能保证
-兼容 relay 请求、工具或某个 effort 档位。选好模型后，启动流程会检查配置的 ID 并
-发送探测请求；`copilot-relay status --deep` 则通过正在运行的 relay 检查真实请求。
+兼容 relay 请求、工具或某个 effort 档位。启动时会校验所有选定 ID，但只向默认模型发送探测请求；`copilot-relay status --deep` 则通过正在运行的 relay 检查真实请求。
 相比之下，`copilot-relay status` 显示配置的 relay ID；本地 `GET /v1/models` 还会在
 目录提供数据时返回缓存的 `context_window`、`max_input_tokens` 和 `max_tokens`。
 这两者都不会拉取上游目录。
@@ -222,9 +207,7 @@ copilot-relay models --deep --model claude-opus-5.5 --details
 
 测试范围为 **isolated relay pipeline; not running-daemon health**，即隔离 relay
 处理流程，而非正在运行的守护进程健康检查。CLI 使用合成请求经过正常的进程内
-Messages handler、翻译、上游客户端、token 刷新和响应翻译。每次串行探测仅在本进程
-路由中选择准确上游 ID，结束后恢复状态。如果直接把每个 ID 发给运行中的 daemon，
-它们仍会被映射到 `gptModel`/`opusModel`，造成虚假的逐模型验证。此命令不会绑定端口、
+Messages handler、翻译、上游客户端、token 刷新和响应翻译。每次串行探测只在本进程选择准确上游 ID，之后恢复状态；独立于运行中 daemon 的配置。此命令不会绑定端口、
 重启 daemon 或修改模型配置/Claude 设置。检查运行中 daemon 的配置路由请用
 `status --deep`。
 
@@ -254,8 +237,7 @@ ID `claude-opus-5.5` 时，还接受已观察到的 provider 拼写 `claude-opus
 
 ### 在同一会话中切换模型
 
-默认 `claudeUpstreamApi: chat-completions` 下，配置的 Opus 路由使用 Chat Completions，
-配置的 GPT 路由在模型需要时使用 Responses。每个新请求按当前模型选择器决定目标，
+例如，`claude-opus-5.5` 在默认 Claude 协议策略下使用 Chat Completions，而只公布 Responses 的 GPT 模型使用 Responses。每个新请求按当前模型选择器决定目标，
 并从该请求的字段和历史中解析 effort。请求接入后，即使配置在响应或 WebSearch
 各阶段执行期间发生变化，它仍保留原来的路由和 effort 快照。
 
@@ -308,14 +290,14 @@ effort 返回 `400`，不会静默改用默认值。若
 
 翻译路径的 JSON/SSE 及 WebSearch 各阶段均使用选定档位；请求接入后的配置热重载
 不会改变它。原生后续调用保留控制历史，因此追加 user/工具结果回合时，待生效标记
-可能开始生效。启动 preflight 为接受 effort 的模型验证配置默认值；明确不支持
+可能开始生效。启动预检只向默认模型发请求，支持 effort 时使用配置档位；明确不支持
 推理档位的模型则不发送 effort，日志显示 `think_effort=omitted`，不会声称已验证
 一个实际未发送的档位。
 保持翻译后的消息前缀不变可避免不必要的历史变动，但请求级 effort 变化仍可能使上游
 缓存失效。原生逐消息 effort 才是协议提供的缓存保持机制，见
 [官方 effort 指南](https://platform.claude.com/docs/en/build-with-claude/effort)。
 
-在 `gptModel`、`opusModel` 和已设置的 `webSearchBackend` 中，所有支持 effort 的
+在 `models` 和已设置的 `webSearchBackend` 中，所有支持 effort 的
 目标都应接受配置默认值。搜索检索仍需要 Responses 内置搜索操作；普通聊天模型
 可用不代表支持搜索工具。配置默认值只接受 `low`、`medium`、`high`、`xhigh`、`max`。
 旧配置值 `minimal`
@@ -342,13 +324,11 @@ Invalid thinkEffort. Valid values: low, medium, high, xhigh, max. "none" is not 
 
 ### Opus 5.5 兼容性
 
-全新安装使用 `opusModel: claude-opus-5.5`；已有配置保留保存的值，包括
-`claude-opus-5`。修改前先运行 `copilot-relay models`：账号权限、组织策略和网关
-可用性仍然适用。2026-09-23 的认证目录查询及隔离 relay 验证确认了准确 ID
+全新安装包含 `claude-opus-5.5`。选择前先运行 `copilot-relay models`：账号权限、组织策略和网关可用性仍然适用。2026-09-23 的认证目录查询及隔离 relay 验证确认了准确 ID
 `claude-opus-5.5`，以及 JSON/SSE、自动工具调用及工具结果续接、对话续接、
 `low`/`max` effort 和 WebSearch 最终回答重组。目录公布了全部五种配置 effort；
 它的窗口为 1,000,000 token，所以 Claude Code 看到的是该 Opus ID 的 1M 版本 `claude-opus-5.5[1m]`。WebSearch 检索仍使用 `webSearchBackend`
-或 `gptModel`。
+或所选列表中第一个兼容的模型。
 
 **2026-09-23 的验证使用翻译路径：** 该模型的 `tool_choice` 类型 `tool` 和 `any`
 返回 HTTP 400，自动工具选择可用。该观察不是对原生 API 能力的测量。Relay 会保留
@@ -374,31 +354,13 @@ Windows PowerShell：
 notepad "$env:USERPROFILE\.copilot-relay\config.yaml"
 ```
 
-在 macOS/Linux 上，可选用 **Mike Farah 的 `yq` v4** 切换 GPT 路由并保留你的 Opus
-选择；直接用编辑器不需要额外依赖：
+只修改默认模型时，编辑第一项即可。例如，若你的目录公布了此 ID，在 macOS/Linux 可用 Mike Farah 的 `yq` v4：
 
 ```sh
-cp -p ~/.copilot-relay/config.yaml ~/.copilot-relay/config.yaml.bak
-yq -i '.gptModel = "gpt-6-astra" | .thinkEffort = "max"' ~/.copilot-relay/config.yaml
+yq -i '.models[0] = "gpt-6-astra"' ~/.copilot-relay/config.yaml
 ```
 
-确认另一个配置模型支持后再用 `max`。全新安装的默认组合为：
-
-```yaml
-gptModel: gpt-6-astra
-opusModel: claude-opus-5.5
-thinkEffort: max
-```
-
-这些键支持热重载。如需立即验证两条路由，先等待正在进行的工作结束，再运行
-`copilot-relay restart`，或通过服务管理器重启（见各平台服务页面）。启动会发送少量真实
-上游请求并消耗 token；`restart` 会以前台方式运行 relay。`status --deep` 只向 GPT
-路由发送一次真实请求，不是对两条路由的完整验证。
-
-已有安装会保留已保存的模型选择，升级软件包不会迁移这些值。如果启动报告 Astra 不可用，
-请编辑已生成的 `config.yaml`，选择账号支持的模型，例如**目录中存在时**使用
-`gpt-5.6-sol`，并设置兼容的 effort。Relay 会明确失败，不会静默回退。需要撤销修改时，
-恢复 `config.yaml.bak`。
+建议用 `copilot-relay models select` 核对后保存。有效列表支持热重载。`copilot-relay restart` 重新对照目录校验全部所选 ID，只向第一项发送真实探测，并非测试所有模型。用 `models --deep --model <id>` 测试其他模型。要刷新客户端已保存的模型目录，请另行应用 setup。
 
 ### 使用模型的完整 context 和输出预算
 
@@ -423,7 +385,7 @@ context 计数，不能扩大上游容量。任何 ID（无论是否为 Claude�
 | --- | ---: | ---: | ---: |
 | `claude-opus-5.5`（2026-09-23 验证） | 1,000,000 | 1,000,000 | 128,000 |
 
-启动时会在 `Model token limits` 行记录 `gptModel` 和 `opusModel` 的上限。这些值来自模型发现，并非运行时代码写死的限制，也不是通过生产环境中的百万 token
+启动时会在 `Model token limits` 行记录 所选模型的上限。这些值来自模型发现，并非运行时代码写死的限制，也不是通过生产环境中的百万 token
 请求测得。应在总窗口内为输出（包括推理）预留空间。Relay 不会截短输入，也不会扩大
 客户端明确指定的较小输出预算。Prompt 是否真正符合限制，仍由上游判定。
 本地 `/v1/messages/count_tokens` 仅供预算参考，不是计费。文本使用可用 tokenizer，
@@ -442,14 +404,9 @@ Opus 5.5 公布的原生非流式输出上限为 16,000 token；超过时 relay 
 CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000 claude --model 'gpt-6-astra[1m]'
 ```
 
-也可以在 Claude Code 中输入 `/model gpt-6-astra[1m]`。`claudeSetup: true` 只在没有
-主要模型覆盖项时写入默认模型；它会保留已有模型选择和 shell wrapper。如果 wrapper
-固定了其他 `--model`，也需要修改。
-应使用配置模型的准确身份，不要假设内置别名具有相同的客户端 context 预算。
+也可以在 Claude Code 中输入 `/model gpt-6-astra[1m]`。检查 shell wrapper 是否固定了 `--model`：它可能覆盖文件设置。使用准确的模型身份才能获得正确的客户端窗口。
 
-如果发现的窗口小于 1M，自动设置会使用不带后缀的模型 ID，并在未设置时将
-`CLAUDE_CODE_MAX_CONTEXT_TOKENS` 初始化为实际窗口。否则 Claude 的 `[1m]` 后缀会覆盖
-该数值设置。以上述目录为例，手动配置 Grok 4.7 时可运行：
+窗口小于 1M 时应使用不带后缀的 ID，否则 Claude 的 `[1m]` 会优先于数值窗口设置。多个兼容模型共用一份 CLI 配置时，setup 使用已确认的最小共用窗口，而不是最大的窗口。以上述目录为例，手动配置 Grok 4.7 时可运行：
 
 ```sh
 CLAUDE_CODE_MAX_CONTEXT_TOKENS=500000 claude --model grok-4.7
@@ -586,7 +543,7 @@ relay 在读取正文、执行任何路由之前返回 HTTP `401` 及 Anthropic 
   且 `config.yaml`（或它链接到的文件）允许其他本地用户进行任何访问时，启动以及每次
   设置或修改密钥的重载都会记录一条错误，写明该文件及其模式，并提示对它运行
   `chmod 600`。Windows 没有这类模式位。
-- `claudeSetup: true` 时，`start` 会把密钥写成 Claude Code 的 `ANTHROPIC_AUTH_TOKEN`；
+- 显式应用 Claude CLI 设置时会把密钥写成 Claude Code 的 `ANTHROPIC_AUTH_TOKEN`；
   见 [Claude Code 配置](#claude-code-配置)。
 - `host` 不是 loopback 地址且 `apiKey` 为空时，启动会记录一条提到 `apiKey` 的警告。
   relay 仍会启动，已有的 `0.0.0.0` 配置继续可用。
@@ -621,9 +578,7 @@ relay 只供运行 `copilot-relay auth` 的那个 GitHub 账号的所有者本�
 token，因此修改之后：
 
 1. 编辑 `~/.copilot-relay/config.yaml` 中的 `apiKey`。
-2. 更新每个客户端。`claudeSetup: true` 时，运行 `copilot-relay restart` 或通过服务
-   管理器重启，让启动流程重写 `ANTHROPIC_AUTH_TOKEN`；设置写入只在启动时运行。否则
-   请在每个客户端中自行设置新密钥。
+2. 对要更新的客户端运行 `copilot-relay setup`，或自行写入新密钥。重启中继不会轮换客户端凭据。
 3. 重启正在运行的 Claude Code 会话。重启之前，它们会继续发送旧密钥并收到 `401`。
 
 ## upstreamProxy 规则
@@ -705,21 +660,16 @@ Upstream request failed without a response. HTTPS_PROXY or HTTP_PROXY is set, bu
 - `copilotBaseUrl`
 - `webSearchBackend`
 - `claudeUpstreamApi`
-- `gptModel`
-- `opusModel`
+- `models`
 - `apiKey`
 
 需要重启：
 
 - `host`
 - `port`
-- `claudeSetup`
-- `codexSetup`
 - `upstreamProxy`
 
-`host` 和 `port` 需要重启，是因为 HTTP 监听 socket 已经绑定，运行中不能自动搬到新的
-host/port。`claudeSetup` 和 `codexSetup` 只在启动时读取一次，改了它们要等下次启动才生效。`upstreamProxy`
-只在启动时建立一次 relay 的上游连接，重载不会改动它们。
+`host` 和 `port` 需要重启，因为监听 socket 已经绑定。`upstreamProxy` 只在启动时建立一次上游连接。
 
 relay 每秒检查一次 `config.yaml`。未通过校验的修改会保留之前的运行时设置，并记录一条
 写明文件和原因的错误：
@@ -735,13 +685,11 @@ relay 仍会每秒重试，但不会重复这一行。再次保存文件或原�
 默认值及目录视图。重载只影响新请求，不改变活动回合的重试或后续调用。凭据是例外：
 每次尝试都会读取实时刷新的 token。
 
-改 `gptModel` 会改变新请求的上游路由，但不会重写 `~/.claude/settings.json` 中已有的模型或
-token 设置。切换模型时应检查这些设置；自动设置只补充缺失的预算值。改 `gptModel` 或
-`opusModel` 会立即改变 `GET /v1/models`，但 Codex 的模型列表在启动时写入，需要重启中继。
+有效的 `models` 修改会改变新请求的路由及 `GET /v1/models`，但不会更新任何客户端文件。要更新客户端的列表或凭据，请另行运行 `copilot-relay setup`。
 
 ## Claude Code 配置
 
-当 `claudeSetup: true` 时，`copilot-relay start` 会把下面的配置写入：
+`copilot-relay setup claude-code-cli` 会把下面的配置写入：
 
 ```text
 ~/.claude/settings.json
@@ -751,25 +699,15 @@ token 设置。切换模型时应检查这些设置；自动设置只补充缺�
 
 ```text
 ANTHROPIC_BASE_URL=http://127.0.0.1:4142
-ANTHROPIC_AUTH_TOKEN=<apiKey，或文件中没有 token 时的本地占位 token>
-CLAUDE_CODE_MAX_CONTEXT_TOKENS=<发现的 GPT context 窗口>
-CLAUDE_CODE_MAX_OUTPUT_TOKENS=<两个配置模型中最大的已公布输出预算>
+ANTHROPIC_AUTH_TOKEN=<apiKey，或未要求密钥时的 dummy>
+CLAUDE_CODE_MAX_CONTEXT_TOKENS=<已验证的共用窗口上限>
+CLAUDE_CODE_MAX_OUTPUT_TOKENS=<已验证的共用输出上限>
 CLAUDE_CODE_AUTO_MODE_SERVER=0
 ```
 
-设置了 `apiKey` 时，token 就是该密钥，会替换占位值或旧密钥，因为 relay 要求每个请求
-都携带它；见[要求客户端密钥](#要求客户端密钥)。之后 `start` 把该文件发布为只有你能读取
-（模式 `0600`；Windows 没有这类模式位），文件模式允许其他本地用户读取时也会重新发布。
-未设置 `apiKey` 时，`start` 保留已有的 `ANTHROPIC_AUTH_TOKEN`，即使它是之前的 `apiKey`
-写入的密钥，也不改变文件模式；只有 token 缺失或为空时才设为 `dummy`。此时任何值都可以，
-因为真正访问 GitHub Copilot 用的是 `~/.copilot-relay/` 里的 GitHub/Copilot token。
-两个预算变量仅在缺失时写入；明确设置的较小值会被保留。Relay 会按实际路由到的模型
-限制每个请求的输出预算，因此从 Astra 切换到 Opus 时，共用的客户端设置不会让请求
-超过 Opus 的上限。若网关没有提供有效的限制元数据，启动日志会说明限制不可用，
-并保留客户端的显式预算，而不是猜测容量。`claudeSetup: false` 时，请自行配置这些
-客户端变量。
-设置写入同样使用快照及原子替换；不会覆盖格式错误或已经存在的空设置文件，其他无关
-值也会保留。
+setup 将配置的 `apiKey` 写为 `ANTHROPIC_AUTH_TOKEN`；不要求密钥时写占位值 `dummy`，不会写入上游 token。POSIX 上设置文件仅所有者可读。若环境变量或其他提供方会改变请求目标或凭据，请根据冲突提示处理后再试；不会覆盖损坏的文件。
+
+Claude 的预算变量是全局设置：所有兼容模型都公布限制时，setup 取其中**最小的**上下文和输出预算。显式预算会保留并提示覆盖；信息不全时不猜测容量。中继仍按实际路由模型的限制处理每个请求。也可不运行 setup，自行设置这些变量。
 
 `CLAUDE_CODE_AUTO_MODE_SERVER=0` 同样只在缺少该键时写入。auto mode 下，Claude Code
 会请服务器检查 shell 命令等操作。经过 relay 时，这些检查在 `chat-completions` 和
@@ -786,12 +724,7 @@ CLAUDE_CODE_AUTO_MODE_SERVER=0
 
 ### 在模型选择器中选择模型
 
-只有在 `model` 和 `ANTHROPIC_MODEL` 都未设置时，`claudeSetup` 才把 `model` 设为 `gptModel` 的
-Claude Code ID。它保留你已有的模型设置，只按各模型自己的窗口调整其中的 `[1m]`，并且从不写入
-`availableModels` 或 `modelPicker`。要在
-`/model` 中按各自的名称显示两个槽位，请按[为每个客户端选择模型](ZH-Models.md)的说明，
-在用户级 `~/.claude/settings.json` 中添加 `modelPicker`；该页也解释了为什么 Claude Code 的
-网关模型发现不会列出非 Claude 模型。
+用 `copilot-relay setup claude-code-cli` 把所选 ID 及其目录名称应用到 CLI 的 `modelPicker`。桌面网关的兼容条件及其他客户端限制见[选择模型](ZH-Models.md)。
 
 ## 运行时文件
 
@@ -800,6 +733,8 @@ Claude Code ID。它保留你已有的模型设置，只按各模型自己的窗
   config.yaml
   github_token
   copilot_token.json
+  codex-models.json
+  setup-receipts/<target>.json
   logs/copilot-relay.2026-07-25.log   <- 当前文件，本地零点轮转
   logs/copilot-relay.2026-07-24.log
   captures/<local-date>/<request-id>/   <- 仅 debug；私有完整正文

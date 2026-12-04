@@ -12,14 +12,15 @@ numbers are deliberately omitted; they go stale, names do not.
 
 ```text
 src/
-  main.ts                     CLI entry (citty): auth, start, stop, restart, status, models, replay
+  main.ts                     CLI entry (citty), including dispatch for models select
   server.ts                   Hono app, request logging, health/root endpoints
   start.ts                    startup sequence and hot-reload wiring
   stop.ts                     process discovery and shutdown escalation
   restart.ts                  stop + start
   status.ts                   detection, health probe, --deep, --json, exit codes
   auth.ts                     GitHub device login command
-  setup.ts                    setup command: Claude Code CLI/app, Codex CLI/app
+  setup.ts                    explicit client setup and per-target results
+  models-select.ts            shared keyboard review, save and apply
   replay.ts                   replayCapture: validated offline current-handler replay
 
   routes/claude.ts            POST /v1/messages, count_tokens, GET /v1/models
@@ -30,7 +31,7 @@ src/
     messages.ts               Responses <-> Claude Messages translation for Claude models
     item-ids.ts               one id per output item in a streamed GPT reply
     catalog.ts                the exposed-model catalog Codex reads (model_catalog_json)
-    setup.ts                  codexSetup: catalog file and config.toml edits at start
+    setup.ts                  explicit setup: catalog file and config.toml edits
     thinking.ts               Claude thinking carried in a reasoning item's encrypted_content
 
   claude/
@@ -62,7 +63,7 @@ src/
     defaults.ts               shipped defaults
     paths.ts                  ~/.copilot-relay layout, resolved at import time
     auth.ts                   token storage and refresh scheduling
-    models.ts                 two-slot routing, 1M IDs, thinkEffort validation
+    models.ts                 ordered model routing, 1M IDs, thinkEffort validation
     preflight.ts              startup upstream verification
     lifecycle.ts              pid file, findRelayOnPort, findRelayProcessIds
     log.ts                    formatLogValue, rotation, retention
@@ -79,12 +80,12 @@ src/
 
 ## Config resolution, write-back, and reload
 
-`readAppConfig()` in `src/lib/app-config.ts` validates a flat scalar document,
+`readAppConfig()` in `src/lib/app-config.ts` validates scalar settings and the `models:` block list,
 resolves runtime values, then `materializeMissingKeys` appends **only absent keys**
 to the original text. Comments, unknown scalar keys, ordering, quote spelling and
 existing line endings survive. Duplicate canonical keys/aliases, unsupported YAML
 and invalid known values fail before write-back; an empty required value is not
-a missing key. Fresh/missing files use the package template (or legacy config).
+a missing key. Fresh files use the package template. Retired model/setup keys fail before write-back; there is no migration.
 
 `readFileSnapshot` / `writeFileSnapshot` in `src/lib/atomic-file.ts` resolve symlinks
 without replacing them, retain file mode, write a private temporary file and
@@ -92,7 +93,7 @@ publish complete bytes atomically. Identity, target and content checks reject
 observed concurrent edits; an initially absent file is published exclusively.
 Cooperative writers serialize in process. This is **not an OS-wide compare-and-swap
 rename**: an external writer can still race the final check and replacement.
-`applyClaudeConfig` shares this boundary, preserves unrelated settings and refuses
+`planClaudeConfig` shares this boundary, preserves unrelated settings and refuses
 malformed or already-empty JSON rather than overwriting it.
 A read whose only inconsistent identity field is `ctime` may be reacquired
 immediately, with at most three total attempts. Each retry must reproduce the
@@ -111,19 +112,14 @@ No default migration is added. A user's pin belongs to the user; the old
 Hot-reloaded — applies to work that starts after the change:
 
 `logLevel`, `logRetentionDays`, `thinkEffort`, `upstreamTimeoutSeconds`,
-`copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`, `gptModel`, `opusModel`
+`copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`, `models`, `apiKey`
 
 Requires restart:
 
-`host`, `port`, `claudeSetup`, `upstreamProxy`
+`host`, `port`, `upstreamProxy`
 
 `host` and `port` cannot move because the listening socket is already bound.
-`claudeSetup` is read once during startup, so toggling it changes nothing until
-the relay starts again. `upstreamProxy` builds the upstream dispatcher once,
-before the first upstream call, and a reload never rebuilds it (see
-[Outbound proxy](#outbound-proxy)). Changing `gptModel` reroutes upstream requests
-immediately but does not rewrite the model already saved in
-`~/.claude/settings.json` — that is written at startup.
+`upstreamProxy` builds the dispatcher once before the first upstream call; see [Outbound proxy](#outbound-proxy). Changing `models` changes routing, not client settings.
 
 A reload logs what it applied:
 
@@ -181,7 +177,7 @@ prompt is stored there. `toStatusConfig` shows the key as `[redacted]`. In
 model, config and search string before a row is shortened or padded, `safeId` in
 `src/lib/model-probe.ts` keeps an ID that holds it from being probed or printed,
 and both paths scrub each printed line again. While Claude Code's settings hold
-the key, `applyClaudeConfig` publishes them owner-only through the `ownerOnly`
+the key, `planClaudeConfig` publishes them owner-only through the `ownerOnly`
 option of `writeFileSnapshot`.
 
 Before consuming a POST body, `snapshotProxyConfig` in `src/lib/config.ts` and
@@ -201,7 +197,7 @@ since startup is found. `ensureCopilotModelCatalog` does not repeat that for a
 catalog the relay fetched less than 60 seconds ago: such a catalog that still
 omits the model is taken as current. Codex sends its internal `codex-auto-review`,
 which Copilot never lists, so without this every such request would wait for a
-`/models` round trip before it is routed to `gptModel`. A catalog for another
+`/models` round trip before it is routed to the default. A catalog for another
 base URL is rediscovered at once. Freshness is judged at the request's
 `admittedAt`, set by `snapshotProxyConfig`, so every pass of one request decides
 it the same way. Debug captures record the catalog's age at admission as
@@ -410,51 +406,15 @@ maintenance cost with no test covering it.
 
 ## Model routing
 
-`src/lib/models.ts` decides which Copilot models clients see and where a Claude
-request goes. There are two slots, `gptModel` and `opusModel`; `start` stores them in
-the runtime routing state on start and on every reload. There is no model list and no
-other route: every Claude request reaches one of the two slots.
+`src/lib/models.ts` prepares the ordered selection once per routing generation and catalog. `snapshotRuntimeState` keeps an admitted request on that generation during reloads. `getSelectedModelIds()` returns the Claude-facing IDs used by `GET /v1/models`; `getUpstreamModelIds()` returns the ordered wire IDs used by preflight and tokenizer preload.
 
-- `routeModelSlot(model)` makes one decision per request. It strips every `[1m]` and
-  compares case-insensitively: the `opusModel` ID wins first, then the `gptModel` ID;
-  any other name containing `opus` goes to `opusModel`, and the rest to `gptModel`, so
-  Claude Code's picker aliases (`opus`, `sonnet`, `haiku`) keep a predictable route.
-  `handleClaudeMessageRequest` in `src/routes/claude.ts` chooses the slot once, before catalog
-  discovery, and after discovery reads the same slot's ID again with
-  `slotModelId(slot)`: a refreshed catalog can change the slot's spelling, never its
-  route. `routeModelId`, which `translateModelName` in `src/claude/translate.ts` calls,
-  is the two steps together. Codex's route resolves models separately
-  (`resolveCodexModel`, below).
-- `getSlotModelIds()` gives the IDs clients are offered: `gptModel`, then `opusModel`
-  unless it is the same model, each through `normalizeClaudeModelId`. `GET /v1/models`
-  and the startup `Models: <gpt> (gptModel), <opus> (opusModel)` line use it.
-  `getUpstreamModelIds()` gives the two slots' wire IDs for preflight and the tokenizer
-  preload.
-- The slots are prepared once per routing generation and catalog, not once per request.
-  `snapshotRuntimeState` in `src/lib/state.ts` copies the routing for every request, so
-  the copy cannot be a cache key; instead `routingGeneration` keeps one identity, in a
-  `WeakMap` beside the routing object, that the published routing and all its copies
-  share, and a reload publishes a new one. `preparedSlots` maps a generation, then a
-  catalog's `models` Map, to the prepared slots: both wire IDs, their lowercase forms,
-  and pins for the slots' configured spelling, wire spelling and `[1m]` forms. Both
-  keys are weak, so a retired generation's pins go with its last request.
-  `slotPreparations()` and `modelNormalizations()` are the test hooks that pin this.
-- `canonicalModelId(id, catalog)` strips every `[1m]` and takes the catalog key that
-  matches case-insensitively, else the lowercased ID. A slot's spelling is read from its
-  pins; any other name is computed each time through a per-catalog index
-  (`catalogIndexes`, a `WeakMap` from the catalog's Map to its keys by lowercase form,
-  built on first use; when two keys differ only in case, the first in catalog order
-  wins). No cache is keyed by a client-supplied name, so such a name never outlives its
-  request. Both the index and the pins rely on a published catalog never changing in
-  place: `CopilotModelCatalog.models` in `src/copilot/models.ts` is a `ReadonlyMap`, so
-  such a change fails typecheck, and discovery publishes a new catalog instead.
+- `matchModelId` compares exact selected and catalog IDs before matching a Claude family. `routeModelId` falls back to the first selection for Messages and rejects retired synthetic desktop IDs. Responses uses `resolveCodexModel` to check its own endpoint constraints.
+- `canonicalModelId` strips `[1m]` and uses catalog spelling when available, otherwise lowercase. A weakly keyed index over the immutable catalog avoids rescanning it or retaining arbitrary client-supplied names. `routingPreparations()` and `modelNormalizations()` expose the optimization to tests.
 - `normalizeClaudeModelId(model, contextWindowTokens?)` gives the ID Claude Code sees:
   any ID, Claude or not, whose own catalog window is at least 1,000,000 gets `[1m]`
   (the model's 1M version; the catalog has no separate `-1m` IDs), a smaller known
   window gives the plain ID, and an unknown window leaves the ID as given.
-  `applyClaudeConfig` in `src/lib/claude-settings.ts` applies it to each saved model
-  with that model's own window (`contextWindowOf`). Without a catalog, as when
-  standalone setup cannot fetch one, an ID therefore stays as configured.
+  Explicit Claude CLI setup uses each eligible model’s own window for its picker ID.
 - `loadCopilotModelCatalog` sends `x-github-api-version: 2026-06-01`
   (`catalogApiVersion`) on the `/models` request only, because that version reports
   `billing.token_prices`; inference keeps the client's default version. `parseBilling`
@@ -517,7 +477,7 @@ chat-completion-like results for any selected compatible model. Retrieval remain
 a distinct Responses `web_search_preview` operation; decision/final passes use
 the shared adapters, but a chat-only search backend produces a structured failed
 search instead of ordinary chat masquerading as retrieval. Missing capabilities
-remain unverified, not proof of built-in search support.
+remain unverified, not proof of built-in search support. An explicit `webSearchBackend` wins; otherwise the first compatible selected model is used. If none qualifies, retrieval fails without substituting an unselected model.
 
 ### Native Claude boundary
 
@@ -840,7 +800,7 @@ requested ID (`ensureCopilotModelCatalog`), pins it, and then:
 - a listed ID is sent as named, so Codex's own IDs, which match Copilot's, keep
   Codex's bundled metadata (its `apply_patch` tool and reasoning levels; the context
   window comes from Copilot's catalog, see [Codex](EN-Codex.md));
-- an unlisted ID, such as Codex's internal `codex-auto-review`, goes to `gptModel`;
+- an unlisted ID, such as Codex's internal `codex-auto-review`, goes to the default;
 - a model whose entry is not `chat`, or lacks `/responses`, is refused before any
   upstream call.
 
@@ -917,22 +877,17 @@ sent as a system instruction, since Copilot's Messages endpoint takes no schema.
 Going the other way, `prepareCodexPayload` removes the relay's Claude thinking from
 a GPT request (`isRelayThinking`, `src/codex/thinking.ts`).
 
-**Codex setup.** With `codexSetup`, `start` calls `applyCodexSetup`
-(`src/codex/setup.ts`) when `$CODEX_HOME` exists. It writes
-`~/.copilot-relay/codex-models.json` from `buildCodexCatalog` (`src/codex/catalog.ts`):
-the exposed models from `resolveExposedModels`, as plain IDs with `gptModel` first, a
-model Codex ships keeping Codex's own entry from the
+**Codex setup.** Only explicit client setup runs `planCodexSetup` (`src/codex/setup.ts`). `buildCodexCatalog` (`src/codex/catalog.ts`) generates `~/.copilot-relay/codex-models.json` with catalog labels and plain IDs in selected order, excluding models without a verified route. Shipped models keep their own entry from the
 vendored `vendor/codex/models.json`, any other built around `vendor/codex/prompt.md`.
 Codex 0.164 treats a `model_catalog_json` file as its whole list
-(`StaticModelsManager`), so its picker shows exactly these. `editCodexConfig` then
-sets the top-level `model_provider`, `model_catalog_json` and, when it names no
-listed model, `model`, and rewrites the `[model_providers.copilot-relay]` table. It edits
+(`StaticModelsManager`); that is the catalog contract, not GUI verification. `editCodexConfig` then
+sets `model_provider`, `model_catalog_json` and `model` (the first eligible ID), and rewrites the relay-owned `[model_providers.copilot-relay]` table. It edits
 line by line, so comments and layout stay: headers and keys are read with quoted
 parts, and lines inside multi-line strings are skipped. It refuses a provider defined
 by dotted keys or an inline table, and an inline `model_providers` table. Then it
 parses the result with `smol-toml`, integers past JavaScript's safe range as
 `BigInt`, and refuses unless it reads as the original with only those values
-changed, comparing every value with its type. `applyCodexSetup` edits from the same snapshot it
+changed, comparing every value with its type. The Codex adapter edits from the same snapshot it
 publishes against, so an edit saved in between is a conflict, not lost, and a file
 holding the apiKey is made owner-only again even when its content is current.
 
@@ -1652,7 +1607,7 @@ npm run build
 
 The npm test scripts preload `scripts/test-bootstrap.mjs` **before `tsx` and any
 source import**. It assigns each test process a private `HOME`, `USERPROFILE`,
-`CODEX_HOME` (a missing `.codex` there, so `codexSetup` skips), `CLAUDE_CONFIG_DIR`
+`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, Copilot and desktop profile paths,
 and temporary root, and cleans up only its owned directory on exit. This protects
 static imports too; use the same preload when running a focused test.
 

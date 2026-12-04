@@ -1,3 +1,4 @@
+import { emitKeypressEvents, type Key } from "node:readline"
 import { scrubLogSecrets } from "./log"
 import { sanitizeTerminalString, scrubSensitiveUrls } from "./redact"
 
@@ -168,6 +169,7 @@ export interface TableColumn<Row> {
   bold?: (row: Row) => boolean
   // A longer cell is cut to this many terminal columns, the last one an ellipsis.
   maxWidth?: number
+  cutMarker?: string
   // Leave the cell blank when it repeats the row above, as an hour or a day does in a trend.
   repeatBlank?: boolean
 }
@@ -201,8 +203,29 @@ export const displayWidth = (text: string): number => {
   return width
 }
 
+// A review detail may be a path or a model ID with no word breaks. Wrap without shortening it,
+// counting the same grapheme widths as the table formatter.
+export const wrapCells = (text: string, columns: number): string[] => {
+  const lines: string[] = []
+  let line = ""
+  let used = 0
+  for (const { segment } of graphemes.segment(text)) {
+    const width = graphemeWidth(segment)
+    if (used && used + width > columns) {
+      lines.push(line)
+      line = ""
+      used = 0
+    }
+
+    line += segment
+    used += width
+  }
+
+  return [...lines, line]
+}
+
 // Cuts at character boundaries only, so a surrogate pair or a combining sequence is never split.
-const cutCell = (text: string, maxWidth: number | undefined): string => {
+export const cutCell = (text: string, maxWidth: number | undefined, marker = "…"): string => {
   if (maxWidth === undefined || displayWidth(text) <= maxWidth) {
     return text
   }
@@ -219,11 +242,11 @@ const cutCell = (text: string, maxWidth: number | undefined): string => {
     width = next
   }
 
-  return `${kept}…`
+  return `${kept}${marker}`
 }
 
 const tableCell = <Row>(column: TableColumn<Row>, row: Row): string =>
-  cutCell(printableCell(column.cell(row)), column.maxWidth)
+  cutCell(printableCell(column.cell(row)), column.maxWidth, column.cutMarker)
 
 /**
  * Each column's width: its header and widest cell, and at least the given minimum. A table printed
@@ -287,9 +310,9 @@ export const renderTable = <Row>(
 }
 
 // The title is bold so a reader finds it first; the detail after it stays plain.
-export const heading = (title: string, detail?: string, color = false): string => {
+export const heading = (title: string, detail?: string, color = false, unicode = unicodeEnabled()): string => {
   const shown = boldText(title, color)
-  return detail === undefined ? shown : `${shown} · ${detail}`
+  return detail === undefined ? shown : `${shown} ${unicode ? "·" : "-"} ${detail}`
 }
 
 /**
@@ -338,4 +361,60 @@ export const formatTokens = (value: number): string => {
   }
 
   return String(value)
+}
+
+// One raw-mode lifetime spans picking, asynchronous preview and confirmation. A key sequence may
+// arrive in one read (pastes and PTYs), so retain pending keys in order across an awaited plan.
+export const withKeyboard = async <T>(run: (next: () => Promise<Key | undefined>) => Promise<T>): Promise<T> => {
+  const input = process.stdin
+  const raw = Boolean(input.isRaw)
+  const queue: Key[] = []
+  let waiting: ((key: Key | undefined) => void) | undefined
+  let cancelled = false
+  const cancel = () => {
+    cancelled = true
+    waiting?.(undefined)
+  }
+
+  const onKey = (text: string | undefined, key: Key) => {
+    if (key.ctrl && (key.name === "c" || key.name === "d")) {
+      cancel()
+    } else if (waiting) {
+      const deliver = waiting
+      waiting = undefined
+      deliver({ ...key, sequence: text ?? key.sequence })
+    } else {
+      queue.push({ ...key, sequence: text ?? key.sequence })
+    }
+  }
+
+  const next = async (): Promise<Key | undefined> => {
+    if (cancelled || input.readableEnded) {
+      return undefined
+    }
+
+    return queue.shift() ?? await new Promise((resolve) => {
+      waiting = resolve
+    })
+  }
+
+  emitKeypressEvents(input)
+  input.setRawMode(true)
+  try {
+    input.on("keypress", onKey)
+    input.on("end", cancel)
+    input.on("close", cancel)
+    process.on("SIGINT", cancel)
+    process.on("SIGTERM", cancel)
+    input.resume()
+    return await run(next)
+  } finally {
+    input.off("keypress", onKey)
+    input.off("end", cancel)
+    input.off("close", cancel)
+    process.off("SIGINT", cancel)
+    process.off("SIGTERM", cancel)
+    input.setRawMode(raw)
+    input.pause()
+  }
 }

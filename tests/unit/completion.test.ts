@@ -112,7 +112,7 @@ test("the completion spec carries each option, whether it takes a value, and the
   assert.deepEqual(option("cache", "model").values, { kind: "models" })
   assert.deepEqual(command("setup").positional, {
     kind: "words",
-    words: ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app"],
+    words: ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app", "copilot-cli", "copilot-app"],
   })
   assert.deepEqual(command("completion").positional, { kind: "words", words: [...completionShells] })
   assert.deepEqual(command("replay").positional, { kind: "directories" })
@@ -225,20 +225,32 @@ test("a description with quotes, brackets and colons cannot break a script", () 
   }
 })
 
-test("completion models come from config.yaml, in gptModel then opusModel order, without writing it", async () => {
+test("completion models come from config.yaml, in selected order, without writing it", async () => {
   assert.deepEqual(await completionModels(), [], "no config.yaml gives no models")
   assert.equal(fs.existsSync(paths.configPath), false, "reading must not create config.yaml")
 
   fs.mkdirSync(path.dirname(paths.configPath), { recursive: true })
-  const config = "gptModel: gpt-6-astra\nopusModel: claude-opus-5.5\n"
+  const config = "models:\n  - gpt-6-astra\n  - claude-opus-5.5\n  - extra\n"
   fs.writeFileSync(paths.configPath, config)
 
   try {
-    assert.deepEqual(await completionModels(), ["gpt-6-astra", "claude-opus-5.5"])
+    assert.deepEqual(await completionModels(), ["gpt-6-astra", "claude-opus-5.5", "extra"])
     assert.equal(fs.readFileSync(paths.configPath, "utf8"), config, "reading must not rewrite config.yaml")
 
-    fs.writeFileSync(paths.configPath, "gptModel: [unclosed\n")
+    fs.writeFileSync(paths.configPath, "models: [unclosed\n")
     assert.deepEqual(await completionModels(), [], "an unreadable config gives no models rather than an error")
+  } finally {
+    fs.rmSync(paths.configPath, { force: true })
+  }
+})
+
+test("completion does not print a selected ID that holds the relay key", async () => {
+  fs.mkdirSync(path.dirname(paths.configPath), { recursive: true })
+  const config = "apiKey: private-token-example\nmodels:\n  - safe\n  - prefix-private-token-example\n"
+  fs.writeFileSync(paths.configPath, config)
+  try {
+    assert.deepEqual(await completionModels(), ["safe"])
+    assert.equal(fs.readFileSync(paths.configPath, "utf8"), config)
   } finally {
     fs.rmSync(paths.configPath, { force: true })
   }
@@ -276,6 +288,8 @@ test("bash completes commands, options, setup targets and configured models", { 
     "claude-code-cli",
     "codex-app",
     "codex-cli",
+    "copilot-app",
+    "copilot-cli",
   ])
   assert.deepEqual(complete(["copilot-relay", "status", "--d"]), ["--deep"])
   assert.deepEqual(complete(["copilot-relay", "models", "--model", ""]), ["claude-opus-5.5", "gpt-6-astra"])
@@ -360,7 +374,7 @@ test("zsh offers commands, setup targets, configured models and option values on
   }
 
   assert.deepEqual(offered.get("copilot-relay se"), ["setup"])
-  assert.deepEqual(offered.get("copilot-relay setup "), ["claude-code-app", "claude-code-cli", "codex-app", "codex-cli"])
+  assert.deepEqual(offered.get("copilot-relay setup "), ["claude-code-app", "claude-code-cli", "codex-app", "codex-cli", "copilot-app", "copilot-cli"])
   assert.deepEqual(offered.get("copilot-relay models --model "), [injectedModel(marker), "claude-opus-5.5", "gpt-6-astra"])
   assert.equal(fs.existsSync(marker), false, "a model name must not run as a command")
   assert.deepEqual(offered.get("copilot-relay cache --since "), ["24h", "2d", "6h", "7d"])
@@ -487,7 +501,7 @@ test("PowerShell parses the script and completes commands and setup targets", { 
   }
 
   assert.deepEqual(offered.get("copilot-relay se|"), ["setup"])
-  assert.deepEqual(offered.get("copilot-relay setup |"), ["claude-code-app", "claude-code-cli", "codex-app", "codex-cli"])
+  assert.deepEqual(offered.get("copilot-relay setup |"), ["claude-code-app", "claude-code-cli", "codex-app", "codex-cli", "copilot-app", "copilot-cli"])
   assert.deepEqual(offered.get("copilot-relay status --d|"), ["--deep"])
   assert.deepEqual(offered.get("copilot-relay cache --since=2|"), ["--since=24h", "--since=2d"])
   assert.deepEqual(offered.get("copilot-relay models --model g| --deep"), ["gpt-6-astra"])

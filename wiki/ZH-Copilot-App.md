@@ -1,8 +1,7 @@
 # GitHub Copilot app 与 Copilot CLI
 
 GitHub Copilot app 和 Copilot CLI 可以使用自定义模型提供方，GitHub 称之为 bring your own
-key，目前是预览功能。把它指向中继后，它们使用的就是 Claude Code 和 Codex 所用的两个模型，
-即 `gptModel` 和 `opusModel`（见[为每个客户端选择模型](ZH-Models.md)），其用量也会出现在中继的日志和 `copilot-relay cache` 中。
+key（BYOK），目前是预览功能。中继通过 `GET /v1/models` 公布有序选择。转发的用量会记在中继日志与 `copilot-relay cache` 中。
 
 app 本身已经直接连接 GitHub Copilot，模型也相同。如果你想在一个地方查看所有客户端的日志和
 prompt 缓存命中率，就让它经过中继；否则内置提供方也能完成同样的工作，还少一跳。经过中继的
@@ -40,15 +39,7 @@ GPT-6 Astra 和 Claude Opus 5.5 上，一次普通回复和一次五步工具调
 | Wire API | Responses |
 | API key | 你的中继 `apiKey` |
 
-然后添加两个模型，每个槽位一个条目：
-
-| 模型 ID | 显示名称 |
-| --- | --- |
-| `gpt-6.2-astra`（你的 `gptModel`） | `GPT-6.2 Astra · Relay` |
-| `claude-opus-5.5`（你的 `opusModel`） | `Claude Opus 5.5 · Relay` |
-
-显示名称保留 Copilot 自己的模型名并加上 `· Relay`，这样模型选择器里中继模型和内置模型
-不会显示为同一个名称。模型 ID 请使用 `config.yaml` 中的 ID，去掉 `[1m]`。
+保存提供方并刷新模型发现。中继按[模型列表](ZH-Models.md)公布 ID 与显示名称。如果客户端版本需要手动添加，请使用该提供方的真实模型 ID，而不要借用其他厂商的别名。例如，`gpt-6.2-astra` 可标为 `GPT-6.2 Astra · Relay`，`claude-opus-5.5` 标为 `Claude Opus 5.5 · Relay`。
 
 如果表单没有 Responses 选项，改用 Anthropic 类型，base URL 填 `http://127.0.0.1:4142`，
 密钥和模型不变。
@@ -60,12 +51,13 @@ API key 是 `~/.copilot-relay/config.yaml` 中 `apiKey` 的值，app 会把它�
 `Model token limits` 行记录它们；[配置说明](ZH-Configuration.md)中的“使用模型的完整 context
 和输出预算”解释了这些值，以及为什么输出需要在总 context 中留出空间。
 
-`copilot-relay setup` 没有针对 app 的目标。app 把提供方存在自己的本地存储中，把密钥存在
-操作系统的安全存储中，两者都不是公开的接口，所以中继不会写入它们。
+`copilot-relay setup copilot-app` 报告 `manual` 并给出兼容的 wire API 和 ID；不会写入 app 的私有存储或操作系统凭据。`start` 不配置这两个 Copilot 客户端。
 
 ## 配置 Copilot CLI
 
-Copilot CLI 从环境变量读取提供方。在 zsh 或 bash 中：
+运行 `copilot-relay setup copilot-cli` 将中继配置为提供方，列出兼容模型及其显示名称，并保留其他提供方。环境变量可能覆盖文件，请核对 setup 结果。默认文件是 `$COPILOT_HOME/providers.json`（通常为 `~/.copilot/providers.json`），可用 `COPILOT_PROVIDERS_CONFIG` 指定其他文件。setup 仅添加或更新自己管理的提供方和模型。兼容 Responses 的模型使用 Responses 提供方；仅兼容 Messages 的模型使用 Anthropic 提供方；有目录名称时显示该名称。若 `COPILOT_PROVIDER_BASE_URL` 冲突且未指定提供方文件，结果为 `overridden`，不是成功写入。
+
+也可在 shell 中手动设置；zsh 或 bash 示例：
 
 ```sh
 export COPILOT_PROVIDER_BASE_URL=http://127.0.0.1:4142/v1
@@ -91,7 +83,7 @@ Anthropic 类型时，设置 `COPILOT_PROVIDER_TYPE=anthropic`，base URL 用
 
 ## 验证
 
-1. 选择 `GPT-6 Astra · Relay` 发送一条消息，再用 `Claude Opus 5.5 · Relay` 发送一条。
+1. 选择 `GPT-6.2 Astra · Relay` 发送一条消息，再用 `Claude Opus 5.5 · Relay` 发送一条。
 2. 同时查看中继日志：
 
    ```sh
@@ -120,4 +112,4 @@ Anthropic 类型时，设置 `COPILOT_PROVIDER_TYPE=anthropic`，base URL 用
 | 其他路径上的 `500 Unsupported Claude API route`，例如 `/v1/v1/messages` 或 `/responses` | base URL 结尾不对：Responses 要以 `/v1` 结尾，Anthropic 不带。 |
 | `401` 和 `authentication_error` | 密钥与 `apiKey` 不一致。从 `config.yaml` 重新复制。 |
 | 连接被拒绝 | 中继没有运行，或监听在其他端口。运行 `copilot-relay status`。 |
-| 模型选择器里缺少某个模型 | 手动把它添加到提供方，使用 `config.yaml` 中的 `gptModel` 或 `opusModel` ID，去掉 `[1m]`。 |
+| 模型选择器里缺少某个模型 | 刷新提供方的模型发现，核对 `models` 和上述 wire API；必要时手动添加兼容模型的真实 ID。 |

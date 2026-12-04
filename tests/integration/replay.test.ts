@@ -8,11 +8,12 @@ import path from "node:path"
 import net from "node:net"
 import test, { type TestContext } from "node:test"
 import { isDeepStrictEqual } from "node:util"
+import { unicodeTerminal } from "../fixtures/network"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 // src/lib/paths reads the home directory on import, so redirect HOME and USERPROFILE (Windows) first.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-replay-integration-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { replayCapture } = await import("../../src/replay")
@@ -35,7 +36,7 @@ test.after(async () => {
 
 const requestId = "10000000-0000-4000-8000-000000000088"
 const baseUrl = "https://fixture.invalid"
-const clientPayload = { model: "opus", max_tokens: 32, messages: [{ role: "user", content: "PRIVATE_PROMPT" }] }
+const clientPayload = { model: "claude-test", max_tokens: 32, messages: [{ role: "user", content: "PRIVATE_PROMPT" }] }
 const chatResponse = (text = "PRIVATE_RESPONSE") => ({
   id: "chat_provider_id", object: "chat.completion", created: 123,
   model: "claude-test", choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
@@ -64,7 +65,7 @@ const fixture = async (options: {
     }
   }
   const runtime: RuntimeState = {
-    modelRouting: { gptModel: "gpt-test", opusModel: "claude-test" },
+    modelRouting: { models: ["gpt-test", "claude-test", "third-model"] },
     thinkEffort: "low",
     upstreamBaseUrl: baseUrl,
     ...options.runtime
@@ -77,13 +78,13 @@ const fixture = async (options: {
   }
 
   const manifest: CaptureManifest = {
-    format: 1, relayVersion: "0.4.0", requestId,
+    format: 2, relayVersion: "0.9.0", requestId,
     method: "POST", path: "/v1/messages", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
     startedAt: "2026-09-30T00:00:00.000Z", captureState: "complete", handlerSettled: true,
     request: await writeBody("client-request.bin", Buffer.from(payload)), exchanges: [], refreshes: [],
     config: { host: config.host, port: config.port, upstreamTimeoutMs: config.upstreamTimeoutMs, vsCodeVersion: config.vsCodeVersion },
     runtime: {
-      modelRouting: runtime.modelRouting,
+      selectedModelIds: runtime.modelRouting!.models,
       thinkEffort: runtime.thinkEffort,
       ...(runtime.modelCatalog && { models: [...runtime.modelCatalog.models], catalogCurrent: runtime.modelCatalog.baseUrl === baseUrl })
     },
@@ -319,7 +320,7 @@ const runCli = async (target: string) => {
     execFile(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
       cwd: fileURLToPath(new URL("../../", import.meta.url)),
       timeout: 15_000,
-      env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: "1", FORCE_COLOR: "0" },
+      env: { ...process.env, ...unicodeTerminal, ...testHomeEnv(home), NO_COLOR: "1", FORCE_COLOR: "0" },
     }, (error, stdout, stderr) => {
       const code = error ? error.code : 0
       if (error?.killed || typeof code !== "number") {
@@ -491,7 +492,7 @@ test("complete captures replay the current handler without network, sockets, or 
 
   // Deliberately wrong ambient policy: replay must use the capture's recorded routing and effort,
   // and leave the ambient values untouched.
-  runtimeState.modelRouting = { gptModel: "WRONG_AMBIENT_MODEL", opusModel: "WRONG_AMBIENT_MODEL" }
+  runtimeState.modelRouting = { models: ["wrong-ambient-model"] }
   runtimeState.thinkEffort = "max"
 
   try {
@@ -576,7 +577,7 @@ const captureWithHttpCopilot = async (options: {
       },
     }
     const runtime: RuntimeState = {
-      modelRouting: { gptModel: "gpt-test", opusModel: "claude-test" },
+      modelRouting: { models: ["gpt-test", "claude-test", "third-model"] },
       thinkEffort: "low", upstreamBaseUrl: config.copilotBaseUrl,
     }
     options.configure?.(config, runtime)
@@ -675,7 +676,7 @@ const captureWithHttpCopilot = async (options: {
 
 test("captured relay stream errors keep their request ID during offline replay", async (t) => {
   const capture = await captureWithHttpCopilot({
-    payload: { model: "opus", stream: true, max_tokens: 32, messages: [{ role: "user", content: "Fixture" }] },
+    payload: { model: "claude-test", stream: true, max_tokens: 32, messages: [{ role: "user", content: "Fixture" }] },
     respond: (request, response) => {
       const body = JSON.parse(request.body)
       response.setHeader("content-type", "text/event-stream")
@@ -777,8 +778,9 @@ for (const mode of ["catalog", "fallback", "discovered-no-effort"] as const) {
     const id = "grok-4.7"
 
     const capture = await captureWithHttpCopilot({
+      payload: { ...clientPayload, model: id },
       configure: (config, runtime) => {
-        runtime.modelRouting = { gptModel: id, opusModel: id }
+        runtime.modelRouting = { models: [id] }
 
         // "fallback" has no catalog: legacy Chat preference, then the coded Responses recovery.
         if (mode === "catalog") {

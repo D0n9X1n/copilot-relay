@@ -245,10 +245,9 @@ test("shared upstream client preserves an already resolved non-Opus target", asy
   const address = upstream.address()
   assert(address && typeof address !== "string")
 
-  // The Opus lane points at a model whose ID lacks "opus", so routing the
-  // resolved ID a second time would move it onto the GPT lane.
-  runtimeState.modelRouting = { gptModel: "gpt-4.1", opusModel: "claude-sonnet-4.6" }
-  const payload = translateToOpenAI({ model: "opus", max_tokens: 32, messages: [{ role: "user", content: "OK" }] })
+  // Sonnet is not the default: translation and the shared client must preserve its resolved ID.
+  runtimeState.modelRouting = { models: ["gpt-4.1", "claude-sonnet-4.6"] }
+  const payload = translateToOpenAI({ model: "sonnet", max_tokens: 32, messages: [{ role: "user", content: "OK" }] })
   assert.equal(payload.model, "claude-sonnet-4.6")
 
   await createChatCompletions({

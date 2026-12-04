@@ -307,7 +307,7 @@ for (const model of ["gpt-6-astra", "claude-opus-5", "claude-opus-5.5"]) {
         host: "127.0.0.1", port: 0, upstreamTimeoutMs: 0, vsCodeVersion: "1.99.3",
       }
 
-      runtimeState.modelRouting = { gptModel: "gpt-6-astra", opusModel: model === "gpt-6-astra" ? "claude-opus-5.5" : model }
+      runtimeState.modelRouting = { models: ["gpt-6-astra", model === "gpt-6-astra" ? "claude-opus-5.5" : model] }
       runtimeState.upstreamBaseUrl = config.copilotBaseUrl
 
       try {

@@ -1,53 +1,28 @@
-# 为每个客户端选择模型
+# 选择模型及其顺序
 
-中继提供两个 Copilot 模型：`gptModel` 和 `opusModel`。每个 Claude 请求都会到达其中之一，所以
-Claude Code 始终使用同一对可预测的模型；Codex 和 Copilot 应用也会看到这两个模型，并且还可以请求
-模型目录列出的其他模型。本页说明路由规则、如何选择这两个
-模型、1M context 窗口、费用，以及每个客户端需要怎样设置。其他配置键见
-[配置说明](ZH-Configuration.md)。
-
-## 两模型规则
+`models:` 是非空的 Copilot ID 列表，第一项是默认模型。全新安装的配置为：
 
 ```yaml
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 ```
 
-| 请求中的模型名 | 到达 |
-| --- | --- |
-| 恰好是 `opusModel`（不区分大小写，带不带 `[1m]` 均可） | `opusModel` |
-| 恰好是 `gptModel`（不区分大小写，带不带 `[1m]` 均可） | `gptModel` |
-| 其他包含 `opus` 的名称，例如 `opus` 或 `claude-opus-4-5-20251101` | `opusModel` |
-| 其他任何名称，例如 `sonnet`、`haiku`、`claude-haiku-4-5-20251001` 或 `grok-4.7` | `gptModel` |
+## 选择一次，按需应用
 
-- 槽位自己的名称优先于 `opus` 规则，所以 `gptModel: gpt-opus-lab` 和
-  `opusModel: claude-sonnet-5` 各自到达自己的槽位。
-- 客户端看到的恰好是这两个模型：`GET /v1/models` 依次列出 `gptModel` 和 `opusModel`；两者
-  是同一个模型时只列一项。
-- 该规则适用于 Claude Code 的路由（`POST /v1/messages` 和 `/v1/messages/count_tokens`）。
-  Codex 的路由 `POST /v1/responses` 保留自己的规则；见 [Codex](ZH-Codex.md)。
-- 两个键对 Claude Code 路由和 `GET /v1/models` 热重载生效。要改变 Codex 列出的模型，需要
-  重启中继。
-- 全新安装从 `gptModel: gpt-6.2-astra` 开始。已有的 `config.yaml` 保留它自己的值。
+`copilot-relay models` 列出上游目录；加上搜索词可按 ID 或显示名称查找。两种操作都不会改变选择。运行 `copilot-relay models select` 用键盘选择并排列模型，或运行 `copilot-relay models select gpt-6.2-astra claude-opus-5.5` 从指定的准确 ID 开始。空格切换选中状态。要把 `[default]` 移到另一个已勾选的模型，将光标移到该行并按 `d`，无需取消原默认项的勾选。在核对界面用 `PgUp` 和 `PgDn` 翻阅客户端详情。确认顺序和默认项后，可以只保存中继配置，也可以将所选列表应用到指定客户端。以后还可用 `copilot-relay setup` 应用已保存的列表；非交互调用请明确指定目标。见[命令](ZH-Commands.md)。
 
-## 选择两个模型
+`start` 在监听前对照目录校验每个所选模型，但**只探测默认模型**，不配置客户端。用 `models --deep --model <id>` 单独验证其他模型（消耗 Copilot 用量）。`GET /v1/models` 按配置顺序公布列表；它既不是健康检查，也不是访问控制名单。
 
-`copilot-relay models` 列出你的 Copilot 账号可用的每个模型，以及它的费用和 context 窗口：
+## 哪个模型回答？
 
-```text
-copilot-relay models
-```
-
-把 `gptModel` 和 `opusModel` 设为列表中的 ID，一字不差。启动时会探测这两个模型；Copilot
-模型目录缺少其中任何一个时，启动会停止。
-
-旧版本写入的配置中可能还有一行 `models:`。它不起任何作用，也不会检查它的值；可以删除。
+对于 Messages 路由，精确匹配的 ID 优先，不区分大小写并忽略 `[1m]`。`opus` 等 Claude 系列别名匹配列表中该系列的第一项；没有匹配项时使用默认模型。其他名称仅仅包含 `opus` 并不算系列别名。端点和 effort 限制仍然适用。Responses 路由有自己的准入规则，见 [Codex](ZH-Codex.md)。
 
 ## 1M context
 
-Claude Code 把模型 ID 末尾的 `[1m]` 理解为一百万 token 的 context 窗口。槽位自己在模型目录中
+Claude Code 把模型 ID 末尾的 `[1m]` 理解为一百万 token 的 context 窗口。模型自身在模型目录中
 的窗口至少为 1,000,000 token 时，中继加上这个后缀，无需任何配置。已知窗口更小时显示不带后缀
-的 ID；窗口未知时，配置中的 ID 按原样保留。中继调用 Copilot 前会去掉 `[1m]`。
+的 ID；窗口未知时，不会擅自添加后缀。中继调用 Copilot 前会去掉 `[1m]`。
 
 | Copilot ID | 总 context | Claude Code 看到的 ID |
 | --- | ---: | --- |
@@ -74,55 +49,35 @@ token 的美元，例如 `gpt-6.2-astra` 为 `8/40`，`claude-opus-5.5` 为 `4/2
 `no_available_model_endpoints` 拒绝它们。如果该模型同时列出了 `/responses`，中继会把这样的
 请求在 `/responses` 上重试一次。
 
-## Claude Code CLI
+模型可选不等于它支持每个客户端参数。例如在 Codex 的 Claude 路由上，`--output-schema` 仅作为指令发送，不强制验证；不提供托管的 `web_search`。在 Messages 上，即便自动工具选择可用，强制 `tool_choice` 也可能失败。报告问题时请写明实际模型 ID 和路由，见 [Codex](ZH-Codex.md) 与[配置说明](ZH-Configuration.md)。
 
-`claudeSetup` 和 `copilot-relay setup claude-code-cli` 会把中继地址、token 和预算写入
-`~/.claude/settings.json`；尚未选择模型时，还把 `model` 设为 Claude Code 看到的 `gptModel`。
-Claude Code 自己的模型选择器别名随后遵循上面的规则：Opus 到达 `opusModel`，Sonnet 和 Haiku
-到达 `gptModel`。
+## 各客户端如何显示列表
 
-要在 `/model` 中按各自的名称显示两个槽位，请在用户级 `~/.claude/settings.json` 中添加
-`modelPicker`（Claude Code 2.1.242 或更新版本），并保留中继连接和其他所有设置：
+| 目标 | 显式配置后的行为 |
+| --- | --- |
+| Claude Code CLI | `modelPicker` 中的每一项将真实模型 ID 与目录显示名配对；标签不会改变上游身份。见 [Claude Code 选择器参考](https://code.claude.com/docs/en/settings-reference#modelpicker)。 |
+| Claude 桌面版 | 网关 `inferenceModels` 只能表示兼容的 Claude 身份。setup 给出可由客户端或 MDM 手动应用的 `inferenceProvider: gateway`、`inferenceGatewayBaseUrl`、`inferenceCredentialKind: static` 和 `inferenceModels`（真实 ID 与 `labelOverride`）；密钥在客户端输入。不写私有配置，不编造 Anthropic ID。请先查看配置结果。 |
+| Codex CLI 和 app | 二者共用 `config.toml` 和目录文件，使用不带后缀的真实 ID、易读名称及兼容的默认项。见 [Codex](ZH-Codex.md)。 |
+| Copilot CLI | 配置中继提供方的可选模型，不替换其他提供方；环境变量可以覆盖文件设置。 |
+| Copilot app | 在应用内添加 BYOK 提供方后，模型发现会读取中继列表。没有公开写入接口时，setup 提供手动步骤，不修改私有存储。见 [Copilot app 与 CLI](ZH-Copilot-App.md)。 |
+
+按上例窗口，Claude CLI 选择器对应以下字段（仅为节选，不要用它覆盖整个设置文件）：
 
 ```json
 {
+  "model": "gpt-6.2-astra[1m]",
   "modelPicker": {
+    "replaceBuiltInOptions": true,
     "options": [
-      { "model": "opus[1m]", "label": "Opus" },
-      { "model": "gpt-6.2-astra[1m]", "label": "GPT-6.2 Astra", "behavesAs": "claude-sonnet-5" }
-    ],
-    "replaceBuiltInOptions": true
-  },
-  "env": {
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5.5[1m]"
+      { "model": "gpt-6.2-astra[1m]", "label": "GPT-6.2 Astra" },
+      { "model": "claude-opus-5.5[1m]", "label": "Claude Opus 5.5" }
+    ]
   }
 }
 ```
 
-- `model` 按原样发送，所以请使用 Claude Code 看到的 ID，中继显示 `[1m]` 的就带上 `[1m]`。
-  `ANTHROPIC_DEFAULT_OPUS_MODEL` 让 `opus[1m]` 指向 `opusModel` 的 1M 版本。
-- `behavesAs`（Claude Code 2.1.257 或更新版本）取你的 Claude Code 版本已经认识的模型 ID，
-  例如 `claude-sonnet-5`。
-- `replaceBuiltInOptions: true` 只显示这些行以及 **Default**。
+### 验证范围
 
-见 [modelPicker 参考](https://code.claude.com/docs/en/settings-reference#modelpicker)
-和[模型配置](https://code.claude.com/docs/en/model-config)。Anthropic 不支持通过网关把
-Claude Code 路由到非 Claude 模型；见 [LLM gateway](https://code.claude.com/docs/en/llm-gateway)。
+使用隔离的主目录，Claude Code CLI **2.1.332** 与 Copilot CLI **1.0.119** 都显示了所选模型的目录标签。选中非 Claude 测试模型后，Claude Code 通过 `/v1/messages`、Copilot CLI 通过 `/v1/responses` 把真实 ID 发到了本地模拟端点。Claude Code 保留 **Default**；Copilot CLI 还显示不可用的内置项。此检查验证了 CLI 的选择及请求身份，**不证明真实 Copilot 接受该请求**。本次未运行 Codex 可执行文件或 Claude、Codex、Copilot 三款桌面应用。
 
-## Claude Code app
-
-`copilot-relay setup claude-code-app` 把 `opusModel` 作为 app 的 Opus 档位，把 `gptModel`
-作为 Sonnet 档位；见[命令](ZH-Commands.md)。
-
-## Codex
-
-`start` 时的 `codexSetup`，以及 `copilot-relay setup codex-cli codex-app`，会把两个槽位写入
-`~/.copilot-relay/codex-models.json`，使用不带 `[1m]` 的 Copilot ID，`gptModel` 排在第一位
-作为默认。Codex 当前选择的模型如果是其中之一，会被保留；否则改为 `gptModel`。Codex 仍可指定
-Copilot 模型目录列出的其他任何模型。见 [Codex](ZH-Codex.md)。
-
-## Copilot app 与 Copilot CLI
-
-按照 [GitHub Copilot app 与 Copilot CLI](ZH-Copilot-App.md) 的说明把中继添加为自定义提供方，
-为每个槽位添加一个模型条目，使用不带 `[1m]` 的 Copilot ID。对于 Copilot CLI，把
-`COPILOT_MODEL` 设为任一槽位，或用 `/model` 切换。
+应用设置后重新打开客户端。成功写入文件不代表正在运行的选择器已经加载它，也不能证明模型接受所有请求参数。Anthropic 不支持通过网关运行非 Claude 模型；见 [LLM gateway](https://code.claude.com/docs/en/llm-gateway)。

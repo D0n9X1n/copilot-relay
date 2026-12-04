@@ -4,14 +4,14 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 import { readLogs } from "../fixtures/logs"
 
 // See log-rotation.test.ts: the home directory must be redirected before
 // paths.ts loads, and Windows resolves it from USERPROFILE rather than HOME.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-capture-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { RequestTrace, withRequestTrace, withTraceObserver, recordedFetch, recordedRefresh, cleanupCaptures, flushCaptures } = await import("../../src/lib/request-trace")
@@ -106,6 +106,37 @@ test("diagnostic snapshots expose safe settled outcomes without bodies or captur
   assert.equal(snapshot.exchanges[0].providerRequestId, "provider-safe-42")
   assert.doesNotMatch(JSON.stringify(snapshot), /PRIVATE_|ROTATED_|requestHeaders|responseHeaders|authorization/)
   assert.equal(trace.captureDirectory, undefined)
+})
+
+test("upstream completions append only a distinct, safe outbound model on the existing line", async () => {
+  const { setLogLevel } = await import("../../src/lib/log")
+  setLogLevel("info")
+  log.level = -999
+  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000141", new Request("http://localhost/v1/messages"), config, {}, false)
+  const cases = [
+    ["wire-a", "reported", " model=reported", " wire_model=wire-a"],
+    ["wire-b", undefined, "", " wire_model=wire-b"],
+    ["reported", "reported", " model=reported", ""],
+    [undefined, "reported", " model=reported", ""],
+    ["prefix-PRIVATE_CREDENTIAL", "reported", " model=reported", ""],
+    ["bad id", "reported", " model=reported", ""],
+  ] as const
+  for (const [index, [outboundModel, model]] of cases.entries()) {
+    const response = await trace.fetch({
+      path: "/responses", method: "POST", headers: {}, outboundModel, upstreamRequestId: `wire-test-${index}`,
+    }, async () => Response.json({ model }))
+    await response.text()
+  }
+
+  trace.handlerSettled()
+  await trace.captureResponse(Response.json({})).text()
+  await trace.finished
+  await flushLogs()
+
+  const prefix = `request_id=${trace.requestId} upstream_request_id=`
+  const completions = (await readLogs()).split("\n").filter((line) => line.includes(prefix))
+  assert.deepEqual(completions.map((line) => line.slice(line.indexOf(prefix) + prefix.length)),
+    cases.map(([, , reported, wire], index) => `wire-test-${index} completion path=/responses http_status=200 body=complete${reported} finish_reason=unknown stop_reason=unknown terminal=unknown${wire}`))
 })
 
 test("trace observers are request-scoped and cannot consume a response", async () => {
@@ -449,7 +480,7 @@ test("capture retention keeps the cutoff local calendar day", async () => {
   const expiredDay = new Date(cutoffDay)
   expiredDay.setDate(expiredDay.getDate() - 1)
   const keep = await seedCapture(formatLogDate(cutoffDay), "6", "complete")
-  const remove = await seedCapture(formatLogDate(expiredDay), "7", "complete")
+  const remove = await seedCapture(formatLogDate(expiredDay), "7", "complete", { format: 2 })
 
   await cleanupCaptures(3, now)
 
@@ -517,9 +548,15 @@ test("a trace that does not capture holds no copy of the model catalog", async (
 })
 
 test("a capturing trace writes the model catalog it started with to its metadata", async () => {
-  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000112", new Request("http://localhost/v1/messages"), config, { modelCatalog: traceCatalog }, true)
+  const models = ["claude-test", "gpt-test[1m]"]
+  const admitted = [...models]
+  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000112", new Request("http://localhost/v1/messages"), config, { modelCatalog: traceCatalog, modelRouting: { models } }, true)
+  models.reverse()
   const meta = await finishTrace(trace)
 
+  assert.equal(meta.format, 2)
+  assert.deepEqual(meta.runtime.selectedModelIds, admitted)
+  assert.equal(Object.hasOwn(meta.runtime, "modelRouting"), false)
   assert.deepEqual(meta.runtime.models, [...traceCatalog.models.entries()])
   assert.equal(meta.runtime.catalogCurrent, true)
 })

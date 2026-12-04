@@ -7,8 +7,9 @@ import type { ProxyConfig } from "./config"
 import { createUpstreamDeadline } from "./deadline"
 import { sameFile, sameOpenedFile } from "./file-identity"
 import { log, registerLogSecret } from "./log"
+import { defaultModelRouting } from "./models"
 import { formatLogDate, paths } from "./paths"
-import type { RuntimeState } from "./state"
+import { routingGeneration, type RuntimeState } from "./state"
 import { appVersion } from "./version"
 
 const headerNames = new Set([
@@ -98,7 +99,7 @@ export interface CapturedExchange {
 }
 
 export interface CaptureManifest {
-  format: 1
+  format: 2
   relayVersion: string
   requestId: string
   method: string
@@ -124,7 +125,8 @@ export interface CaptureManifest {
     webSearchBackend?: string
     claudeUpstreamApi?: string
   }
-  runtime: Omit<RuntimeState, "modelCatalog" | "upstreamBaseUrl"> & {
+  runtime: Omit<RuntimeState, "modelCatalog" | "modelRouting" | "upstreamBaseUrl"> & {
+    selectedModelIds: readonly string[]
     models?: Array<[string, unknown]>
     catalogCurrent?: boolean
     // How old the catalog was when the request arrived, for one the relay fetched; replay rebuilds
@@ -135,6 +137,7 @@ export interface CaptureManifest {
 }
 
 export interface RecordedRequest {
+  outboundModel?: string
   method: string
   path: string
   headers: NonNullable<RequestInit["headers"]>
@@ -623,11 +626,11 @@ export class RequestTrace {
       this.resolveFinished = resolve
     })
 
-    const { modelCatalog, upstreamBaseUrl: _base, ...policy } = runtime
+    const { modelCatalog, modelRouting, upstreamBaseUrl: _base, ...policy } = runtime
     const catalog = modelCatalog ?? config.modelCatalog
     const nativeMode = (config as ProxyConfig & { claudeUpstreamApi?: string }).claudeUpstreamApi
     this.manifest = {
-      format: 1,
+      format: 2,
       relayVersion: appVersion,
       requestId,
       ownerPid: process.pid,
@@ -650,6 +653,7 @@ export class RequestTrace {
       },
       runtime: {
         ...policy,
+        selectedModelIds: routingGeneration(modelRouting ?? defaultModelRouting).models,
         catalogCurrent: catalog?.baseUrl === config.copilotBaseUrl,
         ...(catalog?.fetchedAt !== undefined && {
           catalogAgeMs: Math.max(0, (config.admittedAt ?? Date.now()) - catalog.fetchedAt),
@@ -838,7 +842,9 @@ export class RequestTrace {
       const done = () => {
         observer.finish()
         exchange.outcome = observer.fields
-        log.info(`request_id=${this.requestId} upstream_request_id=${input.upstreamRequestId} completion path=${input.path} http_status=${response.status} body=${exchange.response!.state} ${this.formatOutcome(observer.fields)}`)
+        const wireModel = input.outboundModel === observer.fields.model ? undefined : this.metadataValue(input.outboundModel)
+        const wireField = wireModel === undefined ? "" : ` wire_model=${wireModel}`
+        log.info(`request_id=${this.requestId} upstream_request_id=${input.upstreamRequestId} completion path=${input.path} http_status=${response.status} body=${exchange.response!.state} ${this.formatOutcome(observer.fields)}${wireField}`)
       }
 
       if (!response.body) {
@@ -1300,7 +1306,7 @@ const sweepCaptures = async (days: number, now: Date): Promise<void> => {
         await checkedDirectory(directory, dayStat)
         const captureStat = await checkedDirectory(capture)
         const manifest = await readRetentionManifest(path.join(capture, "meta.json"))
-        if (!record(manifest) || manifest.format !== 1 || manifest.requestId !== entry.name) {
+        if (!record(manifest) || (manifest.format !== 1 && manifest.format !== 2) || manifest.requestId !== entry.name) {
           continue
         }
 

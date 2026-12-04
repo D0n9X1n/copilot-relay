@@ -1,12 +1,10 @@
-// Codex CLI and app setup at start: point Codex at this relay with no ChatGPT sign-in, and give it
-// the two-model catalog. Only the relay's provider table and three top-level keys are written;
-// everything else in config.toml is left as it is.
 import fs from "node:fs/promises"
 import path from "node:path"
 
 import { parse, TomlError } from "smol-toml"
 
-import { readFileSnapshot, writeFileSnapshot, type FileSnapshot } from "~/lib/atomic-file"
+import { readFileSnapshot } from "~/lib/atomic-file"
+import { prepareFiles, SetupInputError, staticSetup, type PreparedSetup } from "~/lib/setup-files"
 import { buildCodexCatalog, readCodexVendorFiles, type CatalogModel } from "./catalog"
 
 export const codexProviderId = "copilot-relay"
@@ -36,7 +34,7 @@ export interface CodexSetupResult {
 }
 
 /** config.toml holds the relay's provider in a form the relay will not rewrite safely. */
-export class CodexConfigError extends Error {
+export class CodexConfigError extends SetupInputError {
   constructor(message: string) {
     super(message)
     this.name = "CodexConfigError"
@@ -56,9 +54,12 @@ const parseOptions = { integersAsBigInt: "asNeeded" } as const
 const providerPath = ["model_providers", codexProviderId]
 
 // The provider table as config.toml lines, and as the value TOML reads from those lines.
+const ownershipMarker = "# Written by copilot-relay setup; edits in this table are replaced on the next setup."
+const previousMarker = "# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start."
+
 const providerBlock = (input: CodexConfigInput): Array<string> => [
   `[model_providers.${codexProviderId}]`,
-  "# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start.",
+  ownershipMarker,
   `name = ${tomlString(codexProviderId)}`,
   `base_url = ${tomlString(`${input.baseUrl}/v1`)}`,
   "wire_api = \"responses\"",
@@ -258,7 +259,7 @@ const parseToml = (text: string): TomlTable => {
   } catch (error) {
     if (error instanceof TomlError) {
       // The parser's message quotes the line, which can hold a credential, so only its number is kept.
-      throw new CodexConfigError(`config.toml is not valid TOML (line ${error.line}); fix it, or set codexSetup: false.`)
+      throw new CodexConfigError(`config.toml is not valid TOML (line ${error.line}); fix it before retrying setup.`)
     }
 
     throw error
@@ -301,13 +302,17 @@ const parsesTo = (text: string): TomlTable | undefined => {
 /**
  * config.toml with the relay's provider selected.
  *
- * Sets the top-level model_provider and model_catalog_json, and model when it does not already name
- * one of the catalog's models. Replaces the [model_providers.copilot-relay] table, or appends it.
+ * Sets the top-level model_provider and model_catalog_json, and model to the first eligible selection. Replaces the [model_providers.copilot-relay] table, or appends it.
  * The edit works line by line so comments and layout stay, and is then checked by parsing: unless
  * the result reads as the original with only those values changed, it throws instead.
  */
-export const editCodexConfig = (text: string, input: CodexConfigInput): string => {
-  const original = parseToml(text)
+const editParsedConfig = (text: string, input: CodexConfigInput, original: TomlTable): string => {
+  for (const key of ["model", "model_provider", "model_catalog_json"]) {
+    if (original[key] !== undefined && typeof original[key] !== "string") {
+      throw new CodexConfigError(`Codex ${key} is not a string; left unchanged.`)
+    }
+  }
+
   const eol = text.includes("\r\n") ? "\r\n" : "\n"
   const parsed = parseLines(text.length === 0 ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/))
 
@@ -330,6 +335,20 @@ export const editCodexConfig = (text: string, input: CodexConfigInput): string =
     }
   }
 
+  const providerLines = parsed.filter((line) => isProviderPath(line.table))
+  if (providerLines.length && !providerLines.some((line) => line.text === ownershipMarker || line.text === previousMarker)) {
+    throw new CodexConfigError("The existing copilot-relay provider is not owned by setup; left unchanged.")
+  }
+
+  const provider = isTable(original.model_providers) ? original.model_providers[codexProviderId] : undefined
+  if (isTable(provider)) {
+    const managedKeys = new Set(["name", "base_url", "wire_api", "requires_openai_auth", "supports_websockets", "http_headers"])
+    const headers = provider.http_headers
+    if (Object.keys(provider).some((key) => !managedKeys.has(key)) || (headers !== undefined && (!isTable(headers) || Object.keys(headers).some((name) => name !== "x-api-key")))) {
+      throw new CodexConfigError("The relay provider has additional, unmanaged settings. No files written.")
+    }
+  }
+
   // Drop the managed table and its subtables; they are written fresh at the end.
   const kept = parsed.filter((line) => !isProviderPath(line.table))
   const lines = kept.map((line) => line.text)
@@ -338,8 +357,10 @@ export const editCodexConfig = (text: string, input: CodexConfigInput): string =
     firstHeader = lines.length
   }
 
-  const currentModel = typeof original.model === "string" ? original.model : undefined
-  const model = currentModel !== undefined && input.models.includes(currentModel) ? currentModel : input.models[0]!
+  const model = input.models[0]
+  if (!model) {
+    throw new CodexConfigError("No eligible Codex model selected.")
+  }
 
   const settings: Array<[string, string]> = [
     ["model_provider", codexProviderId],
@@ -385,50 +406,63 @@ export const editCodexConfig = (text: string, input: CodexConfigInput): string =
   const actual = parsesTo(result)
   if (actual === undefined || !sameToml(actual, expected)) {
     throw new CodexConfigError(
-      `config.toml could not be edited without changing other settings; add the ${codexProviderId} provider by hand, or set codexSetup: false.`,
+      `config.toml could not be edited without changing other settings; add the ${codexProviderId} provider by hand.`,
     )
   }
 
   return result
 }
 
-// Publishes content to the file a snapshot read, unless it is already current. A file holding the
-// apiKey is published owner-only, and published again when its mode lets other local users read it,
-// even if its content is current. Windows has no POSIX mode bits.
-const publish = async (snapshot: FileSnapshot, content: string, holdsKey: boolean): Promise<boolean> => {
-  const keyExposed = holdsKey && process.platform !== "win32" && snapshot.raw !== null && (snapshot.mode & 0o077) !== 0
-  if (snapshot.raw === content && !keyExposed) {
-    return false
+export const editCodexConfig = (text: string, input: CodexConfigInput): string => editParsedConfig(text, input, parseToml(text))
+
+export const planCodexSetup = async (input: CodexSetupInput): Promise<PreparedSetup> => {
+  const configPath = path.join(input.codexHome, "config.toml")
+  if (!input.force && !(await fs.stat(input.codexHome).catch(() => undefined))?.isDirectory()) {
+    return staticSetup({ path: configPath, status: "skipped", detail: "Codex has not run here." })
   }
 
-  await writeFileSnapshot(snapshot, content, { ownerOnly: holdsKey })
-  return true
+  const config = await readFileSnapshot(configPath)
+  const original = parseToml(config.raw ?? "")
+  const next = editParsedConfig(config.raw ?? "", { ...input, models: input.models.map((model) => model.id) }, original)
+  const catalog = await readFileSnapshot(input.catalogPath)
+  if (config.resolvedPath === catalog.resolvedPath) {
+    throw new CodexConfigError("Codex settings and catalog resolve to the same file.")
+  }
+
+  const entries = buildCodexCatalog(input.models, await readCodexVendorFiles())
+  const content = `${JSON.stringify(entries, null, 2)}\n`
+  if (catalog.raw !== null && catalog.raw !== content) {
+    const providers = original.model_providers
+    if (!isTable(providers) || !Object.hasOwn(providers, codexProviderId) || original.model_catalog_json !== input.catalogPath) {
+      throw new CodexConfigError("The existing catalog is not owned by this Codex configuration; left unchanged.")
+    }
+
+    let existing: unknown
+    try {
+      existing = JSON.parse(catalog.raw)
+    } catch {
+      throw new CodexConfigError("The existing Codex catalog is not valid JSON; left unchanged.")
+    }
+
+    if (!isTable(existing) || !Array.isArray(existing.models) || !existing.models.every((row) => isTable(row) && typeof row.slug === "string")) {
+      throw new CodexConfigError("The existing Codex catalog has unexpected contents; left unchanged.")
+    }
+  }
+
+  const profile = typeof original.profile === "string" && isTable(original.profiles) ? original.profiles[original.profile] : undefined
+  const desired: TomlTable = { model: input.models[0]?.id, model_provider: codexProviderId, model_catalog_json: input.catalogPath }
+  const overrides = isTable(profile) ? Object.keys(desired).filter((key) => profile[key] !== undefined && profile[key] !== desired[key]) : []
+  return prepareFiles(configPath, [
+    { snapshot: catalog, content },
+    { snapshot: config, content: next, ownerOnly: true },
+  ], overrides.length ? { status: "overridden", detail: `The active Codex profile overrides ${overrides.join(", ")}; inspect the profile before launching Codex.` } : undefined)
 }
 
-/**
- * Sets up Codex for this relay when Codex is installed, that is when $CODEX_HOME exists.
- *
- * Writes the two-model catalog, then config.toml. Neither file is rewritten when it is already
- * current. config.toml is edited from the snapshot it is published against, so an edit saved in
- * between is refused as a conflict rather than lost.
- */
 export const applyCodexSetup = async (input: CodexSetupInput): Promise<CodexSetupResult> => {
-  const configPath = path.join(input.codexHome, "config.toml")
-  const home = await fs.stat(input.codexHome).catch(() => undefined)
-  if (!home?.isDirectory() && !input.force) {
-    return { configPath, skipped: true, changed: false }
+  const outcome = await (await planCodexSetup(input)).apply()
+  if (outcome.status === "failed") {
+    throw new CodexConfigError(outcome.detail ?? "Codex settings verification failed.")
   }
 
-  await fs.mkdir(input.codexHome, { recursive: true })
-
-  const catalog = buildCodexCatalog(input.models, await readCodexVendorFiles())
-  await fs.mkdir(path.dirname(input.catalogPath), { recursive: true })
-  const catalogSnapshot = await readFileSnapshot(input.catalogPath)
-  const catalogChanged = await publish(catalogSnapshot, `${JSON.stringify(catalog, null, 2)}\n`, false)
-
-  const snapshot = await readFileSnapshot(configPath)
-  const next = editCodexConfig(snapshot.raw ?? "", { ...input, models: input.models.map((model) => model.id) })
-  const configChanged = await publish(snapshot, next, Boolean(input.apiKey))
-
-  return { configPath, skipped: false, changed: catalogChanged || configChanged }
+  return { configPath: outcome.path, changed: outcome.status === "applied", skipped: outcome.status === "skipped" }
 }

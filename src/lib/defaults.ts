@@ -22,3 +22,7 @@ export const getClaudeConfigPath = (): string =>
 // redirects the home directory or CODEX_HOME sees its own.
 export const getCodexHome = (): string =>
   process.env.CODEX_HOME || path.join(os.homedir(), ".codex")
+
+// An explicit file takes precedence over both the default home and the legacy provider environment.
+export const getCopilotProvidersPath = (): string => path.resolve(process.env.COPILOT_PROVIDERS_CONFIG ||
+  path.join(process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot"), "providers.json"))

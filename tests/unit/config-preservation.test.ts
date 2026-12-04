@@ -4,12 +4,13 @@ import os from "node:os"
 import path from "node:path"
 import test, { type TestContext } from "node:test"
 
+import { testHomeEnv } from "../fixtures/test-home.mjs"
+
 import { withProxyEnvironment } from "../fixtures/network"
 
 // paths.ts captures the home directory at import time, including on Windows.
 const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "relay-config-preservation-"))
-process.env.HOME = tempHome
-process.env.USERPROFILE = tempHome
+Object.assign(process.env, testHomeEnv(tempHome))
 process.env.CONSOLA_LEVEL = "0"
 
 const { readAppConfig, watchAppConfig } = await import("../../src/lib/app-config")
@@ -24,15 +25,12 @@ const completeValues: Record<keyof AppConfig, string> = {
   apiKey: "",
   copilotBaseUrl: "https://config-fixture.invalid",
   upstreamProxy: "http://proxy-fixture.invalid:3128",
-  claudeSetup: "false",
-  codexSetup: "false",
   logLevel: "info",
   logRetentionDays: "7",
   thinkEffort: "high",
   upstreamTimeoutSeconds: "90",
   webSearchBackend: "search-fixture",
-  gptModel: "gpt-fixture",
-  opusModel: "opus-fixture",
+  models: "\n  - gpt-fixture\n  - opus-fixture",
   claudeUpstreamApi: "chat-completions",
 }
 
@@ -102,7 +100,6 @@ test.after(async () => {
 })
 
 for (const [key, value] of [
-  ["claudeSetup", "no"],
   ["port", "0"],
   ["logRetentionDays", "0"],
   ["port", "4193junk"],
@@ -112,8 +109,7 @@ for (const [key, value] of [
   ["logRetentionDays", "1.5"],
   ["host", "\"\""],
   ["copilotBaseUrl", ""],
-  ["gptModel", "''"],
-  ["opusModel", ""],
+  ["models", ""],
   ["apiKey", "short-key-15chr"],
   ["apiKey", "\"two words key value\""],
   ["upstreamProxy", "socks5://proxy.invalid:1080"],
@@ -127,31 +123,31 @@ for (const [key, value] of [
   })
 }
 
-test("a commented explicit false stays false and keeps its original spelling", async () => {
-  const original = "# do not manage settings\nclaude_setup: false # opt out\n"
+test("a commented timeout alias keeps its original spelling", async () => {
+  const original = "# no deadline\nupstream_timeout_seconds: 0 # opt out\n"
   await writeConfigFile(original)
 
   const config = await readAppConfig()
 
-  assert.equal(config.claudeSetup, false)
+  assert.equal(config.upstreamTimeoutSeconds, 0)
 
   const written = await readConfigFile()
   assert.ok(written.startsWith(original))
-  assert.doesNotMatch(written, /^claudeSetup:/m, "an alias already supplies the key")
+  assert.doesNotMatch(written, /^upstreamTimeoutSeconds:/m, "an alias already supplies the key")
 })
 
 test("quoted scalar hashes are values while trailing hashes introduce comments", async () => {
   const original = [
-    'gptModel: "gpt-fixture # literal" # retain this note',
-    "opusModel: 'opus-fixture # literal' # and this note",
+    'webSearchBackend: "fixture # literal" # retain this note',
+    "host: 'host # literal' # and this note",
     "",
   ].join("\n")
   await writeConfigFile(original)
 
   const config = await readAppConfig()
 
-  assert.equal(config.gptModel, "gpt-fixture # literal")
-  assert.equal(config.opusModel, "opus-fixture # literal")
+  assert.equal(config.webSearchBackend, "fixture # literal")
+  assert.equal(config.host, "host # literal")
   assert.ok((await readConfigFile()).startsWith(original))
 })
 
@@ -162,7 +158,7 @@ test("startup appends every missing default without removing comments or unknown
   const config = await readAppConfig()
 
   assert.equal(config.port, 4193)
-  assert.equal(config.claudeSetup, true)
+  assert.deepEqual(config.models, ["gpt-6.2-astra", "claude-opus-5.5"])
   assert.equal(config.logRetentionDays, 3)
   assert.equal(config.upstreamTimeoutSeconds, 180)
   assert.equal(config.webSearchBackend, undefined)
@@ -194,8 +190,8 @@ test("a complete document keeps empty backend, timeout zero, comments and bytes"
 
 for (const duplicate of [
   "port: 4193\nport: 4194\n",
-  "claudeSetup: false\nclaude_setup: true\n",
-  "gpt_model: first\ngptModel: second\n",
+  "logLevel: info\nlog_level: debug\n",
+  "models:\n  - one\nmodels:\n  - two\n",
 ]) {
   test(`duplicate configuration keys are rejected: ${duplicate.trim().replaceAll("\n", ", ")}`, async () => {
     await writeConfigFile(duplicate)
@@ -206,10 +202,10 @@ for (const duplicate of [
 }
 
 for (const unsupported of [
-  "gptModel: [one, two]\n",
+  "models: [one, two]\n",
   "custom_hint:\n  nested: value\n",
-  "gptModel: |\n",
-  'gptModel: "unterminated\n',
+  "host: |\n",
+  'host: "unterminated\n',
 ]) {
   test(`unsupported YAML is rejected unchanged: ${unsupported.trim().replaceAll("\n", ", ")}`, async () => {
     await writeConfigFile(unsupported)
@@ -307,7 +303,7 @@ test("generated config guidance identifies all restart-only settings", async () 
   await readAppConfig()
 
   const written = await readConfigFile()
-  assert.match(written, /host, port, claudeSetup, codexSetup, and upstreamProxy require restart/)
+  assert.match(written, /host, port, and upstreamProxy require restart/)
   assert.doesNotMatch(written, /This file is hot-reloaded while/)
 })
 
@@ -331,7 +327,7 @@ test("hot reload applies a complete valid edit without rewriting the document", 
   })
 
   const edited = `# edited by the operator\n${completeDocument({
-    claudeSetup: "false # still opted out",
+    models: "\n  - next-model # updated list",
     thinkEffort: "low",
     webSearchBackend: "",
     upstreamTimeoutSeconds: "0",
@@ -342,7 +338,7 @@ test("hot reload applies a complete valid edit without rewriting the document", 
   await watcher.poll()
 
   assert.equal(active.thinkEffort, "low")
-  assert.equal(active.claudeSetup, false)
+  assert.deepEqual(active.models, ["next-model"])
   assert.equal(active.upstreamTimeoutSeconds, 0)
   assert.equal(active.webSearchBackend, undefined)
   assert.equal(await readConfigFile(), edited)
@@ -584,7 +580,8 @@ const badReloads: Array<[string, string | null]> = [
     `missing ${key}`,
     completeDocument({}, key as keyof AppConfig),
   ]),
-  ["invalid explicit boolean", completeDocument({ claudeSetup: "no" })],
+  ["invalid models", completeDocument({ models: "\n  - one\n  - ONE" })],
+  ["a removed key", completeDocument() + "codex_setup: false\n"],
   ["invalid explicit port", completeDocument({ port: "0" })],
   ["invalid explicit retention", completeDocument({ logRetentionDays: "0" })],
   ["invalid explicit upstreamProxy", completeDocument({ upstreamProxy: "ftp://proxy-fixture.invalid" })],
@@ -681,41 +678,8 @@ test("watcher reloads do not overlap or apply a stale read after a newer edit", 
   assert.equal(await readConfigFile(), newest)
 })
 
-// Why: a release before the two-model strategy wrote a models line into every config. The line has
-// no effect now; its value is not checked, so even a malformed one cannot stop startup, and the
-// file keeps its bytes.
-for (const newline of ["\n", "\r\n"]) {
-  test(`a leftover models line is kept as written and ignored (${JSON.stringify(newline)})`, async () => {
-    const original = [
-      "# my relay",
-      "gptModel: gpt-fixture # mine",
-      "opusModel: opus-fixture",
-      "# extras I used to want",
-      "models: [bad]",
-      "",
-    ].join(newline)
-    await writeConfigFile(original)
-
-    const config = await readAppConfig()
-
-    assert.equal(config.gptModel, "gpt-fixture")
-    assert.equal(config.opusModel, "opus-fixture")
-    assert.equal(Object.hasOwn(config, "models"), false)
-    assert.ok((await readConfigFile()).startsWith(original))
-    assert.match(await readConfigFile(), /^models: \[bad\]\r?$/m)
-  })
-}
-
-test("a duplicate models line still fails as a duplicate key does", async () => {
-  const original = "models: auto\nmodels: grok-4.7\n"
-  await writeConfigFile(original)
-
-  await assert.rejects(readAppConfig(), /Duplicate config key on line 2/)
-  assert.equal(await readConfigFile(), original)
-})
-
-test("an invalid known key beside a leftover models line still fails", async () => {
-  const original = "models: [bad]\nport: 0\n"
+test("an invalid known key beside a valid model list still fails", async () => {
+  const original = "models:\n  - test-model\nport: 0\n"
   await writeConfigFile(original)
 
   await assert.rejects(readAppConfig(), /Invalid port/)

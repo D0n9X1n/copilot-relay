@@ -105,7 +105,7 @@ const startRelay = async (
     models?: Array<[string, Record<string, unknown>]>
     catalog?: unknown
     apiKey?: string
-    gptModel?: string
+    selectedModels?: string[]
   } = {},
 ): Promise<Relay> => {
   const requests: Array<UpstreamRequest> = []
@@ -136,7 +136,7 @@ const startRelay = async (
   assert(address && typeof address === "object")
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  runtimeState.modelRouting = { gptModel: options.gptModel ?? "gpt-6-astra", opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: options.selectedModels ?? ["gpt-6-astra", "claude-opus-5.5"] }
   const app = createServer({
     copilotBaseUrl: baseUrl,
     copilotToken: "fixture-only",
@@ -206,6 +206,17 @@ test("a non-streamed Codex request returns Copilot's JSON", async (t) => {
   assert.equal(responsesCalls(relay)[0]?.headers.accept, "application/json")
 })
 
+test("Codex completion records its outbound model if Copilot omits the model", async (t) => {
+  const relay = await startRelay(t, replyJson(200, { id: "resp_omitted", status: "completed", output: [], usage: { input_tokens: 4, output_tokens: 1 } }))
+  const response = await relay.send(codexBody({ stream: false }))
+  assert.equal(response.status, 200)
+  await response.text()
+  await flushLogs()
+  const requestId = response.headers.get("x-copilot-relay-request-id")
+  const line = (await readLogs()).split("\n").find((value) => value.includes(`request_id=${requestId}`) && value.includes(" completion path=/responses"))
+  assert.match(line ?? "", /wire_model=gpt-6-astra/)
+})
+
 test("only the fields Copilot rejects are changed", async (t) => {
   const relay = await startRelay(t, replySse)
   const body = codexBody({
@@ -241,16 +252,16 @@ test("a tool output or a Codex subagent is sent as the agent, and an image turns
   assert.equal(compaction?.headers["x-initiator"], "agent")
 })
 
-test("a model the catalog does not list goes to the configured gptModel", async (t) => {
+test("a model the catalog does not list goes to the first selected model", async (t) => {
   const listed = (id: string) => ({
     id,
     supported_endpoints: ["/responses"],
     capabilities: { type: "chat", supports: { reasoning_effort: ["low", "medium", "high"] } },
   })
-  // gptModel is not the shipped default, so a hardcoded fallback would fail here.
+  // The first selection is not the shipped default, so a hardcoded fallback would fail here.
   const relay = await startRelay(t, replySse, {
     catalog: { data: [listed("gpt-6-astra"), listed("gpt-6-sol")] },
-    gptModel: "gpt-6-sol",
+    selectedModels: ["gpt-6-sol"],
   })
   await (await relay.send(codexBody({ model: "codex-auto-review" }))).text()
 
@@ -438,7 +449,7 @@ const replyClaudeSse: Reply = (response) => {
   response.end(claudeEvents.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""))
 }
 
-const opusModel: [string, Record<string, unknown>] = ["claude-opus-5.5", {
+const opusEntry: [string, Record<string, unknown>] = ["claude-opus-5.5", {
   supportedEndpoints: ["/v1/messages", "/chat/completions"],
   type: "chat",
   reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
@@ -451,7 +462,7 @@ const readEvents = (text: string): Array<Record<string, any>> =>
   text.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice("data: ".length)))
 
 test("a Claude model reaches Copilot's native Messages API and its stream comes back as Responses events", async (t) => {
-  const relay = await startRelay(t, replyClaudeSse, { models: [["gpt-6-astra", astra], opusModel] })
+  const relay = await startRelay(t, replyClaudeSse, { models: [["gpt-6-astra", astra], opusEntry] })
   const response = await relay.send(codexBody({
     model: "claude-opus-5.5",
     instructions: "You are Codex.",
@@ -482,7 +493,7 @@ test("a Claude model reaches Copilot's native Messages API and its stream comes 
 })
 
 test("the next Codex turn sends Claude's signed thinking and the tool result back upstream", async (t) => {
-  const relay = await startRelay(t, replyClaudeSse, { models: [["gpt-6-astra", astra], opusModel] })
+  const relay = await startRelay(t, replyClaudeSse, { models: [["gpt-6-astra", astra], opusEntry] })
   const first = readEvents(await (await relay.send(codexBody({ model: "claude-opus-5.5", tools: [execTool] }))).text())
   const output = first.at(-1)?.response.output as Array<Record<string, unknown>>
 
@@ -503,7 +514,7 @@ test("the next Codex turn sends Claude's signed thinking and the tool result bac
 })
 
 test("a non-streamed Claude request returns the final response as JSON", async (t) => {
-  const relay = await startRelay(t, replyClaudeSse, { models: [["gpt-6-astra", astra], opusModel] })
+  const relay = await startRelay(t, replyClaudeSse, { models: [["gpt-6-astra", astra], opusEntry] })
   const response = await relay.send(codexBody({ model: "claude-opus-5.5", stream: false }))
 
   assert.equal(response.status, 200)
@@ -514,7 +525,7 @@ test("a non-streamed Claude request returns the final response as JSON", async (
 
 test("a Claude model's upstream error keeps its status and retry-after", async (t) => {
   const error = { type: "error", error: { type: "rate_limit_error", message: "Rate limit exceeded" } }
-  const relay = await startRelay(t, replyJson(429, error, { "retry-after": "37" }), { models: [["gpt-6-astra", astra], opusModel] })
+  const relay = await startRelay(t, replyJson(429, error, { "retry-after": "37" }), { models: [["gpt-6-astra", astra], opusEntry] })
   const response = await relay.send(codexBody({ model: "claude-opus-5.5" }))
 
   assert.equal(response.status, 429)

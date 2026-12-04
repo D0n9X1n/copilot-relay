@@ -22,7 +22,7 @@ test("editCodexConfig writes the provider, model list and default model into an 
     "model = \"gpt-6-astra\"",
     "",
     "[model_providers.copilot-relay]",
-    "# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start.",
+    "# Written by copilot-relay setup; edits in this table are replaced on the next setup.",
     "name = \"copilot-relay\"",
     "base_url = \"http://127.0.0.1:4142/v1\"",
     "wire_api = \"responses\"",
@@ -43,6 +43,7 @@ test("editCodexConfig keeps other keys, tables and comments, and replaces only w
     "trust_level = \"trusted\"",
     "",
     "[model_providers.copilot-relay]",
+    "# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start.",
     "name = \"old\"",
     "base_url = \"http://127.0.0.1:9999/v1\"",
     "",
@@ -60,10 +61,10 @@ test("editCodexConfig keeps other keys, tables and comments, and replaces only w
   assert.match(text, /http_headers = \{ "x-api-key" = "relay-key-1234567890" \}\n$/)
 })
 
-test("editCodexConfig keeps a model that is one of the catalog's", () => {
+test("editCodexConfig sets the first selected model as the default", () => {
   const text = editCodexConfig("model = \"claude-opus-5.5\"\n", input)
 
-  assert.match(text, /^model = "claude-opus-5.5"$/m)
+  assert.match(text, /^model = "gpt-6-astra"$/m)
 })
 
 test("editCodexConfig is stable: a second run changes nothing, and CRLF files stay CRLF", () => {
@@ -94,7 +95,7 @@ test("editCodexConfig ignores header-like lines inside multi-line strings", () =
 test("buildCodexCatalog keeps Codex's own entry for a model it ships and builds one for any other", async () => {
   const vendor = await readCodexVendorFiles()
   const catalog = buildCodexCatalog([
-    { id: "gpt-6-astra" },
+    { id: "gpt-6-astra", capabilities: { name: "Astra Catalog Name" } },
     {
       id: "claude-opus-5.5",
       capabilities: {
@@ -110,7 +111,7 @@ test("buildCodexCatalog keeps Codex's own entry for a model it ships and builds 
 
   const [astra, opus] = catalog.models
   const bundled = vendor.bundled.get("gpt-6-astra")!
-  assert.deepEqual({ ...astra, priority: bundled.priority }, bundled)
+  assert.deepEqual(astra, { ...bundled, display_name: "Astra Catalog Name", priority: 1 })
   assert.equal(astra!.priority, 1)
 
   assert.equal(opus!.display_name, "Claude Opus 5.5")
@@ -215,6 +216,7 @@ test("editCodexConfig reads triple quotes in a comment as a comment", () => {
 test("editCodexConfig keeps a table whose quoted name holds brackets after the managed table", () => {
   const existing = [
     "[model_providers.copilot-relay]",
+    "# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start.",
     "name = \"old\"",
     "",
     "[projects.\"/tmp/Archive [2024]\"]",
@@ -278,4 +280,97 @@ test("editCodexConfig accepts an integer past JavaScript's safe range", () => {
   const text = editCodexConfig("history.max_bytes = 9223372036854775807\n", input)
 
   assert.match(text, /^history\.max_bytes = 9223372036854775807$/m)
+})
+
+test("a malformed Codex config leaves the catalog and its directory untouched", async () => {
+  const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "malformed-codex-"))
+  const configPath = path.join(codexHome, "config.toml")
+  await fs.writeFile(configPath, "not valid TOML")
+  const catalogDir = path.join(codexHome, "catalog")
+  await assert.rejects(applyCodexSetup({ ...input, codexHome, catalogPath: path.join(catalogDir, "models.json"), models: [{ id: "model" }] }), CodexConfigError)
+  assert.deepEqual(await fs.readdir(codexHome), ["config.toml"])
+  assert.equal(await fs.readFile(configPath, "utf8"), "not valid TOML")
+})
+
+test("a provider using the relay ID but not written by setup is not overwritten", () => {
+  const foreign = '[model_providers.copilot-relay]\nname = "Personal"\nenv_key = "PRIVATE"\n'
+  assert.throws(() => editCodexConfig(foreign, input), /ownership|owned/)
+})
+
+test("a prepared Codex setup detects edits to either original before publishing either file", async () => {
+  const { planCodexSetup } = await import("../../src/codex/setup")
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "codex-preview-"))
+  const codexHome = path.join(root, "codex")
+  const catalogPath = path.join(root, "catalog.json")
+  const plan = await planCodexSetup({ ...input, catalogPath, codexHome, force: true, models: [{ id: "alpha" }] })
+  assert.deepEqual(await fs.readdir(root), [])
+  await fs.mkdir(codexHome)
+  const configPath = path.join(codexHome, "config.toml")
+  await fs.writeFile(configPath, "# concurrent\n")
+  const outcome = await plan.apply()
+  assert.equal(outcome.status, "failed")
+  assert.match(outcome.detail ?? "", /changed/)
+  await assert.rejects(fs.stat(catalogPath), { code: "ENOENT" })
+  assert.equal(await fs.readFile(configPath, "utf8"), "# concurrent\n")
+})
+
+test("an unclaimed catalog or malformed known TOML key leaves every related file intact", async () => {
+  const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "unclaimed-codex-"))
+  const configPath = path.join(codexHome, "config.toml")
+  const catalogPath = path.join(codexHome, "catalog.json")
+  const setup = { ...input, codexHome, catalogPath, models: [{ id: "alpha" }] }
+  await fs.writeFile(catalogPath, '{"private":"keep"}')
+  await assert.rejects(applyCodexSetup(setup), /catalog/i)
+  assert.equal(await fs.readFile(catalogPath, "utf8"), '{"private":"keep"}')
+  await assert.rejects(fs.stat(configPath), { code: "ENOENT" })
+  await fs.rm(catalogPath)
+  for (const key of ["model", "model_provider", "model_catalog_json"]) {
+    await fs.writeFile(configPath, `${key} = 123`)
+    await assert.rejects(applyCodexSetup(setup), /string/)
+    assert.equal(await fs.readFile(configPath, "utf8"), `${key} = 123`)
+    await assert.rejects(fs.stat(catalogPath), { code: "ENOENT" })
+  }
+})
+
+test("a failed second publication reports the partial state and never loses the user's TOML", async (t) => {
+  const { planCodexSetup } = await import("../../src/codex/setup")
+  const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "partial-codex-"))
+  const configPath = path.join(codexHome, "config.toml")
+  const catalogPath = path.join(codexHome, "catalog.json")
+  await fs.writeFile(configPath, "# private\n")
+  const plan = await planCodexSetup({ ...input, codexHome, catalogPath, models: [{ id: "alpha" }] })
+  const realRename = fs.rename.bind(fs)
+  t.mock.method(fs, "rename", async (source: string, dest: string) => {
+    if (path.basename(dest) === "config.toml") {
+      throw new Error("private-value")
+    }
+
+    return realRename(source, dest)
+  })
+  const result = await plan.apply()
+  assert.equal(result.status, "failed")
+  assert.match(result.detail ?? "", /1 of 2 files written/)
+  assert.match(result.detail ?? "", /catalog.json/)
+  assert.doesNotMatch(JSON.stringify(result), /private-value/)
+  assert.equal(await fs.readFile(configPath, "utf8"), "# private\n")
+  assert.deepEqual((await fs.readdir(codexHome)).sort(), ["catalog.json", "config.toml"])
+})
+
+test("an active Codex profile that overrides the relay is preserved and reported", async () => {
+  const { planCodexSetup } = await import("../../src/codex/setup")
+  const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "profile-codex-"))
+  const configPath = path.join(codexHome, "config.toml")
+  const original = 'profile = "work"\n[profiles.work]\nmodel_provider = "private-name"\n'
+  await fs.writeFile(configPath, original)
+  const plan = await planCodexSetup({ ...input, codexHome, catalogPath: path.join(codexHome, "catalog.json"), models: [{ id: "alpha" }] })
+  const result = await plan.apply()
+  assert.equal(result.status, "overridden")
+  assert.match(result.detail ?? "", /profile.*model_provider/i)
+  assert.doesNotMatch(JSON.stringify(result), /private-name/)
+  assert.match(await fs.readFile(configPath, "utf8"), /\[profiles.work\]\nmodel_provider = "private-name"/)
+})
+
+test("a relay provider table with an additional user credential is never regenerated", () => {
+  const existing = editCodexConfig("", input) + 'env_key = "private-var"\n'
+  assert.throws(() => editCodexConfig(existing, input), /additional|unmanaged/)
 })

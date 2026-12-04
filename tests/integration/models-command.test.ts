@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { stripVTControlCharacters } from "node:util"
 
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 import { displayWidth } from "../../src/lib/terminal"
 import { replyJson, startFakeGitHub, unicodeTerminal, withoutProxyVariables } from "../fixtures/network"
 
@@ -30,7 +31,7 @@ async function fixture(
     controlledProbeTimeout?: boolean;
     logLevel?: "info" | "debug";
     apiKey?: string;
-    gptModel?: string;
+    selectedId?: string;
     deviceAuth?: boolean
     // Runs the command as on a Windows console: which of stdout and stderr is a terminal.
     windowsTerminal?: { stdout: boolean; stderr: boolean }
@@ -98,17 +99,18 @@ async function fixture(
   const settingsPath = path.join(home, ".claude", "settings.json")
   const settings = '{"env":{"UNCHANGED":"sentinel"}}\n'
   await fs.writeFile(settingsPath, settings)
-  await fs.writeFile(path.join(appDir, "config.yaml"), [
+  const originalConfig = [
     `copilotBaseUrl: http://127.0.0.1:${address.port}${secretPath}`,
-    `gptModel: ${options.gptModel ?? "missing-gpt-model"}`,
-    "opusModel: missing-opus-model",
-    "claudeSetup: true",
+    "models:",
+    `  - ${options.selectedId ?? "missing-gpt-model"}`,
+    "  - missing-opus-model",
     `logLevel: ${options.logLevel ?? "debug"}`,
     `port: ${address.port}`,
     `upstreamTimeoutSeconds: ${options.timeout ?? 3}`,
     ...(options.apiKey ? [`apiKey: ${options.apiKey}`] : []),
     "",
-  ].join("\n"))
+  ].join("\n")
+  await fs.writeFile(path.join(appDir, "config.yaml"), originalConfig)
   await fs.writeFile(path.join(appDir, "github_token"), options.deviceAuth ? "\n" : "github-private-token-sentinel\n")
   await fs.writeFile(path.join(appDir, "copilot_token.json"), JSON.stringify({
     token: oldToken, refreshedAt: options.expiredToken ? 0 : Date.now(), refreshIn: 86400,
@@ -176,7 +178,7 @@ async function fixture(
         "--import", "tsx", "--input-type=module", "--eval", script,
       ], {
         cwd, timeout: 15_000,
-        env: { ...withoutProxyVariables(process.env), NO_COLOR: "1", ...unicodeTerminal, ...env, HOME: home, USERPROFILE: home },
+        env: { ...withoutProxyVariables(process.env), NO_COLOR: "1", ...unicodeTerminal, ...env, ...testHomeEnv(home) },
       }, (error, stdout, stderr) => {
         const code = error ? error.code : 0
         if (error?.killed || typeof code !== "number") {
@@ -210,8 +212,13 @@ async function fixture(
     assert.equal(await fs.readFile(settingsPath, "utf8"), settings)
     await assert.rejects(fs.stat(path.join(appDir, "copilot-relay.pid")), { code: "ENOENT" })
     const config = await fs.readFile(path.join(appDir, "config.yaml"), "utf8")
-    assert.ok(config.includes(`gptModel: ${options.gptModel ?? "missing-gpt-model"}`))
-    assert.match(config, /opusModel: missing-opus-model/)
+    if (args[0] === "auth") {
+      // Explicit authentication materializes missing relay defaults but preserves the user's keys.
+      assert.ok(config.startsWith(originalConfig))
+    } else {
+      assert.equal(config, originalConfig, "listing, searching and probes must not materialize defaults")
+    }
+
     for (const request of requests) {
       if (request.method === "GET" || !options.deep) {
         assert.equal(request.method, "GET")
@@ -266,10 +273,10 @@ test("models lists the fresh full catalog with sorted exact IDs, independent of 
   assert.match(result.stdout, /not verified/i)
 
   // Configured IDs appear only in the config guide after the list, flagged when not advertised.
-  const [listing, guide] = result.stdout.split("Config file:")
+  const [listing, guide] = result.stdout.split("Warning: ")
 
   assert.doesNotMatch(listing, /\[1m\]|missing-gpt-model|missing-opus-model/)
-  assert.match(guide, /Warning: gptModel missing-gpt-model is not advertised by upstream/)
+  assert.match(guide, /missing-gpt-model is not advertised by upstream/)
   assert.deepEqual(harness.requests.map((request) => request.authorization), [`Bearer ${oldToken}`])
 
   // A second run must fetch the catalog again rather than reuse the first listing.
@@ -318,22 +325,21 @@ test("models shows a display name whole once its terminal controls are removed",
 })
 
 // Why: models registered the apiKey but printed through the URL scrub alone, so a key
-// in gptModel, a catalog ID, a display name or a search reached the console. A display name was
+// in a selected ID, a catalog ID, a display name or a search reached the console. A display name was
 // also shortened to 80 characters before any scrub, which could cut a key in two.
-test("models never prints the relay apiKey from gptModel, a catalog ID, a display name or a search", async (t) => {
+test("models never prints the relay apiKey from a selected ID, a catalog ID, a display name or a search", async (t) => {
   const relayKey = "relay-fixture-key-0001"
   let catalog: unknown = { data: [{ id: "gpt-6-astra" }] }
   const harness = await fixture(t, (_request, response) => respond(response, catalog), {
     apiKey: relayKey,
-    gptModel: relayKey,
+    selectedId: relayKey,
   })
 
-  // gptModel holds the key and upstream does not advertise it: the config line and its warning.
+  // The default holds the key and upstream does not advertise it: check its warning.
   const unadvertised = await harness.run()
 
   assert.equal(unadvertised.code, 0, unadvertised.output)
-  assert.match(unadvertised.stdout, /^ {2}gptModel: \[redacted\] +# requests without "opus" in the model name$/m)
-  assert.match(unadvertised.stdout, /Warning: gptModel \[redacted\] is not advertised by upstream\./)
+  assert.match(unadvertised.stdout, /Warning: \[redacted\] is not advertised by upstream\./)
 
   // The key as a catalog ID, inside a display name, and ending a name too long to show whole.
   catalog = { data: [
@@ -345,7 +351,7 @@ test("models never prints the relay apiKey from gptModel, a catalog ID, a displa
 
   assert.equal(advertised.code, 0, advertised.output)
   // The long name leaves NAME out, so no name and no fragment of the key is printed.
-  assert.match(advertised.stdout, /^ {2}long-named-model +– +–\n {2}named-model +– +–\n {2}\[redacted\] +– +– {2}◀ gptModel$/m)
+  assert.match(advertised.stdout, /^ {2}long-named-model +– +–\n {2}named-model +– +–\n {2}\[redacted\] +– +– {2}◀ 1 default$/m)
   assert.doesNotMatch(advertised.output, /relay-fixture/)
 
   // A search for the key itself.
@@ -365,14 +371,20 @@ for (const [name, mark] of [["U+200B", "\u200b"], ["U+0085", "\u0085"]] as const
     const split = `relay-${mark}fixture-key-0001`
     const harness = await fixture(t, (_request, response) => respond(response, { data: [
       { id: "named-model", name: `Leaked ${split} name` },
-    ] }), { apiKey: relayKey, gptModel: split })
+    ] }), { apiKey: relayKey, selectedId: relayKey })
 
-    // In a display name and in a configured model value.
+    // The safe listing strips the control before scrubbing the name. The config parser rejects
+    // control-bearing IDs outright, before authentication or any catalog request.
+    const invalid = await fixture(t, (_req, res) => respond(res, { data: [] }), { apiKey: relayKey, selectedId: split })
+    const rejected = await invalid.run()
+    assert.equal(rejected.code, 1, rejected.output)
+    assert.equal(invalid.requests.length, 0)
+
     const listed = await harness.run()
 
     assert.equal(listed.code, 0, listed.output)
     assert.match(listed.stdout, /^ {2}named-model {2}Leaked \[redacted\] name +– +–$/m)
-    assert.match(listed.stdout, /^ {2}gptModel: \[redacted\] +# requests without "opus" in the model name$/m)
+    assert.match(listed.stdout, /Warning: \[redacted\] is not advertised/m)
 
     // In a search.
     const searched = await harness.run(["models", split])
@@ -382,7 +394,7 @@ for (const [name, mark] of [["U+200B", "\u200b"], ["U+0085", "\u0085"]] as const
   })
 }
 
-test("models shows display names, marks IDs that cannot be configured, and explains the config lines", async (t) => {
+test("models shows display names, marks IDs that cannot be configured, and points to the selector", async (t) => {
   const harness = await fixture(t, (_request, response) => respond(response, { data: [
     { id: "gpt-6-astra", name: "GPT-6 Astra", supported_endpoints: ["/responses"], capabilities: { type: "chat" } },
     { id: "text-embedding-ada-002", name: "Embedding V2 Ada", capabilities: { type: "embeddings" } },
@@ -393,13 +405,10 @@ test("models shows display names, marks IDs that cannot be configured, and expla
 
   assert.equal(result.code, 0, result.output)
   assert.match(result.stdout, /^Copilot chat models · 2 of 3\n\n {2}MODEL +NAME +COST +CONTEXT\n {2}gpt-6-astra +GPT-6 Astra +– +–\n {2}unnamed-chat +– +–\n\n1 model that is not a chat model is hidden: copilot-relay models --all$/m)
-  assert.ok(result.stdout.includes(`Config file: ${path.join("~", ".copilot-relay", "config.yaml")}`), result.stdout)
-  assert.match(result.stdout, /^ {2}gptModel: missing-gpt-model {4}# requests without "opus" in the model name$/m)
-  assert.match(result.stdout, /^ {2}opusModel: missing-opus-model {2}# requests with "opus" in the model name$/m)
-  assert.match(result.stdout, /Warning: gptModel missing-gpt-model is not advertised by upstream\./)
-  assert.match(result.stdout, /Warning: opusModel missing-opus-model is not advertised by upstream\./)
-  assert.match(result.stdout, /Set gptModel or opusModel to a chat model ID exactly as listed\./)
-  assert.match(result.stdout, /A running relay uses the change for new requests; a restart rechecks it\./)
+  assert.match(result.stdout, /Warning: missing-gpt-model is not advertised by upstream\./)
+  assert.match(result.stdout, /Warning: missing-opus-model is not advertised by upstream\./)
+  assert.match(result.stdout, /copilot-relay models select/)
+  assert.doesNotMatch(result.stdout, /gptModel|opusModel/)
   assert.equal(harness.requests.length, 1)
 })
 
@@ -428,7 +437,7 @@ test("models hides non-chat models from the plain listing, shows them with --all
   assert.equal(all.code, 0, all.output)
   assert.match(all.stdout, /^Copilot models · 2$/m)
   assert.match(all.stdout, /^ {2}text-embedding-ada-002 +Embedding V2 Ada +– +– {2}! not a chat model$/m)
-  assert.match(all.stdout, /^! marks a model that cannot be gptModel or opusModel\.$/m)
+  assert.match(all.stdout, /^! marks a model that cannot be selected\.$/m)
   // The test's home is a long temporary path; under a real home the config line reads from ~.
   for (const line of all.stdout.split("\n").filter((text) => !text.startsWith("Config file:"))) {
     assert.ok(displayWidth(line) <= 80, `${displayWidth(line)}: ${line}`)
@@ -442,7 +451,7 @@ test("models hides non-chat models from the plain listing, shows them with --all
   assert.equal(searched.code, 0, searched.output)
   assert.match(searched.stdout, /^Upstream models matching "ada" \(1\):$/m)
   assert.match(searched.stdout, /text-embedding-ada-002 .*! not a chat model/)
-  assert.match(searched.stdout, /^! marks a model that cannot be gptModel or opusModel\.$/m)
+  assert.match(searched.stdout, /^! marks a model that cannot be selected\.$/m)
 
   // Forced color reaches stdout, NO_COLOR removes it.
   const colored = await harness.run(["models", "--all"], { NO_COLOR: undefined, FORCE_COLOR: "1" })
@@ -516,7 +525,7 @@ test("a search never matches a cut marker, text joined across a redacted span, o
   assert.match(prefix.stdout, /^ {2}joined-model\b/m)
 })
 
-test("models search prints the config line for one match and suggests the closest IDs for none", async (t) => {
+test("models search identifies one match and suggests the closest IDs for none", async (t) => {
   const harness = await fixture(t, (_request, response) => respond(response, { data: [
     { id: "claude-opus-5.5", name: "Claude Opus 5.5" },
     { id: "gpt-5.6-sol-fast", name: "GPT-5.6 Sol Fast (Internal only)" },
@@ -529,20 +538,20 @@ test("models search prints the config line for one match and suggests the closes
 
   assert.equal(single.code, 0, single.output)
   assert.match(single.stdout, /^Upstream models matching "sol fast" \(1\):\n\n {2}MODEL +NAME +COST +CONTEXT\n {2}gpt-5\.6-sol-fast {2}GPT-5\.6 Sol Fast \(Internal only\) +– +–$/m)
-  assert.match(single.stdout, /To use gpt-5\.6-sol-fast, set this line in the config file:\n {2}gptModel: gpt-5\.6-sol-fast\n/)
+  assert.match(single.stdout, /copilot-relay models select/)
   assert.match(single.stdout, /copilot-relay models --deep --model gpt-5\.6-sol-fast/)
 
   const opus = await harness.run(["models", "Claude Opus 5.5"])
 
   assert.equal(opus.code, 0, opus.output)
-  assert.match(opus.stdout, /\n {2}opusModel: claude-opus-5\.5\n/)
+  assert.match(opus.stdout, /copilot-relay models select/)
 
   // The catalog has no gpt-6 fast model; the closest IDs show what it does have.
   const none = await harness.run(["models", "gpt6-fast"])
 
   assert.equal(none.code, 1)
   assert.match(none.stdout, /^No upstream model matches "gpt6-fast"\. Closest IDs \(3\):\n\n {2}MODEL +NAME +COST +CONTEXT\n {2}gpt-5\.6-sol-fast {2}GPT-5\.6 Sol Fast \(Internal only\) +– +–\n {2}gpt-6-astra +GPT-6 Astra +– +–\n {2}gpt-6\.1-sol +GPT-6\.1 Sol +– +–$/m)
-  assert.match(none.stdout, /Set gptModel or opusModel to a chat model ID exactly as listed\./)
+  assert.match(none.stdout, /copilot-relay models select/)
 
   // With nothing close, the hint names --all, since the plain listing hides non-chat models.
   const nothing = await harness.run(["models", "unrelated-word"])
@@ -575,6 +584,19 @@ test("models rejects a search with --deep or without letters or digits before an
 
   assert.equal(unknown.code, 1)
   assert.match(unknown.output, /Selected model is not advertised by upstream: Find the exact ID with copilot-relay models <search>\./)
+})
+
+test("only a literal leading select opens selection help, not a later search word", async (t) => {
+  const harness = await fixture(t, (_request, res) => respond(res, { data: [{ id: "some-select" }] }))
+  const help = await harness.run(["models", "select", "--help"])
+  assert.match(help.stdout, /USAGE copilot-relay models select/)
+  assert.match(help.stdout, /--apply/)
+  assert.equal(harness.requests.length, 0)
+
+  const search = await harness.run(["models", "some", "select"])
+  assert.equal(search.code, 0, search.output)
+  assert.match(search.stdout, /models matching "some select"/)
+  assert.equal(harness.requests.length, 1)
 })
 
 test("models reports an empty catalog successfully", async (t) => {
@@ -1153,7 +1175,7 @@ test("models deep never probes or prints a model ID or reply model holding the r
       // The reply names the key as its model.
       respond(res, probeReply(body, { model: relayKey }))
     },
-    { deep: true, apiKey: relayKey, gptModel: relayKey }
+    { deep: true, apiKey: relayKey, selectedId: relayKey }
   )
 
   const result = await harness.run(["models", "--deep", "--details"])

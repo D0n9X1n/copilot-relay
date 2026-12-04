@@ -69,7 +69,7 @@ const commands = ["auth", "cache", "completion", "models", "replay", "restart", 
 // read the same with or without it.
 test("every command's --help fits 80 columns, in CI or not, with no backticks or reporter prefix", () => {
   for (const ci of ["", "true"]) {
-    for (const args of [["--help"], ...commands.map((command) => [command, "--help"])]) {
+    for (const args of [["--help"], ["models", "select", "--help"], ...commands.map((command) => [command, "--help"])]) {
       const result = spawnSync(process.execPath, ["--import", "tsx", "src/main.ts", ...args], {
         cwd: new URL("../..", import.meta.url),
         encoding: "utf8",

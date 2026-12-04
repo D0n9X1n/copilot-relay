@@ -224,8 +224,11 @@ export const createServer = (config: ProxyConfig) => {
   })
 
   app.use("/v1/*", async (c, next) => {
+    const runtime = snapshotRuntimeState()
+    runtime.upstreamBaseUrl = config.copilotBaseUrl
+    runtime.modelCatalog = config.modelCatalog
     if (c.req.method !== "POST") {
-      await next()
+      await withRuntimeState(runtime, next)
       return
     }
 
@@ -235,7 +238,6 @@ export const createServer = (config: ProxyConfig) => {
 
     // Each request keeps the policy it was admitted with, even across a hot reload.
     const policy = snapshotProxyConfig(config)
-    const runtime = snapshotRuntimeState()
     const trace = await RequestTrace.create(
       c.get("requestId"),
       c.req.raw,

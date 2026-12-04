@@ -8,8 +8,7 @@ export type ConfiguredReasoningEffort = typeof configurableReasoningEfforts[numb
 export type ReasoningEffort = "none" | ConfiguredReasoningEffort
 
 export interface ModelRoutingConfig {
-  gptModel: string
-  opusModel: string
+  readonly models: readonly string[]
 }
 
 export interface ModelTokenLimits {
@@ -21,10 +20,9 @@ export interface ModelTokenLimits {
 
 export const defaultReasoningEffort: ConfiguredReasoningEffort = "max"
 
-export const defaultModelRouting: ModelRoutingConfig = {
-  gptModel: "gpt-6.2-astra",
-  opusModel: "claude-opus-5.5",
-}
+export const defaultModelRouting: ModelRoutingConfig = Object.freeze({
+  models: Object.freeze(["gpt-6.2-astra", "claude-opus-5.5"]),
+})
 
 export const isConfiguredReasoningEffort = (value: unknown): value is ConfiguredReasoningEffort =>
   configurableReasoningEfforts.some((effort) => effort === value)
@@ -32,7 +30,7 @@ export const isConfiguredReasoningEffort = (value: unknown): value is Configured
 export const isReasoningEffort = (value: unknown): value is ReasoningEffort =>
   value === "none" || isConfiguredReasoningEffort(value)
 
-const invalidRequestEffort = (message: string): HTTPError =>
+const invalidRequest = (message: string): HTTPError =>
   new HTTPError(
     message,
     new Response(
@@ -53,7 +51,7 @@ export function getRequestReasoningEffort(request: {
   const outputConfig = request.output_config
   if (outputConfig !== undefined && outputConfig !== null) {
     if (typeof outputConfig !== "object" || Array.isArray(outputConfig)) {
-      throw invalidRequestEffort("Invalid output_config: expected an object.")
+      throw invalidRequest("Invalid output_config: expected an object.")
     }
 
     if ("effort" in outputConfig) {
@@ -70,7 +68,7 @@ export function getRequestReasoningEffort(request: {
     const field = nativeEffort !== undefined && nativeEffort !== null ?
         "output_config.effort"
       : "reasoning_effort"
-    throw invalidRequestEffort(
+    throw invalidRequest(
       `Invalid ${field}: expected none, low, medium, high, xhigh, or max.`,
     )
   }
@@ -92,7 +90,7 @@ const currentCopilotCatalog = (): ReadonlyMap<string, CopilotModel> | undefined 
 // The ID Copilot receives: every [1m] stripped, in the current catalog's casing.
 export const normalizeCopilotModelId = (model: string): string => canonicalModelId(model, currentCopilotCatalog())
 
-export const isClaudeModelId = (model: string): boolean => model.startsWith("claude-")
+export const isClaudeModelId = (model: string): boolean => /^claude-/i.test(model)
 
 /**
  * The ID Claude Code sees. A model whose own known window is at least 1M is offered only as its 1M
@@ -110,118 +108,122 @@ export const normalizeClaudeModelId = (model: string, contextWindowTokens?: numb
   return contextWindow >= 1_000_000 ? `${canonical}[1m]` : canonical
 }
 
-const getConfiguredModelRouting = (): ModelRoutingConfig =>
-  getRuntimeState().modelRouting ?? defaultModelRouting
+const generation = (): ModelRoutingConfig => routingGeneration(getRuntimeState().modelRouting ?? defaultModelRouting)
 
-// The two slots in wire spelling, with their lowercase forms for matching a requested name.
-interface PreparedSlots {
-  gptModel: string
-  opusModel: string
-  gptKey: string
-  opusKey: string
-  // The slots' configured and wire spellings, with their [1m] forms, each mapped to its canonical ID.
+interface Selection {
+  upstream: readonly string[]
+  offered: readonly string[]
   pins: Map<string, string>
+  byKey: Map<string, string>
+  byFamily: Map<string, string>
+  searchBackend?: string
 }
 
-interface GenerationSlots {
-  byCatalog: WeakMap<ReadonlyMap<string, CopilotModel>, PreparedSlots>
-  withoutCatalog?: PreparedSlots
+type Catalog = ReadonlyMap<string, CopilotModel>
+interface GenerationSelections {
+  byCatalog: WeakMap<Catalog, Selection>
+  withoutCatalog?: Selection
 }
 
-// Prepared slots per routing generation and catalog. Every request routes on its own copy of the
-// routing, and copies share their generation, so the slots are normalized once per reload and catalog
-// rather than once per request. Both keys are weak: a generation's entry goes with its last request.
-const preparedSlots = new WeakMap<object, GenerationSlots>()
+const selections = new WeakMap<ModelRoutingConfig, GenerationSelections>()
 let preparations = 0
+export const routingPreparations = (): number => preparations
 
-// Test hook: how many times the slots have been normalized.
-export const slotPreparations = (): number => preparations
+// A picker alias names the family itself or a dashed Claude model, never a substring of another ID.
+const claudeFamily = (key: string): string | undefined =>
+  /^(?:claude-(?:\d+(?:[.-]\d+)*-)?)?(opus|sonnet|haiku|fable|mythos)(?:-|$)/.exec(key)?.[1]
 
-const prepareSlots = (routing: ModelRoutingConfig, catalog: ReadonlyMap<string, CopilotModel> | undefined): PreparedSlots => {
+const prepareSelection = (routing: ModelRoutingConfig, catalog?: Catalog): Selection => {
   preparations++
   const pins = new Map<string, string>()
-  const gptModel = pinSlotSpelling(pins, routing.gptModel, catalog)
-  const opusModel = pinSlotSpelling(pins, routing.opusModel, catalog)
-  return { gptModel, opusModel, gptKey: gptModel.toLowerCase(), opusKey: opusModel.toLowerCase(), pins }
+  const byKey = new Map<string, string>()
+  const byFamily = new Map<string, string>()
+  const offered: string[] = []
+  let searchBackend: string | undefined
+  for (const configured of routing.models) {
+    const id = pins.get(configured) ?? computeCanonicalModelId(configured, catalog)
+    for (const spelling of [configured, id, `${configured}[1m]`, `${id}[1m]`]) {
+      pins.set(spelling, id)
+    }
+
+    const key = id.toLowerCase()
+    if (byKey.has(key)) {
+      continue
+    }
+
+    byKey.set(key, id)
+    const entry = catalog?.get(id)
+    const window = entry?.limits?.max_context_window_tokens
+    const knownWindowId = window !== undefined && window >= 1_000_000 ? `${id}[1m]` : id
+    const visibleId = window === undefined ? configured : knownWindowId
+    offered.push(visibleId)
+    const family = isClaudeModelId(id) ? claudeFamily(key) : undefined
+    if (family && !byFamily.has(family)) {
+      byFamily.set(family, id)
+    }
+
+    // A catalog can verify retrieval only when it advertises Responses. With no catalog at all,
+    // direct embedders retain their non-Claude Responses fallback.
+    const servesResponses = catalog === undefined ? !isClaudeModelId(id) : entry?.supportedEndpoints?.includes("/responses")
+    if (searchBackend === undefined && servesResponses && (entry?.type === undefined || entry.type === "chat")) {
+      searchBackend = id
+    }
+  }
+
+  return { pins, byKey, byFamily, upstream: Object.freeze([...byKey.values()]), offered: Object.freeze(offered), searchBackend }
 }
 
-// The prepared slots of the current routing generation for this catalog, when they exist; nothing is
-// prepared here, so a lookup never creates work.
-const preparedFor = (catalog: ReadonlyMap<string, CopilotModel> | undefined): PreparedSlots | undefined => {
-  const slots = preparedSlots.get(routingGeneration(getConfiguredModelRouting()))
-  return catalog === undefined ? slots?.withoutCatalog : slots?.byCatalog.get(catalog)
-}
-
-const getPreparedSlots = (): PreparedSlots => {
-  const routing = getConfiguredModelRouting()
-  const catalog = currentCopilotCatalog()
-  const generation = routingGeneration(routing)
-  let slots = preparedSlots.get(generation)
-  if (slots === undefined) {
-    slots = { byCatalog: new WeakMap() }
-    preparedSlots.set(generation, slots)
+const preparedSelection = (catalog: Catalog | undefined): Selection => {
+  const routing = generation()
+  let prepared = selections.get(routing)
+  if (!prepared) {
+    prepared = { byCatalog: new WeakMap() }
+    selections.set(routing, prepared)
   }
 
   if (catalog === undefined) {
-    slots.withoutCatalog ??= prepareSlots(routing, undefined)
-    return slots.withoutCatalog
+    prepared.withoutCatalog ??= prepareSelection(routing)
+    return prepared.withoutCatalog
   }
 
-  let prepared = slots.byCatalog.get(catalog)
-  if (prepared === undefined) {
-    prepared = prepareSlots(routing, catalog)
-    slots.byCatalog.set(catalog, prepared)
+  let selection = prepared.byCatalog.get(catalog)
+  if (!selection) {
+    selection = prepareSelection(routing, catalog)
+    prepared.byCatalog.set(catalog, selection)
   }
 
-  return prepared
+  return selection
 }
 
-export const getModelRouting = (): ModelRoutingConfig => {
-  const slots = getPreparedSlots()
-  return { gptModel: slots.gptModel, opusModel: slots.opusModel }
-}
+export const getSelectedModelIds = (): readonly string[] => preparedSelection(currentCopilotCatalog()).offered
+export const getUpstreamModelIds = (): readonly string[] => preparedSelection(currentCopilotCatalog()).upstream
+export const selectedSearchBackend = (catalog: Catalog | undefined): string | undefined => preparedSelection(catalog).searchBackend
 
-/**
- * The models clients are offered: gptModel, then opusModel unless it is the same model, each as
- * Claude Code sees it. A slot keeps its configured spelling, so a configured [1m] survives while the
- * window is unknown.
- */
-export const getSlotModelIds = (): Array<string> => {
-  const routing = getConfiguredModelRouting()
-  const slots = getPreparedSlots()
-  const gpt = normalizeClaudeModelId(routing.gptModel)
-  return slots.opusKey === slots.gptKey ? [gpt] : [gpt, normalizeClaudeModelId(routing.opusModel)]
-}
+export const staleDesktopMessage = "This desktop model route is no longer available. Run copilot-relay setup again and select a current model."
+export const isRetiredDesktopRoute = (id: string): boolean => /^claude-(?:opus|sonnet|haiku)-relay$/i.test(id)
 
-// Preflight and the tokenizer preload cover the two slots.
-export const getUpstreamModelIds = (): Array<string> => {
-  const slots = getPreparedSlots()
-  return [slots.gptModel, slots.opusModel]
-}
-
-export type ModelSlot = "gptModel" | "opusModel"
-
-// A slot's own name reaches that slot, opusModel checked first; any other name with "opus" goes to
-// opusModel and the rest to gptModel, so Claude Code's picker aliases keep a predictable route.
-export const routeModelSlot = (model: string): ModelSlot => {
-  const slots = getPreparedSlots()
-  const requested = model.trim().replace(/\[1m\]/gi, "").toLowerCase()
-  if (requested === slots.opusKey) {
-    return "opusModel"
+// A concrete match is an exact selected/catalog ID or a selected member of the requested
+// family. With no match, each API applies its own fallback and unsupported-model contract.
+export const matchModelId = (model: string, catalog: Catalog | undefined): string | undefined => {
+  const selection = preparedSelection(catalog)
+  const key = model.trim().replace(/\[1m\]/gi, "").toLowerCase()
+  const exact = selection.byKey.get(key) ?? (catalog && catalogIndex(catalog).get(key))
+  if (exact !== undefined) {
+    return exact
   }
 
-  if (requested === slots.gptKey) {
-    return "gptModel"
-  }
-
-  return requested.includes("opus") ? "opusModel" : "gptModel"
+  const family = claudeFamily(key)
+  return family && selection.byFamily.get(family)
 }
 
-// A slot's ID in the current catalog's spelling. After discovery replaces the catalog it reads the
-// same slot again, so a chosen slot keeps its route and takes the refreshed spelling.
-export const slotModelId = (slot: ModelSlot): string => getPreparedSlots()[slot]
+export const routeModelId = (model: string): string => {
+  const catalog = currentCopilotCatalog()
+  if (isRetiredDesktopRoute(model.trim().replace(/\[1m\]/gi, ""))) {
+    throw invalidRequest(staleDesktopMessage)
+  }
 
-export const routeModelId = (model: string): string => slotModelId(routeModelSlot(model))
+  return matchModelId(model, catalog) ?? preparedSelection(catalog).upstream[0]
+}
 
 // Each catalog's keys by their lowercase form, built on first use. A published catalog is never
 // changed in place, so an index stays valid for as long as its catalog lives.
@@ -246,11 +248,8 @@ const catalogIndex = (catalog: ReadonlyMap<string, CopilotModel>): Map<string, s
   return index
 }
 
-// The slots' spellings are pinned with the slots prepared for one routing generation and catalog, so
-// the names every request uses are canonicalized once, and a retired slot's pins go with its
-// generation. A pin is read only for the catalog it was prepared with: canonicalModelId depends only on
-// its input and the catalog Map, and a published catalog is replaced rather than changed. Any other
-// name is canonicalized each time and never kept: a client-supplied name must not outlive its request.
+// Only configured and wire spellings are pinned. A client-supplied unknown ID never outlives
+// its request, and the generation and catalog keys are weak so old selections can be collected.
 let normalizations = 0
 
 // Test hook: how many IDs have been canonicalized without a pin.
@@ -264,15 +263,8 @@ const computeCanonicalModelId = (id: string, catalog: ReadonlyMap<string, Copilo
 
 // Every [1m] is stripped, then the catalog key matching case-insensitively wins. Copilot catalog
 // IDs are lowercase, so an ID the catalog does not list is lowercased.
-export const canonicalModelId = (id: string, catalog: ReadonlyMap<string, CopilotModel> | undefined): string =>
-  preparedFor(catalog)?.pins.get(id) ?? computeCanonicalModelId(id, catalog)
-
-// Pins a slot's configured spelling, its wire spelling and their [1m] forms in this preparation's pins.
-const pinSlotSpelling = (pins: Map<string, string>, configured: string, catalog: ReadonlyMap<string, CopilotModel> | undefined): string => {
-  const canonical = pins.get(configured) ?? computeCanonicalModelId(configured, catalog)
-  for (const spelling of [configured, canonical, `${configured}[1m]`, `${canonical}[1m]`]) {
-    pins.set(spelling, canonical)
-  }
-
-  return canonical
+export const canonicalModelId = (id: string, catalog: Catalog | undefined): string => {
+  const prepared = selections.get(generation())
+  const selection = catalog === undefined ? prepared?.withoutCatalog : prepared?.byCatalog.get(catalog)
+  return selection?.pins.get(id) ?? computeCanonicalModelId(id, catalog)
 }

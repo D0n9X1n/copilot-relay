@@ -9,14 +9,15 @@
 
 ```text
 src/
-  main.ts                     CLI 入口（citty）：auth、start、stop、restart、status、models、replay
+  main.ts                     CLI 入口（citty），含 models select 分派
   server.ts                   Hono app、请求日志、health/root 接口
   start.ts                    启动序列与热重载接线
   stop.ts                     进程发现与关停升级
   restart.ts                  stop + start
   status.ts                   检测、健康探测、--deep、--json、退出码
   auth.ts                     GitHub device login 命令
-  setup.ts                    setup 命令：Claude Code CLI/app、Codex CLI/app
+  setup.ts                    显式客户端配置与各目标结果
+  models-select.ts            共用键盘核对、保存及应用流程
   replay.ts                   replayCapture：校验捕获，用当前 handler 离线重放
 
   routes/claude.ts            POST /v1/messages、count_tokens、GET /v1/models
@@ -27,7 +28,7 @@ src/
     messages.ts               Claude 模型的 Responses <-> Claude Messages 翻译
     item-ids.ts               流式 GPT 回答中每个输出项使用同一个 id
     catalog.ts                Codex 读取的暴露模型目录（model_catalog_json）
-    setup.ts                  codexSetup：start 时写目录文件并修改 config.toml
+    setup.ts                  显式配置时写目录文件并修改 config.toml
     thinking.ts               reasoning 项 encrypted_content 中携带的 Claude 思考
 
   claude/
@@ -59,7 +60,7 @@ src/
     defaults.ts               发布默认值
     paths.ts                  ~/.copilot-relay 布局，import 时解析
     auth.ts                   token 存储与刷新调度
-    models.ts                 双槽位路由、1M ID、thinkEffort 校验
+    models.ts                 有序模型路由、1M ID、thinkEffort 校验
     preflight.ts              启动期上游验证
     lifecycle.ts              pid 文件、findRelayOnPort、findRelayProcessIds
     log.ts                    formatLogValue、轮转、保留
@@ -76,16 +77,16 @@ src/
 
 ## 配置解析、写回与重载
 
-`src/lib/app-config.ts` 中的 `readAppConfig()` 校验扁平标量文档并解析运行值，随后
+`src/lib/app-config.ts` 中的 `readAppConfig()` 校验标量配置及 `models:` 块列表并解析运行值，随后
 `materializeMissingKeys` 仅向原始文本追加**缺失键**。注释、未知标量键、顺序、引号
 写法及已有换行风格都会保留。重复的规范键/别名、不受支持的 YAML 和无效已知值会在
-写回前报错；必填键为空不等于键缺失。新建/缺失文件使用包内模板（或旧配置）。
+写回前报错；必填键为空不等于键缺失。新建文件使用包内模板。旧模型或设置键会在写回前报错，不做迁移。
 
 `src/lib/atomic-file.ts` 的 `readFileSnapshot` / `writeFileSnapshot` 解析符号链接，
 但不替换链接本身；保留文件权限，先写私有临时文件，再原子发布完整字节。身份、目标
 及内容检查拒绝已观察到的并发编辑；最初不存在的文件以排他方式发布。进程内协作写入
 会串行化。这**不是操作系统级 compare-and-swap rename**：外部写入仍可能在最后一次
-检查与替换之间竞争。`applyClaudeConfig` 共用这个边界，保留无关设置，并拒绝覆盖
+检查与替换之间竞争。`planClaudeConfig` 共用这个边界，保留无关设置，并拒绝覆盖
 格式错误或已经存在的空 JSON 文件。
 若一次读取中唯一不一致的身份字段是 `ctime`，可以立即重新读取，最多共尝试三次。
 每次重读必须与首次读取的字节、目标路径、权限及其他身份字段一致；其他变化或持续
@@ -102,16 +103,13 @@ src/
 热重载 —— 对改动之后开始的工作生效：
 
 `logLevel`、`logRetentionDays`、`thinkEffort`、`upstreamTimeoutSeconds`、
-`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、`gptModel`、`opusModel`
+`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、`models`、`apiKey`
 
 需要重启：
 
-`host`、`port`、`claudeSetup`、`upstreamProxy`
+`host`、`port`、`upstreamProxy`
 
-`host` 和 `port` 动不了，因为监听 socket 已经绑定。`claudeSetup` 在启动时读取一次，
-所以改它在下次启动之前什么都不会变。`upstreamProxy` 在第一次上游调用之前构建一次上游
-dispatcher，重载从不重建它（见[出站代理](#出站代理)）。改 `gptModel` 会立刻改变上游请求
-路由，但不会重写已经保存在 `~/.claude/settings.json` 里的模型 —— 那是启动时写的。
+`host` 和 `port` 已绑定；`upstreamProxy` 在第一次上游调用前建立 dispatcher，重载不重建，见[出站代理](#出站代理)。修改 `models` 会改变路由，不写客户端设置。
 
 一次重载会记录它应用了什么：
 
@@ -158,7 +156,7 @@ token 保护。
 `[redacted]`。在 `copilot-relay models` 中，`src/models.ts` 的 `printable` 在缩短或补齐
 一行之前替换每个模型、配置和搜索字符串中的密钥，`src/lib/model-probe.ts` 的 `safeId`
 使含有密钥的 ID 既不被探测也不被打印，两条路径还会再清理打印的每一行。Claude Code 的
-设置保存密钥时，`applyClaudeConfig` 通过 `writeFileSnapshot` 的 `ownerOnly` 选项把它们
+设置保存密钥时，`planClaudeConfig` 通过 `writeFileSnapshot` 的 `ownerOnly` 选项把它们
 发布为仅所有者可读写。
 
 读取 POST 正文之前，`src/lib/config.ts` 的 `snapshotProxyConfig` 及
@@ -173,7 +171,7 @@ token 计数仍完全本地，不会固定或刷新推理目录。
 目录未列出的模型会触发重新发现，这样启动后 Copilot 新增的模型也能被找到。对于中继
 在 60 秒内取回的目录，`ensureCopilotModelCatalog` 不再重复发现：这样的目录仍未列出
 该模型，就视为最新结果。Codex 会发送 Copilot 从不列出的内部模型 `codex-auto-review`，
-没有这条规则，每个这样的请求都要先等一次 `/models` 往返，才能被路由到 `gptModel`。
+没有这条规则，每个这样的请求都要先等一次 `/models` 往返，才能被路由到默认模型。
 属于其他 base URL 的目录会立即重新发现。新鲜度按请求的 `admittedAt`（由
 `snapshotProxyConfig` 设置）判断，因此同一请求的每个阶段都得出相同结论。调试捕获把
 接入时的目录年龄记为 `catalogAgeMs`，重放时固定 `admittedAt` 并按该年龄回拨目录时间，
@@ -350,40 +348,14 @@ WebSearch 检索使用这个当前值，翻译路径的最终回答 payload 直�
 
 ## 模型路由
 
-`src/lib/models.ts` 决定客户端能看到哪些 Copilot 模型，以及 Claude 请求发往哪里。只有两个
-槽位：`gptModel` 和 `opusModel`；`start` 在启动和每次重载时把它们存入运行时路由状态。没有模型
-列表，也没有其他路由：每个 Claude 请求都落到这两个槽位之一。
+`src/lib/models.ts` 按路由代次与目录准备有序选择。`snapshotRuntimeState` 保证配置重载时活动请求继续使用原代次。`getSelectedModelIds()` 返回 `GET /v1/models` 使用的 Claude 侧 ID；`getUpstreamModelIds()` 返回供启动预检与 tokenizer 预加载使用的有序上游 ID。
 
-- `routeModelSlot(model)` 对每个请求只做一次决定。它去掉所有 `[1m]` 并不区分大小写地比较：
-  先匹配 `opusModel` 的 ID，再匹配 `gptModel` 的 ID；其他包含 `opus` 的名称发往
-  `opusModel`，其余发往 `gptModel`，因此 Claude Code 选择器的别名（`opus`、`sonnet`、
-  `haiku`）始终有可预期的路由。`src/routes/claude.ts` 中的 `handleClaudeMessageRequest` 在目录发现之前
-  选定槽位一次，发现之后再用 `slotModelId(slot)` 读取同一槽位的 ID：刷新后的目录可能改变槽位的
-  写法，但不会改变路由。`src/claude/translate.ts` 的 `translateModelName` 调用的
-  `routeModelId` 就是这两步的组合。Codex 路由单独解析模型（`resolveCodexModel`，见下文）。
-- `getSlotModelIds()` 给出提供给客户端的 ID：先是 `gptModel`，再是 `opusModel`（两者相同时
-  只出现一次），每个都经过 `normalizeClaudeModelId`。`GET /v1/models` 和启动时的
-  `Models: <gpt> (gptModel), <opus> (opusModel)` 行使用它。`getUpstreamModelIds()` 给出两个
-  槽位的上游 ID，供预检和 tokenizer 预加载使用。
-- 槽位按"路由代次 + 目录"准备一次，而不是每个请求一次。`src/lib/state.ts` 中的
-  `snapshotRuntimeState` 为每个请求复制路由，所以副本不能作为缓存键；`routingGeneration`
-  在路由对象旁边的 `WeakMap` 中保存一个身份，已发布的路由和它的所有副本共享这个身份，重载时
-  发布新的身份。`preparedSlots` 先按代次、再按目录的 `models` Map 映射到准备好的槽位：两个
-  上游 ID、它们的小写形式，以及槽位配置写法、上游写法和 `[1m]` 形式的固定映射（pin）。两层键
-  都是弱引用，因此退役代次的 pin 随它的最后一个请求一起释放。`slotPreparations()` 和
-  `modelNormalizations()` 是固定这一行为的测试钩子。
-- `canonicalModelId(id, catalog)` 去掉所有 `[1m]`，取不区分大小写匹配的目录键，否则取小写 ID。
-  槽位的写法从 pin 中读取；其他名称每次都通过每个目录的索引计算（`catalogIndexes`，一个从目录
-  Map 到其小写键的 `WeakMap`，首次使用时建立；两个键只有大小写不同时，取目录顺序中的第一个）。
-  没有任何缓存以客户端提供的名称为键，所以这样的名称不会比它的请求活得更久。索引和 pin 都依赖
-  已发布的目录不会被原地修改：`src/copilot/models.ts` 中的 `CopilotModelCatalog.models` 类型为
-  `ReadonlyMap`，原地修改无法通过类型检查；发现新模型时发布的是一个新目录。
+- `matchModelId` 先精确匹配所选列表或目录中的 ID，再匹配 Claude 系列。`routeModelId` 为 Messages 回退到第一项，并拒绝旧的虚构桌面 ID。Responses 用 `resolveCodexModel` 校验适用的端点。
+- `canonicalModelId` 去除 `[1m]`，按目录拼写返回 ID，无目录时使用小写。不可变目录用弱引用索引，不重复扫描，也不长期保留任意客户端名称。`routingPreparations()` 和 `modelNormalizations()` 用于测试这项优化。
 - `normalizeClaudeModelId(model, contextWindowTokens?)` 给出 Claude Code 看到的 ID：任何 ID
   （无论是否为 Claude）自己的目录窗口至少为 1,000,000 时加 `[1m]`（即该模型的 1M 版本，目录中
   没有单独的 `-1m` ID）；已知窗口更小时为不带后缀的 ID；窗口未知时保留传入的 ID。
-  `src/lib/claude-settings.ts` 中的 `applyClaudeConfig` 用每个已保存模型自己的窗口
-  （`contextWindowOf`）对它使用。因此没有目录时（例如独立 setup 取不到目录），ID 保持配置中的
-  写法。
+  显式 Claude CLI 配置根据每个兼容模型自己的窗口生成选择器 ID。
 - `loadCopilotModelCatalog` 只在 `/models` 请求上发送 `x-github-api-version: 2026-06-01`
   （`catalogApiVersion`），因为这个版本会报告 `billing.token_prices`；推理请求仍使用客户端的
   默认版本。`parseBilling` 把以"每 `batch_size` 个 token 的百分之一美元"为单位的价格换算成
@@ -432,7 +404,7 @@ Claude 的显式协议策略优先；选择结果还指明是否允许仅针对�
 `src/copilot/responses.ts` 为任意选中的兼容模型翻译 Copilot Responses 与
 chat-completion 风格结果。检索仍是独立的 Responses `web_search_preview` 操作；
 决策/最终阶段使用共享适配器，但仅支持 Chat 的搜索后端会产生结构化搜索失败，
-不会把普通聊天伪装成检索。能力缺失保持未验证，不代表支持内置搜索。
+不会把普通聊天伪装成检索。能力缺失表示未验证，并不证明支持内置搜索。显式 `webSearchBackend` 优先；否则使用所选列表中第一项兼容模型。没有兼容项时检索失败，不会改用未选模型。
 
 ### 原生 Claude 边界
 
@@ -696,7 +668,7 @@ URL，或 `EnvHttpProxyAgent` 读取的每个代理变量）的凭据注册到 `
 - 目录中列出的 ID 原样发送，所以 Codex 自己的 ID（与 Copilot 的相同）会保留 Codex
   自带的元数据（`apply_patch` 工具和推理等级；上下文窗口取自 Copilot 的模型目录，见
   [Codex](ZH-Codex.md)）；
-- 目录中没有的 ID，例如 Codex 内部的 `codex-auto-review`，发往 `gptModel`；
+- 目录中没有的 ID，例如 Codex 内部的 `codex-auto-review`，发往默认模型；
 - 条目不是 `chat`、或没有 `/responses` 的模型，在任何上游调用之前就被拒绝。
 
 没有目录时，ID 原样转发。
@@ -756,17 +728,14 @@ Claude 的上限。返回时，usage 把 Claude 的缓存读取和写入计入 `
 因为 Copilot 的 Messages 端点不接受 schema。反方向上，`prepareCodexPayload` 会从 GPT 请求中
 移除中继写入的 Claude 思考（`isRelayThinking`，`src/codex/thinking.ts`）。
 
-**Codex 配置。** 启用 `codexSetup` 时，如果 `$CODEX_HOME` 存在，`start` 会调用
-`applyCodexSetup`（`src/codex/setup.ts`）。它用 `buildCodexCatalog`（`src/codex/catalog.ts`）
-写出 `~/.copilot-relay/codex-models.json`：`resolveExposedModels` 给出的暴露模型，使用不带后缀的 ID，`gptModel` 在前；Codex 自带的模型保留
-随包复制的 `vendor/codex/models.json` 中 Codex 自己的条目，其他模型围绕
+**Codex 配置。** 仅显式配置客户端时才调用 `planCodexSetup`（`src/codex/setup.ts`）。`buildCodexCatalog`（`src/codex/catalog.ts`）按选择顺序把目录显示名与上游 ID 写入 `~/.copilot-relay/codex-models.json`，排除没有经目录确认的兼容路由的模型。自带模型保留 `vendor/codex/models.json` 中的原条目，其他模型围绕
 `vendor/codex/prompt.md` 生成。Codex 0.164 把 `model_catalog_json` 文件当作完整列表
-（`StaticModelsManager`），所以它的选择器只显示这些模型。随后 `editCodexConfig` 设置顶层的
-`model_provider`、`model_catalog_json`，并在 `model` 不是列表中的模型时设置 `model`，再重写
+（`StaticModelsManager`）；这是文件契约，不是 GUI 实测结果。随后 `editCodexConfig` 设置顶层的
+`model_provider`、`model_catalog_json` 和 `model`（第一项兼容 ID），再重写由中继管理的
 `[model_providers.copilot-relay]` 表。它逐行编辑，所以注释和排版保持不变：表头和键按带引号的
 部分读取，多行字符串内的行被跳过。用点分键或内联表定义的 provider，以及内联的
 `model_providers` 表，会被拒绝。之后它用 `smol-toml` 解析结果（超出 JavaScript 安全范围的整数解析为
-`BigInt`），并连同类型比较每个值；除非结果读出来与原文件只差这些值，否则拒绝修改。`applyCodexSetup` 基于发布时比对的同一个快照编辑，所以期间保存的修改会成为
+`BigInt`），并连同类型比较每个值；除非结果读出来与原文件只差这些值，否则拒绝修改。Codex 适配器基于发布时比对的同一个快照编辑，所以期间保存的修改会成为
 冲突而不会丢失；保存 apiKey 的文件即使内容未变，也会重新设为仅所有者可读。
 
 `tests/unit/codex-request.test.ts`、`codex-messages.test.ts` 和 `codex-setup.test.ts` 固定纯逻辑的
@@ -1359,9 +1328,7 @@ npm run build
 ### 重定向 home 目录
 
 npm 测试脚本在 **`tsx` 及任何源码 import 之前**预载 `scripts/test-bootstrap.mjs`。
-它给每个测试进程分配私有 `HOME`、`USERPROFILE`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME`（其中不存在的 `.codex`，所以
-`codexSetup` 会跳过）和临时根目录，退出时只清理自己拥有
-的目录。静态 import 也因此受保护；单独跑某个测试时同样使用该预载。
+它为每个测试进程分配私有 `HOME`、`USERPROFILE`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、Copilot 与桌面配置路径以及临时目录。退出时只清理自己的目录。单独运行某个测试时也使用该预载，以保护静态 import。
 
 需要独立日志/配置 fixture 的套件仍须在模块首次 import 前重定向，因为
 `src/lib/paths.ts` 只解析一次 `os.homedir()`。例如：

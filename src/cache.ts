@@ -1,6 +1,7 @@
 // `copilot-relay cache`: prompt-cache hit rate per model and upstream route, read from local logs.
 import { defineCommand } from "citty"
 
+import { readExistingAppConfig } from "~/lib/app-config"
 import {
   buildCacheReport,
   CacheUsageError,
@@ -8,6 +9,7 @@ import {
   renderCacheReport,
   resolveCacheOptions,
 } from "~/lib/cache-report"
+import { defaultModelRouting } from "~/lib/models"
 import { paths } from "~/lib/paths"
 import { colorEnabled, terminalText } from "~/lib/terminal"
 
@@ -47,6 +49,15 @@ export const cache = defineCommand({
   async run({ args }) {
     try {
       const options = resolveCacheOptions(args, new Date())
+      if (options.view === "summary") {
+        try {
+          options.selectedIds = (await readExistingAppConfig())?.models ?? defaultModelRouting.models
+        } catch {
+          // Config diagnostics can contain user input. Keep historical evidence usable and stdout clean.
+          console.error("Warning: selected models unavailable; could not read config.yaml. Showing observed rows only.")
+        }
+      }
+
       const rows = await buildCacheReport(options)
 
       // stdout, never the logger: this command reads the log file and must not append to it.

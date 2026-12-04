@@ -71,7 +71,7 @@ translation failure require different next steps.
    This consumes real Copilot usage. It probes an isolated short request, not your
    running daemon or the historical long conversation. A PASS does not reproduce
    a long-context, streaming, tool or prompt-specific error. `status --deep` tests
-   the daemon's configured GPT route instead; cheap health/models probes do not
+   the daemon’s default model instead; cheap health/models probes do not
    reach upstream at all.
 3. Review `client_http`, `upstream_http`, actual `route`, response state and semantic
    `outcome` separately. HTTP 200 plus `content_filter`/`refusal` is a refusal, not
@@ -229,6 +229,8 @@ Host/Origin/content-type admission are not full-body captures.
 
 ## Debug captures and offline replay
 
+Capture format 2 records the ordered selection separately from the upstream catalog. A format 1 capture is not converted: `replay` reports `MALFORMED` at `capture.format`. Use the relay version that recorded it to replay it offline.
+
 ### What is stored
 
 Debug automatically writes raw, full **observed** client request, upstream request/
@@ -333,7 +335,7 @@ grep -h "request_id=<id>" ~/.copilot-relay/logs/copilot-relay.*.log | sort
 At `info`, startup logs confirm the active config and preflight. The log file holds
 every line below; the console leaves out the per-model records (`Model token limits`,
 the preflight's `Model request` lines and `Preflight OK: model=…`) and prints the
-one-line `Preflight OK: <models>` summary in their place, so startup fits a
+one-line `Preflight OK: probed default <id>` summary in their place, so startup fits a
 terminal:
 
 ```text
@@ -343,11 +345,12 @@ info Running upstream preflight
 info Upstream models available: gpt-6.2-astra, claude-opus-5.5
 info Model token limits: model=gpt-6.2-astra context=1050000 input=922000 output=128000 non_streaming_output=128000
 info Preflight OK: model=gpt-6.2-astra think_effort=xhigh
-info Preflight OK: model=claude-opus-5.5 think_effort=xhigh
-info Preflight OK: gpt-6.2-astra, claude-opus-5.5
-info Models: gpt-6.2-astra[1m] (gptModel), claude-opus-5.5[1m] (opusModel)
+info Preflight OK: probed default gpt-6.2-astra
+info Models: gpt-6.2-astra[1m], claude-opus-5.5[1m]
 info copilot-relay listening on http://127.0.0.1:4142
 ```
+
+Compare `Upstream models available:` with `Preflight OK: probed default`: the first lists all catalog matches; only the second records successful inference.
 
 ### HTTP requests
 
@@ -484,7 +487,7 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 
 Hot reload updates `logLevel`, `logRetentionDays`, `thinkEffort`,
 `upstreamTimeoutSeconds`, `copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`,
-`gptModel`, and `opusModel`. Changing `host`, `port`, `claudeSetup`, or
+`models`, and `apiKey`. Changing `host`, `port`, or
 `upstreamProxy` requires a restart. The watcher never rewrites the file: invalid,
 empty, or partial saves retain the last valid settings until every materialized
 key is present again. Active requests retain their admission-time policy while
@@ -500,7 +503,7 @@ Common causes:
 
 - `github_token` is missing or stale
 - Copilot cannot mint a bearer token from the cached GitHub token
-- configured `gptModel` or `opusModel` is not present in upstream `/models`
+- a selected model is absent from upstream `/models`, has no compatible route, or the default fails its inference probe
 - invalid `logLevel`
 - `thinkEffort` is rejected by the configured model
 - the network reaches the internet only through a proxy, and `upstreamProxy` is
@@ -676,8 +679,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 Check `requested_model` (what Claude Code sent) against `upstream_model` (what
-copilot-relay sent to Copilot). Routing is intentionally simple: requests
-containing `opus` use `opusModel`; everything else uses `gptModel`.
+copilot-relay sent to Copilot). Check the exact catalog ID first, then the selected order. A recognized Claude family alias resolves to its first selected family member, otherwise the first model. See [Models](EN-Models.md).
 
 ## Wrong think effort used
 
@@ -772,7 +774,7 @@ structured bodies are omitted; no raw response headers or request payloads are a
 Retry policy and model selection are unchanged. This is diagnostic handling, not
 proof of search execution: links in generated text alone do not prove a search ran.
 
-By default WebSearch uses `gptModel`. To use a different Copilot Responses model:
+With no explicit `webSearchBackend`, WebSearch uses the first compatible selected Responses model. To use a different Copilot Responses model:
 
 ```yaml
 webSearchBackend: gpt-5.5
@@ -1005,8 +1007,7 @@ model-list endpoints alone do not prove upstream access.
 
 ## Claude Code settings are wrong
 
-`copilot-relay start` can update `~/.claude/settings.json` when
-`claudeSetup: true`. With `apiKey` set, that file holds the key as
+`start` never updates client settings. Check the per-target selection advisory in `status`, then run `copilot-relay setup claude-code-cli` if you want to configure `~/.claude/settings.json`. With `apiKey` set, that file holds the key as
 `ANTHROPIC_AUTH_TOKEN`, so do not print the file or share it whole. This check
 prints the origin of `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_AUTO_MODE_SERVER` only as
 `0`, `1`, unset or another value, whether a token is set, and how the relay at
@@ -1074,10 +1075,7 @@ relay is running with; see below.
 Expected values:
 
 - `ANTHROPIC_BASE_URL` points at `http://127.0.0.1:4142`
-- `ANTHROPIC_AUTH_TOKEN` is set. With `apiKey` set, startup writes the key there.
-  Without one, startup keeps an existing token, even a key an earlier `apiKey`
-  wrote, and sets `dummy` only when the token is missing or empty; the relay then
-  accepts any token
+- `ANTHROPIC_AUTH_TOKEN` is the configured `apiKey`, or the local placeholder `dummy` if no key is required
 - `CLAUDE_CODE_AUTO_MODE_SERVER` is `0`, unless you set another value
 - With `apiKey` set, only you can read the file on Linux and macOS:
   `ls -lL ~/.claude/settings.json` shows `-rw-------`
@@ -1092,9 +1090,7 @@ logs `error="Missing or invalid API key: ..."`:
 grep -n "Missing or invalid API key" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
-The settings writer runs only at startup, and a running client keeps the token it
-loaded. After changing `apiKey`, restart the relay, or set the token yourself, and
-then restart Claude Code. See [Configuration](EN-Configuration.md).
+After changing `apiKey`, reapply setup or set the token yourself, then restart Claude Code. A running client keeps its loaded token; a relay restart does not update it. See [Configuration](EN-Configuration.md).
 
 ## Claude Code says the session isn't eligible for auto mode
 
@@ -1107,8 +1103,7 @@ We're changing auto mode to no longer charge for classifier requests in Claude C
 
 It is expected through the relay: auto mode's server checks do not reach Claude
 Code, so it makes its own classifier requests. `CLAUDE_CODE_AUTO_MODE_SERVER=0` in
-Claude Code's environment stops the server check and the notice. With
-`claudeSetup: true`, `copilot-relay start` writes it when it is absent; see
+Claude Code’s environment stops the server check and the notice. `copilot-relay setup claude-code-cli` sets it when absent; see
 [Configuration](EN-Configuration.md).
 
 ## Safe log sharing

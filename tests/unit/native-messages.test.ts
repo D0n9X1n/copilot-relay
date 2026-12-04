@@ -20,7 +20,10 @@ const base = "https://fixture.invalid"
 const config: ProxyConfig = {
   host: "127.0.0.1", port: 0, copilotBaseUrl: base, copilotToken: "fake-only", upstreamTimeoutMs: 3000,
   vsCodeVersion: "test", claudeUpstreamApi: "auto",
-  modelCatalog: { baseUrl: base, models: new Map([["claude-opus-5.5", { supportedEndpoints: ["/v1/messages", "/chat/completions"] }]]) },
+  modelCatalog: { baseUrl: base, models: new Map([
+    ["claude-opus-5.5", { supportedEndpoints: ["/v1/messages", "/chat/completions"] }],
+    ["gpt-6.2-astra", { supportedEndpoints: ["/responses"] }],
+  ]) },
 }
 
 test.after(async () => {

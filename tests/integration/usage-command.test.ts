@@ -12,6 +12,7 @@ import {
   replyJson,
   startFakeGitHub,
   startRecordingProxy,
+  unicodeTerminal,
   withoutProxyVariables,
 } from "../fixtures/network"
 
@@ -154,7 +155,7 @@ const run = async (args: Array<string>, scenario: Scenario): Promise<CliResult> 
     const child = execFile(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
       cwd,
       timeout: 60_000,
-      env: { ...withoutProxyVariables(process.env), NO_COLOR: "1", HOME: home, USERPROFILE: home },
+      env: { ...withoutProxyVariables(process.env), ...unicodeTerminal, NO_COLOR: "1", HOME: home, USERPROFILE: home },
     }, (error, stdout, stderr) => {
       const code = error ? error.code : 0
 

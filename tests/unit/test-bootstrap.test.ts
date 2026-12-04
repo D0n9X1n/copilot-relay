@@ -52,7 +52,7 @@ const probeLines = [
 ].join("\n")
 
 // Runs a probe as the test runner runs a test file: with the bootstrap, tsx and NODE_TEST_CONTEXT.
-const runProbe = async (name: string, source: string) => {
+const runProbe = async (name: string, source: string, env: NodeJS.ProcessEnv = {}) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "relay-bootstrap-"))
 
   try {
@@ -60,7 +60,7 @@ const runProbe = async (name: string, source: string) => {
     await fs.writeFile(file, source)
     return await execute(process.execPath, ["--import", bootstrap, "--import", "tsx", file], {
       cwd: root,
-      env: { ...process.env, NODE_TEST_CONTEXT: "child-v8" },
+      env: { ...process.env, ...env, NODE_TEST_CONTEXT: "child-v8" },
       encoding: "buffer",
     })
   } finally {
@@ -84,4 +84,19 @@ test("a process a test starts keeps its stdout", async () => {
 
   assert.match(stdout.toString(), /relay logger line/)
   assert.match(stdout.toString(), /console line/)
+})
+
+// Shell-exported client paths must never win over the private home, including in a child test.
+test("the bootstrap replaces every inherited client profile location", async () => {
+  const keys = ["HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "LOCALAPPDATA", "XDG_CONFIG_HOME", "COPILOT_PROVIDERS_CONFIG"]
+  const outside = path.join(os.tmpdir(), "not-the-private-home")
+  const env = Object.fromEntries(keys.map((key) => [key, outside]))
+  const { stdout } = await runProbe("paths.mjs", `console.log(JSON.stringify(${JSON.stringify(keys)}.map((key) => process.env[key])))`, env)
+  const [home, profile, ...clients] = JSON.parse(stdout.toString()) as string[]
+
+  assert.notEqual(home, outside)
+  assert.equal(profile, home)
+  for (const location of clients) {
+    assert.ok(location.startsWith(home + path.sep), `${location} is not inside the private home`)
+  }
 })

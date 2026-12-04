@@ -7,15 +7,12 @@ import { defineCommand } from "citty"
 import { getRelayBaseUrl, isLoopbackHost } from "~/lib/address"
 import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
-import { applyClaudeConfig } from "~/lib/claude-settings"
 import { readProxyConfig } from "~/lib/config"
-import { startupCodexSetup } from "~/lib/client-setup"
-import { getClaudeConfigPath } from "~/lib/defaults"
 import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
-import { defaultReasoningEffort, getSlotModelIds, getUpstreamModelIds } from "~/lib/models"
+import { defaultReasoningEffort, getSelectedModelIds, getUpstreamModelIds } from "~/lib/models"
 import { getCachedCopilotModel } from "~/copilot/models"
 import { validateUpstream } from "~/lib/preflight"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
@@ -111,7 +108,6 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
   // so upstreamProxy, like host and port, takes effect on restart.
   configureUpstreamDispatcher(appConfig.upstreamProxy)
 
-  const claudeConfigPath = getClaudeConfigPath()
   const config = readProxyConfig(appConfig)
 
   const applyRuntimeConfig = (nextConfig: AppConfig) => {
@@ -153,10 +149,7 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
     config.claudeUpstreamApi = nextConfig.claudeUpstreamApi
     // Admission reads this for every request, so a changed key applies to the next one.
     config.apiKey = nextConfig.apiKey
-    runtimeState.modelRouting = {
-      gptModel: nextConfig.gptModel,
-      opusModel: nextConfig.opusModel,
-    }
+    runtimeState.modelRouting = { models: nextConfig.models }
   }
 
   applyRuntimeConfig(appConfig)
@@ -190,8 +183,7 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
     process.exit(1)
   }
 
-  const [gptSlot, opusSlot = gptSlot] = getSlotModelIds()
-  log.info(`Models: ${gptSlot} (gptModel), ${opusSlot} (opusModel)`)
+  log.info(`Models: ${getSelectedModelIds().join(", ")}`)
 
   // Preflight has read each model's tokenizer from the catalog. Loading them before listening keeps
   // the first count_tokens request from waiting for one.
@@ -216,57 +208,6 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
       log.error("GitHub user: unavailable")
     }
   })
-
-  const baseUrl = getRelayBaseUrl(config.host, config.port)
-  log.info(`copilot-relay listening on ${baseUrl}`)
-  log.info(`copilot base url: ${formatUrlForDisplay(config.copilotBaseUrl)}`)
-
-  if (appConfig.claudeSetup) {
-    try {
-      const gptLimits = getCachedCopilotModel(config, appConfig.gptModel)?.limits
-      const opusLimits = getCachedCopilotModel(config, appConfig.opusModel)?.limits
-      const claudeResult = await applyClaudeConfig({
-        apiKey: appConfig.apiKey,
-        baseUrl,
-        configPath: claudeConfigPath,
-        gptModel: appConfig.gptModel,
-        gptLimits,
-        contextWindowOf: (model) => getCachedCopilotModel(config, model)?.limits?.max_context_window_tokens,
-        maxOutputTokens: gptLimits && opusLimits ?
-            Math.max(gptLimits.max_output_tokens, opusLimits.max_output_tokens)
-          : undefined,
-      })
-
-      if (claudeResult.changed) {
-        log.info(
-          `claude settings ${claudeResult.created ? "created" : "updated"}: ${claudeResult.configPath}`,
-        )
-        if (
-          claudeResult.previousBaseUrl
-          && claudeResult.previousBaseUrl !== baseUrl
-        ) {
-          log.info(
-            `ANTHROPIC_BASE_URL: ${claudeResult.previousBaseUrl} → ${baseUrl}`,
-          )
-        }
-      } else {
-        log.info(
-          `claude settings already up to date: ${claudeResult.configPath}`,
-        )
-      }
-    } catch (error) {
-      log.error(
-        `Could not update claude settings (${claudeConfigPath}):`,
-        error,
-      )
-    }
-  }
-
-  if (appConfig.codexSetup) {
-    // Capabilities come only from a catalog fetched from the configured Copilot base URL.
-    const catalog = config.modelCatalog?.baseUrl === config.copilotBaseUrl ? config.modelCatalog : undefined
-    await startupCodexSetup(appConfig, catalog, baseUrl)
-  }
 
   const configWatcher = watchAppConfig((nextConfig) => {
     const previousApiKey = config.apiKey
@@ -321,11 +262,16 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
   process.once("SIGINT", shutdown)
   process.once("SIGTERM", shutdown)
 
+  const closed = new Promise<void>((resolve, reject) => {
+    server.once("close", resolve)
+    server.once("error", reject)
+  })
+
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.on("close", resolve)
-      server.on("error", reject)
-    })
+    // A caller can send SIGTERM as soon as it sees readiness, even before the next await.
+    log.info(`copilot-relay listening on ${getRelayBaseUrl(config.host, config.port)}`)
+    log.info(`copilot base url: ${formatUrlForDisplay(config.copilotBaseUrl)}`)
+    await closed
   } finally {
     process.off("SIGINT", shutdown)
     process.off("SIGTERM", shutdown)

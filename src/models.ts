@@ -2,7 +2,7 @@ import { defineCommand } from "citty"
 
 import { selectCopilotEndpoint } from "~/copilot/endpoint"
 import { loadStandaloneModelCatalog, type CopilotModelCatalog } from "~/copilot/models"
-import { readAppConfig, type AppConfig } from "~/lib/app-config"
+import { readSelectionDocument, RemovedConfigKeysError, type AppConfig } from "~/lib/app-config"
 import { setupProxyAuth, signInLines } from "~/lib/auth"
 import { readProxyConfig, type ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
@@ -14,16 +14,13 @@ import { probeModels } from "~/lib/model-probe"
 import { probeReason } from "~/lib/model-probe-output"
 import {
   normalizeModelSearch,
-  renderConfigGuide,
+  renderSelectionGuide,
   renderModelRows,
   searchModels,
-  type ConfiguredModel,
   type ListedModel,
-  type ModelKey,
   type ModelSearch,
 } from "~/lib/model-listing"
-import { isReasoningEffort, normalizeCopilotModelId } from "~/lib/models"
-import { homeRelative, paths } from "~/lib/paths"
+import { canonicalModelId, isReasoningEffort } from "~/lib/models"
 import { registerSensitiveOrigin, scrubSensitiveUrls } from "~/lib/redact"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 
@@ -46,51 +43,26 @@ const displayName = (name: string | undefined): string | undefined => {
   return text === "" ? undefined : text
 }
 
-// Every advertised ID, with the reason request admission would refuse it as gptModel or opusModel.
-// The config key whose value names this ID, matched the way routing matches a slot: by its
-// canonical spelling, ignoring case and [1m].
-const slotFor = (id: string, appConfig: AppConfig): ModelKey | undefined =>
-  (["opusModel", "gptModel"] as const).find((key) => normalizeCopilotModelId(appConfig[key]).toLowerCase() === id.toLowerCase())
-
-const listedModels = (config: ProxyConfig, catalog: CopilotModelCatalog, appConfig: AppConfig): ListedModel[] =>
-  [...catalog.models.keys()].sort().map((id) => {
+// Keep the raw catalog identity until routing and selection have both been checked. The display
+// strings are scrubbed before any search, clipping or padding.
+export const listedModels = (config: ProxyConfig, catalog: CopilotModelCatalog, appConfig: AppConfig): ListedModel[] => {
+  const selected = appConfig.models.map((id) => canonicalModelId(id, catalog.models))
+  return [...catalog.models.keys()].sort().map((id) => {
     const selection = selectCopilotEndpoint(config, id)
     const model = catalog.models.get(id)
-    const name = displayName(model?.name)
-    const slot = slotFor(id, appConfig)
-
+    const index = selected.indexOf(id)
     return {
-      // The table scrubs the ID it prints in the same way, so a search never sees a hidden URL tail.
       id: printableCell(id),
-      ...(name !== undefined && { name }),
+      name: displayName(model?.name),
       ...(!selection.endpoint && { unusable: probeReason(selection.reason) }),
       chat: selection.endpoint !== undefined || selection.reason !== "unsupported-model-type",
-      ...(model?.limits?.max_context_window_tokens !== undefined && {
-        contextWindow: model.limits.max_context_window_tokens,
-      }),
-      ...(model?.price !== undefined && { price: { input: model.price.input, output: model.price.output } }),
-      ...(model?.multiplier !== undefined && { multiplier: model.multiplier }),
-      ...(slot !== undefined && { slot }),
+      contextWindow: model?.limits?.max_context_window_tokens,
+      price: model?.price,
+      multiplier: model?.multiplier,
+      ...(index !== -1 && { selected: index + 1 }),
     }
   })
-
-// The configured IDs, checked the way the startup check resolves them.
-const configuredModels = (
-  appConfig: AppConfig,
-  config: ProxyConfig,
-  catalog: CopilotModelCatalog,
-): ConfiguredModel[] =>
-  (["gptModel", "opusModel"] as const).map((key) => {
-    const id = normalizeCopilotModelId(appConfig[key])
-    const selection = selectCopilotEndpoint(config, id)
-
-    return {
-      key,
-      value: printable(appConfig[key]),
-      advertised: catalog.models.has(id),
-      ...(!selection.endpoint && { unusable: probeReason(selection.reason) }),
-    }
-  })
+}
 
 const listingHeading = (search: string, result: ModelSearch, total: number, all: boolean, color: boolean): string => {
   if (search === "") {
@@ -126,7 +98,7 @@ export const models = defineCommand({
     search: {
       type: "positional",
       required: false,
-      description: "Find models by ID or display name and print the config line to use.",
+      description: "Find models by ID or display name. Run models select to change your selection.",
     },
     deep: {
       type: "boolean",
@@ -223,7 +195,7 @@ export const models = defineCommand({
 
       const prepare = async () => {
         failure = "Could not load relay configuration"
-        const appConfig = await readAppConfig()
+        const { config: appConfig } = await readSelectionDocument()
         setLogLevel(appConfig.logLevel)
         registerSensitiveOrigin(appConfig.copilotBaseUrl)
         // --deep probes send the relay's apiKey to the in-process app.
@@ -306,7 +278,7 @@ export const models = defineCommand({
         )
       }
 
-      lines.push("", ...renderConfigGuide(homeRelative(paths.configPath), configuredModels(appConfig, config, catalog), result.chosen).map(printableCell))
+      lines.push("", ...renderSelectionGuide(appConfig.models.map((id) => printableCell(canonicalModelId(id, catalog.models))), listed).map(printableCell))
       // Table cells were made printable and scrubbed by the table before any cut, and every other
       // line holding user, catalog or config text was built from printable strings. Each line is
       // scrubbed once more as a backstop; hidden characters are removed but the table's color stays.
@@ -317,7 +289,7 @@ export const models = defineCommand({
       }
     } catch (error) {
       let detail = "Check configuration, authentication, and upstream connectivity."
-      if (error instanceof ModelsUsageError) {
+      if (error instanceof ModelsUsageError || error instanceof RemovedConfigKeysError) {
         detail = error.message
       } else if (error instanceof HTTPError) {
         // The client wraps local aborts in synthetic HTTP responses that carry a

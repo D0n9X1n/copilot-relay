@@ -118,7 +118,7 @@ test("system turns keep the system role off the Claude chat route", () => {
   }
 
   // The decision uses the resolved upstream model, not the requested alias.
-  runtimeState.modelRouting = { opusModel: "gpt-4.1", gptModel: "gpt-4.1" }
+  runtimeState.modelRouting = { models: ["gpt-4.1"] }
   const routed = translateToOpenAI({ model: "claude-opus-5.5", max_tokens: 32, messages }, undefined, undefined, chatRoute)
   assert.equal(routed.model, "gpt-4.1")
   assert.deepEqual(routed.messages, expected)
@@ -476,7 +476,7 @@ for (const responsesStatus of [200, 400]) {
   test(`no_available_model_endpoints retries once on /responses (responses ${responsesStatus})`, async () => {
     const sent: Array<{ path: string }> = []
     const refusal = () => Response.json({ error: { code: "no_available_model_endpoints" } }, { status: 400 })
-    runtimeState.modelRouting = { gptModel: "mai-code-2", opusModel: "claude-opus-5.5" }
+    runtimeState.modelRouting = { models: ["mai-code-2", "claude-opus-5.5"] }
     let status = 0
 
     await withRecordedTransport({

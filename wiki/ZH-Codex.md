@@ -2,23 +2,17 @@
 
 中继在 `POST /v1/responses` 提供 OpenAI Responses API，这是 Codex 唯一使用的接口。
 Codex CLI、Codex app 和 IDE 扩展读取同一个 `~/.codex/config.toml`，运行同一个
-`codex app-server`，所以一次配置就覆盖这三者。Codex 提供的两个模型与 Claude Code 相同，
-即 `gptModel` 和 `opusModel`（见[为每个客户端选择模型](ZH-Models.md)），并且不需要登录 ChatGPT。
+`codex app-server`。显式配置写入[所选模型](ZH-Models.md)中兼容的条目，不需要登录 ChatGPT。
 
-这已用 Codex CLI 0.164.0 对一个真实运行的中继验证：在 GPT-6 Astra 和 Claude Opus 5.5 上的
+先前的传输验证使用 Codex CLI 0.164.0 和真实运行的中继，并非对当前配置写入流程的验证：在 GPT-6 Astra 和 Claude Opus 5.5 上的
 `codex exec` 对话，各自用 `apply_patch` 创建了文件、执行了 shell 命令并正常结束；app server
 列出的模型正是这两个。
 
 ## 配置 Codex
 
-`codexSetup: true`（默认）时，如果 Codex 已安装，即 `$CODEX_HOME`（默认 `~/.codex`）存在，
-`copilot-relay start` 会为它完成配置。之后请重启 Codex 或 Codex app，让它重新读取文件。`copilot-relay setup codex-app` 无需启动中继
-即可完成同样的配置，`--force` 可在 Codex 尚未运行过时配置。
+运行 `copilot-relay setup codex-cli` 或 `copilot-relay setup codex-app`。它们共用一份配置。应用后重启 Codex 或 app 以重新读取文件；重启中继不会配置 Codex。`--force` 允许配置尚未运行过的客户端。
 
-`start` 会写入两处：
-
-- `~/.copilot-relay/codex-models.json`：Codex 显示的模型列表，包含 `gptModel` 和
-  `opusModel`，使用不带 `[1m]` 的 Copilot ID，`gptModel` 排在第一位作为默认。
+- `~/.copilot-relay/codex-models.json`：按选择顺序列出兼容的 Copilot 原始 ID，附目录显示名称。第一项兼容 ID 是 Codex 的默认模型。
 - `~/.codex/config.toml` 中的：
 
 ```toml
@@ -27,7 +21,7 @@ model_catalog_json = "/Users/you/.copilot-relay/codex-models.json"
 model = "gpt-6.2-astra"
 
 [model_providers.copilot-relay]
-# Written by copilot-relay start (codexSetup); edits in this table are replaced on the next start.
+# Written by copilot-relay setup; edits in this table are replaced on the next setup.
 name = "copilot-relay"
 base_url = "http://127.0.0.1:4142/v1"
 wire_api = "responses"
@@ -35,14 +29,11 @@ requires_openai_auth = false
 supports_websockets = false
 ```
 
-只有当 `model` 不是列表中的模型时才会被改写。设置了 `apiKey` 时，表中还会加上
-`http_headers = { "x-api-key" = "…" }`，文件也会以仅所有者可读的方式发布。其他键、表和注释
-都保持不变。`start` 会记录 `codex settings updated`、`codex settings already up to date`，
-或在 Codex 未安装时记录 `codex setup skipped`。
+设置 `apiKey` 时，表中还会加上 `http_headers = { "x-api-key" = "…" }`，文件以仅所有者可读的方式发布。保留其他键、表和注释；与 setup 冲突且非其所有的提供方表不会被改写。
 
 | 键 | 原因 |
 | --- | --- |
-| `model_catalog_json` | Codex 把这个文件当作完整的模型列表，所以 CLI 和 app 的模型选择器只显示这些模型。 |
+| `model_catalog_json` | 让 Codex 读取生成的兼容模型列表。请重开 Codex；设置文件正确不等于验证了每个客户端版本的显示结果。 |
 | `base_url` | 中继地址加 `/v1`，Codex 会再拼上 `/responses`。 |
 | `wire_api = "responses"` | Codex 只接受这个值。 |
 | `requires_openai_auth = false` | Codex 跳过 ChatGPT 登录，也不会把 OpenAI 凭据发给中继。 |
@@ -51,19 +42,15 @@ supports_websockets = false
 | `http_headers` | 发送 `apiKey`。Codex app 启动时常常拿不到 shell 中的变量，所以用 `env_key` 会让那里的每一轮对话都失败。 |
 
 如果 `config.toml` 在自己的表之外，用点分键或内联表定义了 `model_providers.copilot-relay`，
-或修改后的文件读出来不只是这些值发生变化，`start` 会拒绝修改并记录原因。项目内的 `.codex/config.toml` 不能设置 provider，Codex 会忽略。
+或修改后的文件读出来不只是这些值发生变化，setup 会拒绝修改并报告原因。项目内的 `.codex/config.toml` 不能设置 provider，Codex 会忽略。
 
 ### 手动配置
 
-`codexSetup: false` 时，请自己写入上面这些键。没有 `model_catalog_json` 时，Codex 会显示它
-自带的模型列表，并且只有 GPT 模型可用。
+也可以自行写入上述键。没有 `model_catalog_json` 时，Codex 显示自带的模型列表。
 
 ## 模型
 
-列表包含 `config.yaml` 中的 `gptModel` 和 `opusModel`，使用不带后缀的 Copilot ID；两者是同一个
-模型时只列一项。修改其中任何一项后重启中继，列表就会随之改变；见
-[为每个客户端选择模型](ZH-Models.md)。Codex 的 `model` 设置如果是其中之一，会被保留；否则改为
-`gptModel`。
+非 Claude ID 需要目录公布 `/responses`，Claude ID 则需要原生 `/v1/messages`。setup 会说明被排除的模型；若没有兼容项，不创建空目录。修改 `models` 后请重新应用 setup；重启中继不会更新选择器。
 
 - Codex 自带的模型（例如 `gpt-6-astra`）保留 Codex 自己的条目：它调校过的指令、`apply_patch`
   工具和推理等级。
@@ -74,8 +61,7 @@ supports_websockets = false
 常用的 272k。`context_window` 是 Codex 工作所用、并在其 90% 处压缩对话的窗口，取 Copilot 接受的、
 仍能留出一次完整回复空间的最大输入：`min(输入上限, 总窗口 - 输出上限)`，例如 GPT-6 Astra 为
 922k，Claude Opus 5.5 为 872k；一次完整回复就能占满总窗口时，取整个输入上限。`max_context_window` 是 Copilot 的输入上限，只限制你在
-`config.toml` 中设置的 `model_context_window`。setup 读不到 Copilot 的模型目录时，Codex 自带的
-模型保留 Codex 自己的窗口，其他模型不带窗口。
+`config.toml` 中设置的 `model_context_window`。目录不可用时 setup 无法验证兼容项，不修改配置。兼容模型仅缺少容量数据时保留随包条目的窗口；无随包条目则不设窗口。
 
 这两者都来自从 `openai/codex` 的 `rust-v0.164.0` 复制的文件，遵循其 Apache-2.0 许可证，
 位于包中的 `vendor/codex/`。
@@ -86,8 +72,8 @@ supports_websockets = false
 | --- | --- |
 | Copilot 列出且带 `/responses` 的 GPT ID | `/responses`，直接转发 |
 | Copilot 列出且带 `/v1/messages` 的 `claude-*` ID | `/v1/messages`，经过翻译；见“Claude 模型” |
-| 目录中没有的 ID，例如 Codex 内部的 `codex-auto-review` | `config.yaml` 中的 `gptModel` |
-| Copilot 未列出的 `claude-*` ID | 返回 HTTP 400 `relay_unsupported_model` |
+| 目录中没有的 ID，例如 Codex 内部的 `codex-auto-review` | `models` 中的默认模型 |
+| 没有匹配到已识别系列的未知 `claude-*` ID | 返回 HTTP 400 `relay_unsupported_model` |
 | 目录中有但没有可用端点的 ID | 返回 HTTP 400 `relay_unsupported_endpoint` |
 
 ## GPT 模型：中继做了哪些改动
@@ -162,10 +148,10 @@ GPT 请求常被记录为 `body=cancelled`，同时带有 `response_status=compl
 
 | 现象 | 原因 |
 | --- | --- |
-| Codex 显示它自带的模型，或要求登录 | `codexSetup` 为 `false`、中继启动时 Codex 尚未安装，或 Codex 没有重启。请查看中继日志中的 `codex settings` 行。 |
-| `codex settings` 行显示拒绝修改 | `config.toml` 用点分键或内联表定义了 `copilot-relay` 或 `model_providers`、不是合法 TOML，或含有会被这次修改改变的内容；日志行会说明是哪一种。请修正，或手动配置 Codex。 |
-| HTTP 401 | 中继设置了 `apiKey` 而请求没有携带；重启中继让 `start` 写入它。 |
-| HTTP 400 `relay_unsupported_model` | Copilot 未列出的 `claude-*` 模型。 |
+| Codex 显示自带模型或要求登录 | 检查 `copilot-relay setup codex-cli` 的结果、`$CODEX_HOME` 及 Codex 是否已重新打开。 |
+| setup 拒绝修改 | `config.toml` 用点分键或内联表定义了 `copilot-relay` 或 `model_providers`、不是合法 TOML，或含有会被这次修改改变的内容；日志行会说明是哪一种。请修正，或手动配置 Codex。 |
+| HTTP 401 | 中继设置了 `apiKey` 而请求没有携带；重新应用 Codex 配置并重开客户端。 |
+| HTTP 400 `relay_unsupported_model` | 没有匹配系列的未知 Claude 身份，或旧的虚构桌面路由。 |
 | HTTP 400 `relay_unsupported_endpoint` | 该模型在 Copilot 上没有可用端点；请查看 `copilot-relay models`。 |
 | Copilot 返回 HTTP 400 `unsupported_value` | Codex 发送了一个 Copilot 拒绝、而中继尚未改写的字段。它前面的日志行标出了该请求。 |
 | HTTP 415 | 请求没有以 `application/json` 发送。 |

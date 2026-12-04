@@ -6,6 +6,7 @@ import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { stripVTControlCharacters } from "node:util"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 const entry = new URL("../../src/main.ts", import.meta.url)
 const cwd = fileURLToPath(new URL("../../", import.meta.url))
@@ -14,7 +15,7 @@ for (const effort of ["none", "NONE", "ultra", "\"\""]) {
   test(`start rejects thinkEffort=${effort} before auth or config write-back`, async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-start-effort-"))
     const configPath = path.join(home, ".copilot-relay", "config.yaml")
-    const originalConfig = `thinkEffort: ${effort}\nclaudeSetup: false\n`
+    const originalConfig = `thinkEffort: ${effort}\n`
     await fs.mkdir(path.dirname(configPath), { recursive: true })
     await fs.writeFile(configPath, originalConfig)
 
@@ -45,7 +46,7 @@ for (const effort of ["none", "NONE", "ultra", "\"\""]) {
             // take more than 10 seconds on Windows. A child that hangs still fails, after 60
             // seconds.
             timeout: 60_000,
-            env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: "1" },
+            env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1" },
           },
           (error, stdout, stderr) => {
             const code = error ? error.code : 0

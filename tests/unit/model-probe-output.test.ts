@@ -139,7 +139,8 @@ test("summaries distinguish all outcomes without zero-filled boilerplate", () =>
   assert.equal(renderProbeSummary([row]), "Summary: 1 passed")
 
   const rows = ["PASS", "FAIL", "INCOMPLETE", "SKIPPED", "NOT_TESTED"].map((status) => ({ ...row, status } as ProbeRow))
-  assert.equal(renderProbeSummary(rows), "Summary: 1 passed · 1 failed · 1 incomplete · 1 skipped · 1 not tested")
+  assert.equal(renderProbeSummary(rows, false, true), "Summary: 1 passed · 1 failed · 1 incomplete · 1 skipped · 1 not tested")
+  assert.equal(renderProbeSummary(rows, false, false), "Summary: 1 passed - 1 failed - 1 incomplete - 1 skipped - 1 not tested")
 })
 
 test("every probe hint fits 80 columns", () => {

@@ -569,8 +569,7 @@ const createTestProxy = (baseUrl: string, overrides: Partial<ProxyConfig> = {}) 
 test.beforeEach(() => {
   runtimeState.thinkEffort = "xhigh"
   runtimeState.modelRouting = {
-    gptModel: "gpt-5.5",
-    opusModel: "claude-opus-4.8",
+    models: ["gpt-5.5", "claude-opus-4.8"],
   }
 })
 
@@ -1172,8 +1171,7 @@ for (const model of ["gpt-6-astra[1m]", "opus"]) {
       test(`Artifact schema works with model=${model} stream=${stream} WebSearch=${webSearch}`, async () => {
         const mock = await startMockCopilot()
         runtimeState.modelRouting = {
-          gptModel: "gpt-6-astra",
-          opusModel: "claude-opus-4.8",
+          models: ["gpt-6-astra", "claude-opus-4.8"],
         }
 
         try {
@@ -1470,7 +1468,7 @@ const countTokens = async (app: ReturnType<typeof createTestProxy>, model: strin
 
 test("count_tokens counts with the routed model and calls no upstream", async () => {
   const mock = await startMockCopilot()
-  runtimeState.modelRouting = { gptModel: "gpt-5.5", opusModel: "claude-sonnet-5" }
+  runtimeState.modelRouting = { models: ["gpt-5.5", "claude-sonnet-5"] }
 
   try {
     const app = createTestProxy(mock.baseUrl)
@@ -1479,7 +1477,7 @@ test("count_tokens counts with the routed model and calls no upstream", async ()
 
     assert.equal(sonnet.status, 200)
     assert.equal(haiku.status, 200)
-    // claude-sonnet-5 is the Opus slot and gets the Claude multiplier; haiku routes to gpt-5.5.
+    // Sonnet gets the Claude multiplier; no Haiku is selected, so haiku routes to gpt-5.5.
     assert.ok(sonnet.tokens > haiku.tokens, `${sonnet.tokens} > ${haiku.tokens}`)
     assert.equal(mock.requests.length, 0)
   } finally {
@@ -1487,9 +1485,24 @@ test("count_tokens counts with the routed model and calls no upstream", async ()
   }
 })
 
-test("GET /v1/models lists the two slots with each model's limits and calls no upstream", async () => {
+test("count_tokens applies the Claude estimate regardless of the catalog ID casing", async () => {
   const mock = await startMockCopilot()
-  const windowed = (window?: number) => ({
+  try {
+    const config = (id: string) => createTestProxy(mock.baseUrl, { modelCatalog: { baseUrl: mock.baseUrl, models: new Map([[id, {}]]) } })
+    const plain = await countTokens(config("claude-sonnet-5"), "claude-sonnet-5")
+    const mixed = await countTokens(config("Claude-Sonnet-5"), "claude-sonnet-5")
+    assert.deepEqual(mixed, plain)
+    assert.ok(plain.tokens > 1)
+    assert.equal(mock.requests.length, 0)
+  } finally {
+    await mock.close()
+  }
+})
+
+test("GET /v1/models lists only ordered selections with each model's limits and calls no upstream", async () => {
+  const mock = await startMockCopilot()
+  const windowed = (window?: number, name?: string) => ({
+    name,
     type: "chat",
     ...(window !== undefined && {
       limits: { max_context_window_tokens: window, max_prompt_tokens: window - 1000, max_output_tokens: 1000 },
@@ -1498,23 +1511,24 @@ test("GET /v1/models lists the two slots with each model's limits and calls no u
   const catalog = {
     baseUrl: mock.baseUrl,
     models: new Map([
-      ["gpt-5.5", windowed(1_050_000)],
-      ["claude-opus-4.8", windowed(200_000)],
+      ["gpt-5.5", windowed(1_050_000, "\u001b[31m Frien\u202edly GPT \u001b[0m")],
+      ["claude-opus-4.8", windowed(200_000, " \n\t ")],
       ["gpt-6.2-astra", windowed(1_050_000)],
       ["grok-4.7", windowed(500_000)],
     ]),
   }
-  runtimeState.modelRouting = { gptModel: "gpt-5.5", opusModel: "claude-opus-4.8" }
+  runtimeState.modelRouting = { models: ["grok-4.7", "gpt-5.5", "claude-opus-4.8"] }
   runtimeState.upstreamBaseUrl = mock.baseUrl
   runtimeState.modelCatalog = catalog
 
   try {
     const app = createTestProxy(mock.baseUrl, { modelCatalog: catalog })
     const response = await app.fetch(new Request("http://localhost/v1/models"))
-    const body = await response.json() as { data: Array<{ id: string; context_window?: number }> }
+    const body = await response.json() as { data: Array<{ id: string; display_name: string; context_window?: number }> }
 
     assert.equal(response.status, 200)
-    assert.deepEqual(body.data.map((model) => model.id), ["gpt-5.5[1m]", "claude-opus-4.8"])
+    assert.deepEqual(body.data.map((model) => model.id), ["grok-4.7", "gpt-5.5[1m]", "claude-opus-4.8"])
+    assert.deepEqual(body.data.map((model) => model.display_name), ["grok-4.7", "Friendly GPT", "claude-opus-4.8"])
     assert.equal(body.data.find((model) => model.id === "claude-opus-4.8")?.context_window, 200_000)
     assert.equal(mock.requests.length, 0)
   } finally {
@@ -1536,8 +1550,7 @@ test("advertises Astra's 1M identity and preserves its cache key and usage", asy
   })
   runtimeState.thinkEffort = "max"
   runtimeState.modelRouting = {
-    gptModel: "gpt-6-astra",
-    opusModel: "claude-opus-4.8",
+    models: ["gpt-6-astra", "claude-opus-4.8"],
   }
 
   // [1m] comes from Astra's known window, so the catalog holds it.
@@ -2456,7 +2469,7 @@ test("warm requests repeat no model canonicalization on any route", async () => 
       assert.equal(modelNormalizations() - before, 0, `${model} ${JSON.stringify(options)}`)
     }
 
-    // Many other names churn the bounded memo; the slots' spellings stay pinned.
+    // Looking up arbitrary IDs does not evict configured spellings.
     for (let index = 0; index < 300; index++) {
       normalizeCopilotModelId(`churn-model-${index}`)
     }
@@ -2467,7 +2480,7 @@ test("warm requests repeat no model canonicalization on any route", async () => 
     await afterChurn.text()
     assert.equal(modelNormalizations() - beforeChurn, 0, "after churn")
 
-    // The known 1M slot still reaches Claude Code as its [1m] version.
+    // The known 1M model still reaches Claude Code as its [1m] version.
     const reply = await (await post(app, "sonnet")).json() as { model: string }
     assert.equal(reply.model, "gpt-5.5[1m]")
 

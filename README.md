@@ -9,7 +9,7 @@
 
 **[Quick start](#quick-start)** · **[Everyday commands](#everyday-commands)** · **[Wiki](https://github.com/D0n9X1n/copilot-relay/wiki)** · **[中文](wiki/README.md)**
 
-<img src=".github/assets/models.svg" alt="copilot-relay models: each Copilot model with its price, colored from green for the cheapest to red for the dearest, its context window, and the model each config slot uses" width="760">
+<img src=".github/assets/models.svg" alt="copilot-relay models: each Copilot model with its price, colored from green for the cheapest to red for the dearest, its context window, and the order of the selected models (illustrative catalog)" width="760">
 
 </div>
 
@@ -21,11 +21,11 @@ flowchart LR
 ## Features
 
 - **Claude Code, unchanged** — Messages API with streaming and tool calls; Codex CLI and app too, with no ChatGPT sign-in ([Codex](wiki/EN-Codex.md) · [中文](wiki/ZH-Codex.md)).
-- **Two models, your choice** — `gptModel` (default `gpt-6.2-astra`) and `opusModel`, with the 1M window detected from Copilot's catalog ([Models](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
-- **See what each model costs** — `copilot-relay models` lists every model with its price, from green for the cheapest to red for the dearest.
+- **One ordered model list** — choose one or more compatible IDs under `models:`; the first is the default. Fresh installs select `gpt-6.2-astra`, then `claude-opus-5.5`. Context limits come from Copilot’s catalog ([Models](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
+- **See what each model costs** — `copilot-relay models` lists chat models with their reported prices, from green for the cheapest to red for the dearest.
 - **Full advertised capacity** — discovered context and output limits, with no silent trimming of your input.
 - **WebSearch that fits the conversation** — relay-managed search, then an answer that can still use your tools.
-- **Prompt-cache report** — hit rates per model and route from local logs, in red below your goal.
+- **Prompt-cache report** — measured hit rates per model and route; a selected model with no measurements shows an unknown rate, not a miss.
 - **Diagnose offline** — debug mode records full bodies for `copilot-relay replay` (unredacted, so never share them wholesale).
 - **Runs anywhere** — foreground or as a login service on macOS, Windows and Linux; set `apiKey` before binding beyond loopback.
 
@@ -36,10 +36,11 @@ You need **Node.js 22+**, **Claude Code**, and a GitHub account with Copilot acc
 ```sh
 npm install -g copilot-relay
 copilot-relay auth     # sign in with a device code
-copilot-relay start    # keep it running; it sets up Claude Code and Codex
+copilot-relay setup claude-code-cli   # explicitly configure this client
+copilot-relay start    # serve in the foreground; never writes client settings
 ```
 
-Then run `claude` in a **second terminal**. `copilot-relay setup` also sets up the desktop apps.
+Then run `claude` in a **second terminal**. Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
 Settings live in `~/.copilot-relay/config.yaml` ([configuration guide](wiki/EN-Configuration.md));
 behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`.
 
@@ -48,7 +49,7 @@ behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay 
 | Command | What it shows |
 | --- | --- |
 | `copilot-relay status` | Is the relay up and usable; `--deep` also sends one real request through it |
-| `copilot-relay models` | Every model with its price and context window; `models sol fast` prints the config line to use |
+| `copilot-relay models` | Chat model prices and context windows (`--all` includes non-chat entries); `models sol fast` searches IDs and display names |
 | `copilot-relay models --deep --model claude-opus-5.5` | Tests one model end to end (**consumes Copilot usage**) |
 | `copilot-relay cache` | Prompt-cache hit rate per model; `--hourly`, `--daily`, `--since 6h`, `--json` |
 | `copilot-relay usage` | Your Copilot plan and quota left, straight from GitHub |

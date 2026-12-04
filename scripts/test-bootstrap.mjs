@@ -7,6 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { isMainThread } from "node:worker_threads"
 
+import { testHomeEnv } from "../tests/fixtures/test-home.mjs"
+
 // tsx's unawaited disk-cache writes can race exit cleanup in loader workers.
 process.env.TSX_DISABLE_CACHE = "1"
 
@@ -19,12 +21,7 @@ if (isMainThread) {
 
   // os.homedir() reads USERPROFILE on Windows and HOME elsewhere, and os.tmpdir()
   // reads TMPDIR, TMP or TEMP depending on the platform, so every variant is set.
-  process.env.HOME = home
-  process.env.USERPROFILE = home
-  // Codex's home is its own variable; an exported one would point codexSetup at the real config.
-  process.env.CODEX_HOME = join(home, ".codex")
-  // Claude Code's settings directory, for the same reason.
-  process.env.CLAUDE_CONFIG_DIR = join(home, ".claude")
+  Object.assign(process.env, testHomeEnv(home))
   process.env.TMPDIR = temporary
   process.env.TMP = temporary
   process.env.TEMP = temporary

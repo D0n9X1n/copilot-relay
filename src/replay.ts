@@ -141,10 +141,16 @@ const validateBody = (value: unknown, file: string, complete: boolean): void => 
   }
 }
 
+class LegacyCaptureError extends Error {}
+
 const validateManifest = (value: unknown): CaptureManifest => {
+  if (record(value) && value.format === 1) {
+    throw new LegacyCaptureError("Capture format 1: replay with the recording relay version.")
+  }
+
   requireValid(
     record(value)
-    && value.format === 1
+    && value.format === 2
     && typeof value.requestId === "string"
     && uuid.test(value.requestId),
   )
@@ -274,15 +280,11 @@ const validateManifest = (value: unknown): CaptureManifest => {
     && (runtime.debug === undefined || typeof runtime.debug === "boolean"),
   )
   requireValid(runtime.thinkEffort === undefined || isConfiguredReasoningEffort(runtime.thinkEffort))
-  if (runtime.modelRouting !== undefined) {
-    // A capture from a release with a models selection may carry it; replay routes by the two slots.
-    requireValid(
-      record(runtime.modelRouting)
-      && text(runtime.modelRouting.gptModel)
-      && text(runtime.modelRouting.opusModel),
-    )
-  }
-
+  requireValid(
+    Array.isArray(runtime.selectedModelIds)
+    && runtime.selectedModelIds.length > 0
+    && runtime.selectedModelIds.every(text),
+  )
   requireValid(runtime.catalogCurrent === undefined || typeof runtime.catalogCurrent === "boolean")
   requireValid(
     runtime.catalogAgeMs === undefined
@@ -832,10 +834,7 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
       }),
     }
     const runtime = {
-      modelRouting: manifest.runtime.modelRouting && {
-        gptModel: manifest.runtime.modelRouting.gptModel,
-        opusModel: manifest.runtime.modelRouting.opusModel,
-      },
+      modelRouting: { models: manifest.runtime.selectedModelIds },
       thinkEffort: manifest.runtime.thinkEffort,
       debug: false,
       modelCatalog: catalog,
@@ -985,6 +984,10 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
       summary,
     }
   } catch (error) {
+    if (error instanceof LegacyCaptureError) {
+      return { verdict: "MALFORMED", exitCode: 1, differences: [{ path: "capture.format", reason: error.message }] }
+    }
+
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT"
     return {
       verdict: missing ? "MISSING" : "MALFORMED",
@@ -1179,13 +1182,13 @@ export const renderReplay = (result: ReplayResult, color = false, unicode = unic
   // The recorded method and path are made printable here, so the pass at the end can keep the
   // verdict's color.
   const lines = [
-    heading("Replay", summary === undefined ? undefined : `${printableCell(summary.method)} ${printableCell(summary.path)}`, color),
+    heading("Replay", summary === undefined ? undefined : `${printableCell(summary.method)} ${printableCell(summary.path)}`, color, unicode),
     "",
     `  ${colorText(verdict, view.tone, color)}${" ".repeat(labelWidth - verdict.length)}${view.meaning}`,
   ]
 
   if (summary !== undefined) {
-    lines.push(...labelledList("request", describeRequest(summary), " · "))
+    lines.push(...labelledList("request", describeRequest(summary), unicode ? " · " : " - "))
 
     if (summary.contentBlocks !== undefined) {
       const blocks = summary.contentBlocks.map(printableCell)
@@ -1198,7 +1201,7 @@ export const renderReplay = (result: ReplayResult, color = false, unicode = unic
   }
 
   if (result.differences.length > 0) {
-    lines.push("", heading(`Differences (${formatCount(result.differences.length)})`, undefined, color), "", ...renderDifferences(result.differences))
+    lines.push("", heading(`Differences (${formatCount(result.differences.length)})`, undefined, color, unicode), "", ...renderDifferences(result.differences))
   }
 
   // Every untrusted part was made printable before it was placed. As a backstop each line is

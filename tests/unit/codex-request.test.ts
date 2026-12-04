@@ -174,6 +174,16 @@ test("resolveCodexModel sends a listed Claude model with /v1/messages to the Mes
   assert.deepEqual(await resolveCodexModel(config, "claude-opus-5.5"), { model: "claude-opus-5.5", api: "messages" })
 })
 
+test("Codex chooses the protocol from the resolved model, including its default and family aliases", async () => {
+  const config = configWith([["Claude-Sonnet-5", { supportedEndpoints: ["/v1/messages"] }]])
+  pinCopilotModelCatalog(config)
+  runtimeState.modelRouting = { models: ["claude-sonnet-5"] }
+
+  for (const requested of ["codex-auto-review", "sonnet", "claude-sonnet-4-5", "CLAUDE-SONNET-5[1m]"]) {
+    assert.deepEqual(await resolveCodexModel(config, requested), { model: "Claude-Sonnet-5", api: "messages" })
+  }
+})
+
 test("resolveCodexModel refuses unlisted Claude models and models without a usable endpoint", async () => {
   const config = configWith([
     ["claude-haiku-4.5", { supportedEndpoints: ["/chat/completions"], type: "chat" }],
@@ -182,8 +192,10 @@ test("resolveCodexModel refuses unlisted Claude models and models without a usab
   ])
   // A pinned catalog is not refreshed, so the unlisted name is decided without a network call.
   pinCopilotModelCatalog(config)
+  runtimeState.modelRouting = { models: ["gpt-4o"] }
 
   assert.equal(await errorCode(resolveCodexModel(config, "claude-opus-9")), "relay_unsupported_model")
+  assert.equal(await errorCode(resolveCodexModel(config, "claude-unknown-9")), "relay_unsupported_model")
   assert.equal(await errorCode(resolveCodexModel(config, "claude-haiku-4.5")), "relay_unsupported_endpoint")
   assert.equal(await errorCode(resolveCodexModel(config, "gpt-4o")), "relay_unsupported_endpoint")
   assert.equal(await errorCode(resolveCodexModel(config, "text-embedding-3-small")), "relay_unsupported_endpoint")
@@ -192,7 +204,9 @@ test("resolveCodexModel refuses unlisted Claude models and models without a usab
 test("resolveCodexModel forwards any non-Claude model when no catalog describes the upstream", async () => {
   const config: ProxyConfig = { ...configWith([]), modelCatalog: undefined }
 
-  assert.deepEqual(await resolveCodexModel(config, "gpt-9-future"), { model: "gpt-9-future", api: "responses" })
+  for (const id of ["gpt-9-future", "opus"]) {
+    assert.deepEqual(await resolveCodexModel(config, id), { model: id, api: "responses" })
+  }
 })
 
 test("contextOverflowStream is one response.failed event with code context_length_exceeded", () => {

@@ -34,17 +34,14 @@ copilot-relay models --help
 | `restart` | 先执行 `stop`，再执行 `start` | GitHub、Copilot |
 | `status` | 显示配置端口上的中继是否在运行、是否可用 | 中继；加 `--deep` 时经中继联系 Copilot |
 | `auth` | 用设备码登录 GitHub | GitHub |
-| `setup` | 把 Claude Code CLI 与 app、Codex CLI 与 app 指向中继 | GitHub、Copilot |
-| `models` | 列出、搜索或测试 Copilot 的模型 | GitHub、Copilot |
+| `setup` | 应用核对后的客户端设置或给出手动步骤 | GitHub、Copilot |
+| `models` | 列出、搜索、测试或选择 Copilot 模型 | GitHub、Copilot |
 | `usage` | 显示 Copilot 套餐与配额 | GitHub |
 | `cache` | 从本地日志报告 prompt 缓存命中率 | 无 |
 | `replay` | 离线重放 debug 捕获 | 无 |
 | `completion` | 打印 shell 补全脚本 | 无 |
 
-`start`、`restart`、`stop`、`status`、`auth`、`setup` 和 `models` 像中继一样加载 `config.yaml`：文件
-不存在时创建它，缺少的键以默认值补上，已有的键保持原样。无法解析、或含有中继拒绝的值的文件不会
-被重写。`usage` 读取该文件，但从不写它，`completion --models` 也同样只读。`cache`、`replay` 和
-`completion <SHELL>` 不读取它。
+`start`、`restart`、`stop`、`auth` 和普通 `models` 可能创建 `config.yaml` 或补齐缺失的默认值。无效文档不会被改写。`models select` 和 `setup` 在核对前读取快照，确认后才保存选择。`status`、`usage`、`cache` 和 `completion --models` 只读配置，不补写文件。`replay` 和 `completion <SHELL>` 不读配置。
 
 ## `start`
 
@@ -60,15 +57,11 @@ copilot-relay start
 3. 获取 Copilot token。保存在 `~/.copilot-relay/copilot_token.json` 的 token 剩余时间超过
    60 秒时复用它，否则用 GitHub token 换取一个新的。GitHub 拒绝签发 Copilot token 时，再执行
    一次设备码登录，并重试换取一次。
-4. 执行启动预检：Copilot 的模型目录必须列出 `gptModel` 和 `opusModel`，且两者都要能回答一个
-   简短的请求。否则记录 `Startup preflight failed:` 及原因，并以 `1` 退出。
+4. 根据目录校验每个所选 ID，只向第一项（默认模型）发送探测。失败会在绑定端口前停止启动。
 5. 在 `host` 和 `port` 上监听，把 pid 写入 `~/.copilot-relay/copilot-relay.pid`，并记录
    `copilot-relay listening on <url>`。
-6. `claudeSetup: true`（默认）时，用本地中继端点更新 `~/.claude/settings.json`。这一步失败
-   只会记录日志，中继继续运行。
-7. `codexSetup: true`（默认）且 `$CODEX_HOME`（默认 `~/.codex`）存在时，写出
-   `~/.copilot-relay/codex-models.json`，并把 Codex 的 `config.toml` 指向中继；见
-   [Codex](ZH-Codex.md)。这一步失败只会记录日志，中继继续运行。
+
+`start` 不创建也不更新客户端设置。如需配置，请另行运行 `copilot-relay setup`。
 
 运行期间，它会应用 `config.yaml` 的变更，但[配置说明](ZH-Configuration.md)中“热重载与重启”
 一节列为需要重启的键除外。设置了 `upstreamProxy` 时，它对 GitHub 和 Copilot 的请求都经过该
@@ -161,9 +154,11 @@ Config
     host                    127.0.0.1
     port                    4142
     …
-    host, port, claudeSetup, codexSetup and upstreamProxy take effect
+    host, port and upstreamProxy take effect
     on restart; the rest hot-reload.
 ```
+
+`status` 将每个目标上次应用的有序列表与当前选择比较：`current`（相同）、`stale`（不同）、`unknown`（无可用记录）。这是提示，不检查运行中的选择器，不测试模型，也不改变退出码。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -196,64 +191,23 @@ token：保存在 `~/.copilot-relay/copilot_token.json` 的 token 剩余时间�
 ## `setup`
 
 ```sh
-copilot-relay setup                     # 所有客户端
-copilot-relay setup claude-code-app codex-app
-copilot-relay setup codex-cli --force   # Codex 尚未在本机运行过也配置
+copilot-relay setup                     # 交互选择目标并核对
+copilot-relay setup claude-code-cli codex-app
+copilot-relay setup codex-cli --force   # Codex 尚未运行过也配置
 ```
 
-把客户端指向 `config.yaml` 中 `host` 和 `port` 上的中继，使用 `gptModel` 和 `opusModel`，并且
-无需登录 claude.ai 或 ChatGPT。目标为 `claude-code-cli`、`claude-code-app`、`codex-cli` 和
-`codex-app`；不指定时配置全部四个。每个目标只修改它管理的键，保留其他所有设置。
+`[TARGETS]` 可取 `claude-code-cli`、`claude-code-app`、`codex-cli`、`codex-app`、`copilot-cli`、`copilot-app`。显式指定目标仅授权配置这些客户端。既未指定目标也未给出 `--yes` 时，需在终端核对并确认；无人值守调用会拒绝应用。`--yes` 不提示、不发起设备登录，直接应用已保存的选择。列出目标可限制范围；`setup --yes` 授权应用到所有目标。`--force` 允许为尚未运行过的兼容客户端配置，不等于同意全部应用。setup 不启动监听。
 
-| 目标 | macOS | Linux | Windows |
-| --- | --- | --- | --- |
-| `claude-code-cli` | `~/.claude/settings.json` | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` |
-| `claude-code-app` | `~/Library/Application Support/Claude-3p/` | `$XDG_CONFIG_HOME/Claude-3p/`，默认 `~/.config/Claude-3p/` | `%LOCALAPPDATA%\Claude-3p\` |
-| `codex-cli`、`codex-app` | `~/.codex/config.toml` | `~/.codex/config.toml` | `%USERPROFILE%\.codex\config.toml` |
-
-`CLAUDE_CONFIG_DIR` 和 `CODEX_HOME` 分别改变 Claude Code CLI 与 Codex 文件的位置，与这两个客户端
-自己的行为一致。
-
-| 参数或选项 | 含义 |
+| 目标 | 涉及的设置 |
 | --- | --- |
-| `[TARGETS]` | 要配置的客户端：`claude-code-cli`、`claude-code-app`、`codex-cli`、`codex-app`。默认全部。 |
-| `--force` | 客户端尚未在本机运行过也配置。 |
+| Claude Code CLI | `$CLAUDE_CONFIG_DIR/settings.json`（默认 `~/.claude/settings.json`）：中继连接与 `modelPicker`，可用 ID 使用目录标签。 |
+| Claude 桌面版 | `manual`：setup 给出可由客户端或 MDM 应用的公开第三方网关字段。`inferenceModels` 只包含兼容的 Claude 身份；不写私有配置，不编造厂商身份。请重开应用验证。 |
+| Codex CLI/app | 共用 `$CODEX_HOME/config.toml`（默认 `~/.codex`）及 `~/.copilot-relay/codex-models.json`，为两个目标只写一次。见 [Codex](ZH-Codex.md)。 |
+| Copilot CLI/app | CLI 提供方设置不等于 app 设置。已配置的 BYOK app 提供方通过 `GET /v1/models` 发现所选列表；如未配置，在应用内添加。见 [Copilot app 与 CLI](ZH-Copilot-App.md)。 |
 
-- `claude-code-cli` 写入与 `start` 时 `claudeSetup` 相同的 `env` 块。
-- `claude-code-app` 设置 Claude app 的第三方模式：`configLibrary/` 中已应用的配置得到
-  `inferenceProvider: gateway`、中继地址、apiKey，以及由 `opusModel`（默认，tier `opus`）和
-  `gptModel`（tier `sonnet`）组成的 `inferenceModels` 列表，带 Copilot 的名称。Copilot 报告输入
-  上限达到 1M 的模型得到 `supports1m` 和 `prefer1m`，所以模型选择器只显示它的 1M 上下文选项，而不是
-  在旁边再列一个标准窗口选项。没有这个列表时，app 只显示 Claude 模型。app 还会丢弃名称看起来不是 Anthropic 模型的
-  gateway 模型（例如 `gpt-6-astra`），所以这样的模型，以及中继会发往另一个槽位的模型，以其 tier 的 Claude 风格路由名列出，即
-  `claude-sonnet-relay`，并以真实名称作为标签；中继把所有不含 "opus" 的模型名发往 `gptModel`。setup 还设置
-  `modelDiscoveryEnabled: false`：列表已列出每个模型，开启发现时 app 会标记 `/v1/models` 中没有的路由名。该路由名不对应任何真实的 Claude 模型，所以 app
-  按 `supports1m` 和 `prefer1m` 确定上下文窗口，setup 根据 Copilot 的模型目录设置它。`claude_desktop_config.json` 得到
-  `deploymentMode: "3p"`，所以 app 直接打开中继，而不是 claude.ai 登录。运行 setup 前请退出
-  app，之后再打开：它在启动时读取这些文件，运行时还会重写它们。
-- `codex-cli` 和 `codex-app` 共用一个 `config.toml` 和模型列表，写法与 `start` 时 `codexSetup`
-  相同（见 [Codex](ZH-Codex.md)）；同时指定两者只写一次。
+逐个核对结果：`applied` 表示已写入设置；`unchanged` 表示原本就匹配；`manual` 表示需要按指引到客户端操作；`overridden` 表示有更高优先级的设置；`skipped` 表示未应用（检查安装状态及支持的端点）；`failed` 表示无法安全完成。重试前查看详情中的不兼容模型及是否有文件已写入。不会替换无关提供方。核对设置文件不等于测试正在运行的选择器。
 
-每个客户端得到中继的 `apiKey`。`apiKey` 为空时中继接受任何密钥，所以每个客户端得到一个占位值。
-
-从未在本机运行过的客户端，即其目录（`~/.claude`、`Claude-3p` 或同级的 `Claude`、`~/.codex`）不存在时，会被跳过，除非指定 `--force`。setup 会读取
-Copilot 的模型目录以获取模型名称、上下文大小和推理等级，没有保存 token 时先登录 GitHub（设备码打印到 stderr）；失败时
-它会说明，并只写入模型 ID。它不启动中继，也从不打印 apiKey。不是合法 JSON 或含有类型错误设置的 Claude Code 设置文件，以及不是 JSON 对象的 Claude app 文件，会保持不变，并报告为失败。未知目标或无法读取 `config.yaml` 时以 `1` 退出，任一目标失败
-以 `2` 退出，否则以 `0` 退出。
-
-结果是一张表格，每个客户端一行并带标记：setup 做了什么，以及写入的文件（位于主目录下时从 `~` 开始显示），
-或跳过、失败的原因。过长的原因以 `…` 截断。Codex 应用与 Codex CLI 共用配置，因此那份配置被跳过或失败时，
-Codex 应用也报告为跳过或失败。
-
-```text
-Client setup · http://127.0.0.1:4142
-
-  CLIENT           RESULT        DETAIL
-  claude-code-cli  ✓ updated     ~/.claude/settings.json
-  claude-code-app  – skipped     the app has not run here
-  codex-cli        ✓ up to date  ~/.codex/config.toml
-  codex-app        ✓ up to date  shares the Codex config above
-```
+setup 在输入、配置、认证或目录错误时退出 `1`，有目标或记录写入失败时退出 `2`，否则退出 `0`。零退出码不代表 `manual` 或 `skipped` 的目标已生效。
 
 ## `models`
 
@@ -261,12 +215,13 @@ Client setup · http://127.0.0.1:4142
 copilot-relay models                                   # 列出聊天模型
 copilot-relay models --all                             # 列出全部模型
 copilot-relay models opus                              # 按 ID 或显示名称搜索
+copilot-relay models select [ids...]                   # 核对有序模型列表
 copilot-relay models --deep --model claude-opus-5.5    # 测试一个模型
 ```
 
 | 参数或选项 | 说明 |
 | --- | --- |
-| `[SEARCH]` | 按 ID 或显示名称查找模型，并打印要用的配置行。 |
+| `[SEARCH]` | 按 ID 或显示名称查找模型，不会改变选择。 |
 | `--deep` | 通过隔离的中继管线发送真实推理探测；消耗 Copilot 用量。 |
 | `--details` | 显示每次探测的安全请求、路由与重放证据（需要 --deep）。 |
 | `--model` | 只测试这个确切的上游 ID（需要 --deep）。 |
@@ -280,12 +235,7 @@ copilot-relay models --deep --model claude-opus-5.5    # 测试一个模型
 单位为每百万输入/输出 token 的美元（`$8/$40`）；目录只报告倍率时显示每次调用的高级请求数（`1×`），否则为
 `–`。价格按输出价格在所显示的有价行上以对数刻度着色：最便宜的付费价格为绿色，最贵的为红色，中间的为
 琥珀色和橙色，免费的（`$0/$0`）为绿色；倍率，或没有可比价格的列表，不着色。橙色需要 256 色终端；
-16 色时刻度分为绿、黄、红三段。配置键指定的 ID 用粗体。窗口不小于 1M 的标为 `[1m]`，这是 Claude Code 识别 1M 模型的 ID 后缀。最后一列 SLOT 标出
-`gptModel` 或 `opusModel` 指定的模型。不是聊天模型的（例如 embeddings）不列出，只在表格下
-计数；`--all` 也会列出它们，在同一列标 `!`，这一列含有标记时标题为 NOTE；表格下的一行说明这个标记表示
-该模型不能用作 `gptModel` 或 `opusModel`。ID 短于约 50 列时，共用一列让表格保持在 80 列以内（ID 从不截断）：这一列使用其他列留下的宽度；
-比这更宽的说明从不截断，而是完整地打印在该行下方单独缩进的一行，因此槽位及其 `!` 总会显示。没有名称时
-省略 NAME 列，所有说明都在行下方时省略 NOTE 列。COST 和 CONTEXT 右对齐。
+16 色终端上分为绿、黄、红三段。选中的 ID 用粗体，窗口不小于 1M 时标 `[1m]`。SELECTED 标出顺序与默认项。`--all` 也列出非聊天条目，用 NOTE 中的 `!` 标注原因。较长的说明放在该行下方，ID 和原因均不截断。
 终端不支持 Unicode 时标记为 ASCII：`<` 代替 `◀`，`x` 代替 `×`，`-` 代替 `–`。
 列表不验证模型能否工作。
 令牌缓存提示输出到 stderr，因此 stdout 只有结果。
@@ -293,10 +243,10 @@ copilot-relay models --deep --model claude-opus-5.5    # 测试一个模型
 ```text
 Copilot chat models · 4 of 6
 
-  MODEL              NAME                 COST    CONTEXT  SLOT
-  claude-opus-5.5    Claude Opus 5.5    $4/$20    1M [1m]  ◀ opusModel
+  MODEL              NAME                 COST    CONTEXT  SELECTED
+  claude-opus-5.5    Claude Opus 5.5    $4/$20    1M [1m]  ◀ 2 selected
   claude-sonnet-5.5  Claude Sonnet 5.5  $2/$10    1M [1m]
-  gpt-6.2-astra      GPT-6.2 Astra      $8/$40  1.1M [1m]  ◀ gptModel
+  gpt-6.2-astra      GPT-6.2 Astra      $8/$40  1.1M [1m]  ◀ 1 default
   grok-4.7           Grok 4.7            $2/$6       500K
 
 2 models that are not chat models are hidden: copilot-relay models --all
@@ -304,9 +254,7 @@ Copilot chat models · 4 of 6
 
 只有每个显示名称都能在 80 列内完整显示时才有 NAME 列；否则表格省略这一列，因为截断后的名称（如 `Claude Op…`）
 会丢掉区分两个模型的部分，而 MODEL 已经标明每个模型。ID 从不截断，便于复制。不加引号的
-多个词组成一个搜索；搜索会打印匹配的模型，以及选择其中一个的 `config.yaml` 行。没有匹配时，搜索打印最接近
-的 ID；没有接近的 ID 时，提示使用 `copilot-relay models --all`。每次列出之后，配置指引显示当前的
-`gptModel` 和 `opusModel` 行，并对启动检查会拒绝的值给出警告。`--deep` 检查
+多个词组成一个搜索；搜索显示匹配的模型或最接近的 ID，不会写入选择。用 `models select [ids...]` 核对顺序，然后选择只保存或应用到选定客户端，见[选择模型](ZH-Models.md)。`--deep` 检查
 `--model` 给出的 ID，或目录中的每个条目。它只向能够探测、且在总超时之前轮到的条目发送真实请求；
 其他条目只得到一个状态，不发送请求。这些请求经过在命令自身进程内构建的中继管线，而不是正在运行的
 中继，并会消耗 Copilot 用量。`--details`、`--model`、`--effort`、`--max-tokens`、`--timeout` 和
@@ -323,6 +271,12 @@ Copilot chat models · 4 of 6
 
 如何选择模型，以及如何阅读 `--deep` 的输出，见[配置说明](ZH-Configuration.md)中的
 “选择模型和 thinking effort”。
+
+### `models select [ids...]`
+
+`[IDS]` 是准确的目录 ID，默认项在首位。没有终端时至少提供一个：`copilot-relay models select gpt-6.2-astra claude-opus-5.5` 替换中继的选择，**不写客户端**。加 `--apply` 还会应用到支持的客户端；若只要部分目标，先只保存，再用 `setup` 明确指定目标。选择需要可用的目录；无人值守时还需缓存凭据。ID 不可用或重复时，在写设置前报错。
+
+在终端用上下键移动、空格切换选中状态、`/` 筛选；筛选不会丢弃已选项。`[default]` 标记列表首项。将光标移到另一个已勾选的模型并按 `d`，即可将其设为默认，两项均保持勾选。按 Enter 核对顺序、增减项及各客户端的计划；详情超出一屏时，用 `PgUp` 和 `PgDn` 翻页查看。如果移除了原默认项且还有多项可选，先选新默认模型。随后选择 **Save only**（只保存）、**Save and apply**（保存并应用）、**Back**（返回）或 **Choose clients**（选择客户端）。保存前按 Ctrl+C 可取消。setup 使用相同的核对流程。输入、认证、目录或保存冲突错误退出 `1`；保存后有客户端应用或记录写入失败，退出 `2`。重试前请逐个检查结果。
 
 ## `usage`
 
@@ -372,24 +326,11 @@ copilot-relay cache --hourly --since 2d
 | `--goal` | 命中率目标，单位为百分比，最多两位小数。低于它的命中率标记为 ✗（无 unicode 时为 x）并显示为红色。 |
 
 根据 `~/.copilot-relay/logs/` 下中继日志文件的 `completion` 条目，按上游路由报告每个模型的输入中
-有多少由 prompt 缓存提供：
+有多少由 prompt 缓存提供。
 
-```text
-Prompt-cache hit rate · last 24 h · goal 95%
+默认汇总不仅保留当前窗口中实际出现、现已不在配置里的模型，也会列出没有合格 completion 记录的所选模型。`--json` 中，未观测到的所选模型为 `"route": null`、`"hitRate": null`，**不是缓存未命中**。有调用但全部缺少测量数据时，命中率也未知，但路由已知。只有部分调用上报用量时，仅用已测量的 token 计算比率；文本报告会说明数据覆盖情况。实测为零与没有测量是两回事。
 
-  MODEL               ROUTE              REQUESTS  TOKENS  HIT RATE
-  claude-opus-5-5     /v1/messages              1   31.7K  ✓ 98.36%
-  claude-opus-5.5     /chat/completions         2   31.4K  ✓ 98.38%
-  gpt-5.5-2026-04-23  /responses                1   19.3K  ✗ 92.86%
-
-1 of 3 rows with a known rate is below the goal.
-HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
-```
-
-每个命中率都带一个标记：达到目标时为 `✓`，低于时为 `✗`，所以没有颜色时表格读起来也一样。`--goal` 默认为 `95`，`--hourly` 和 `--daily` 不能同时使用。它既不联系
-中继，也不联系 Copilot，不读取 `config.yaml`，也不写入任何东西。任何报告，包括空报告，都以 `0`
-退出；选项无法使用，或日志目录无法读取时，在 stderr 说明原因并以 `1` 退出。报告本身见
-[Prompt 缓存](ZH-Prompt-Caching.md)中的“测量命中率”。
+`--hourly` 和 `--daily` 只列有记录的时段，不补空桶或虚构路由；二者不可同时使用。`--goal` 默认为 `95`，只有已知比率才可能低于目标。没有配置文件时，汇总使用全新安装的默认列表，不创建文件；配置不可读则提示并仅报告已观测数据。命令仅读取已有配置和日志，不创建配置、不连接中继或 Copilot、不修改设置。报告（包括空报告）退出 `0`，选项无效或日志不可读则退出 `1`。计算方法见 [Prompt 缓存](ZH-Prompt-Caching.md)。
 
 ## `replay`
 
@@ -439,11 +380,11 @@ copilot-relay completion powershell
 | 参数或选项 | 说明 |
 | --- | --- |
 | `[SHELL]` | 要补全的 shell：`zsh`、`bash`、`fish`、`powershell`。 |
-| `--models` | 从 config.yaml 打印 gptModel 和 opusModel，每行一个，供补全脚本使用。 |
+| `--models` | 从 config.yaml 按顺序打印已选模型 ID，每行一个，供补全脚本使用。 |
 
 为该 shell 打印补全脚本，按 Tab 即可补全命令、每个命令的选项，以及中继已知的值：`setup`
 目标、`completion` 的 shell、`cache --since` 示例（`6h`、`24h`、`2d`、`7d`）、`replay` 的
-目录，以及 `models --model` 和 `cache --model` 的 `gptModel` 与 `opusModel`。脚本由与
+目录，以及 `models --model` 和 `cache --model` 的已选模型 ID。脚本由与
 `--help` 相同的命令定义生成，所以总是与已安装的版本一致。它只打印，不写入任何文件：请在
 shell 的启动文件中加载它。
 

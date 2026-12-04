@@ -131,7 +131,7 @@ test("a deadline aborts with a TimeoutError, and disposing it clears its timer o
 })
 
 test("a relay request that needs discovery owns one deadline, disposed when its body ends", async () => {
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   const app = createServer(staleCatalogConfig(5000))
   const paths: Array<string> = []
@@ -162,7 +162,7 @@ const probeConfig = (upstreamTimeoutMs: number): ProxyConfig => ({
 })
 
 test("a client that cancels after the headers releases the request's deadline at once", async () => {
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   // A deadline far beyond the test, so only the cancel can release it.
   const app = createServer(probeConfig(60_000))
@@ -191,7 +191,7 @@ test("a client that cancels after the headers releases the request's deadline at
 })
 
 test("a stream that stalls after its headers is cut off at the request's deadline as a timeout", async () => {
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   const app = createServer(probeConfig(150))
   const aborted: Array<string> = []
@@ -220,7 +220,7 @@ test("a stream that stalls after its headers is cut off at the request's deadlin
 })
 
 test("a request rejected before any upstream call disposes its deadline with its response", async () => {
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   const app = createServer(probeConfig(60_000))
   const before = upstreamDeadlineCounts()
@@ -271,7 +271,7 @@ const catalogCases = [
 
 for (const { name, config } of catalogCases) {
   test(`a message request whose deadline expires during the upload answers 504 upstream_timeout, with ${name}`, async () => {
-    runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+    runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
     runtimeState.upstreamBaseUrl = provider
     const app = createServer(config())
     const before = upstreamDeadlineCounts()
@@ -294,7 +294,7 @@ for (const { name, config } of catalogCases) {
 
 test("the WebSearch passes share one deadline, and a turn that crosses it times out", async () => {
   const opus = "claude-opus-4.8"
-  runtimeState.modelRouting = { gptModel: model, opusModel: opus }
+  runtimeState.modelRouting = { models: [model, opus] }
   runtimeState.upstreamBaseUrl = provider
   // Each pass alone fits in 400 ms; together they do not.
   const app = createServer({
@@ -474,7 +474,7 @@ test("a standalone catalog error's readable body is settled before its deadline 
 })
 
 test("two concurrent requests discover separately, and cancelling one leaves the other intact", async () => {
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   const app = createServer(staleCatalogConfig(5000))
   // Each /models reply sends its headers at once and holds its body until released.
@@ -625,9 +625,9 @@ const nativeMessage = () => Response.json({
   usage: { input_tokens: 1, output_tokens: 1 },
 })
 
-test("preflight owns one deadline across discovery and every model check", async (t) => {
+test("preflight owns one deadline across discovery and its default-model check", async (t) => {
   const timeouts = t.mock.method(AbortSignal, "timeout")
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   const paths: Array<string> = []
   const before = upstreamDeadlineCounts()
@@ -645,7 +645,7 @@ test("preflight owns one deadline across discovery and every model check", async
   }, () => validateUpstream(configFor(5000), "low"))
 
   const after = upstreamDeadlineCounts()
-  assert.deepEqual(paths, ["/models", "/responses", "/v1/messages"])
+  assert.deepEqual(paths, ["/models", "/responses"])
   assert.equal(after.created - before.created, 1, "one deadline for the whole preflight")
   assert.equal(after.disposed - before.disposed, 1)
   assert.equal(timeouts.mock.callCount(), 0, "no per-call timer")
@@ -694,7 +694,7 @@ test("preflight reads a failed catalog body inside its deadline and times out a 
 
 for (const route of ["/v1/messages", "/v1/responses"] as const) {
   test(`${route} answers a discovery error body that stalls past the deadline with its timeout`, async () => {
-    runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+    runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
     runtimeState.upstreamBaseUrl = provider
     const app = createServer(staleCatalogConfig(80))
     const observed = { cancelled: false }
@@ -765,7 +765,7 @@ test("a deep run holds one catalog deadline, then one per probe, even a probe th
 })
 
 test("preflight disposes its deadline when a model check fails", async () => {
-  runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
   runtimeState.upstreamBaseUrl = provider
   const before = upstreamDeadlineCounts()
 

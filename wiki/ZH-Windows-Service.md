@@ -142,9 +142,8 @@ Config
     host                    127.0.0.1
     port                    4142
     …
-    gptModel                gpt-6.2-astra
-    opusModel               claude-opus-5.5
-    host, port, claudeSetup, codexSetup and upstreamProxy take effect
+    models                  gpt-6.2-astra, claude-opus-5.5
+    host, port and upstreamProxy take effect
     on restart; the rest hot-reload.
 ```
 
@@ -324,8 +323,7 @@ Unregister-ScheduledTask -TaskName "copilot-relay" -Confirm:$false
 先手动执行一次 `Start-ScheduledTask`。
 
 **relay 在跑但 Claude Code 不走它。** 服务注册没问题；检查
-`%USERPROFILE%\.claude\settings.json` 里的 `ANTHROPIC_BASE_URL`。当 `claudeSetup: true`
-时，relay 启动时会自己管理这个值。
+`%USERPROFILE%\.claude\settings.json` 里的 `ANTHROPIC_BASE_URL`。服务启动不会修改客户端设置。请用当前用户运行 `copilot-relay setup claude-code-cli`，然后重新打开 Claude Code。
 
 ## 最佳实践
 

@@ -2,8 +2,9 @@
 // rejects. Everything else in the body is forwarded as Codex sent it.
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
-import { getModelRouting, isClaudeModelId, normalizeCopilotModelId } from "~/lib/models"
+import { canonicalModelId, getUpstreamModelIds, isClaudeModelId, isRetiredDesktopRoute, matchModelId, staleDesktopMessage } from "~/lib/models"
 import {
+  cachedCatalogModels,
   clampReasoningEffort,
   ensureCopilotModelCatalog,
   getCachedCopilotModel,
@@ -52,39 +53,42 @@ export const parseCodexPayload = (text: string): CodexPayload => {
   return body as CodexPayload
 }
 
-const catalogDescribesUpstream = (config: ProxyConfig): boolean =>
-  config.modelCatalog?.baseUrl === config.copilotBaseUrl
-
 export interface CodexRoute {
   model: string
   // responses: Copilot /responses, forwarded. messages: Copilot /v1/messages, translated.
   api: "responses" | "messages"
 }
 
-/**
- * The Copilot model a Codex request is sent to, and the API that serves it.
- *
- * A model Copilot's catalog lists is used as named, so Codex's own model IDs reach the same
- * Copilot model. A GPT model listed with /responses is forwarded there; a Claude model listed with
- * /v1/messages is translated to Messages, because Copilot serves Claude only there and on Chat
- * Completions. A name the catalog does not list, such as Codex's internal codex-auto-review, goes
- * to the configured gptModel, as Claude Code's aliases do. Without a catalog a non-Claude name is
- * forwarded unchanged.
- */
+// A known ID or picker family resolves before choosing a protocol. Other non-Claude names use
+// the first selection with a catalog and pass through without one (including Codex internal IDs).
 export const resolveCodexModel = async (
   config: ProxyConfig,
   requested: string,
   signal?: AbortSignal,
 ): Promise<CodexRoute> => {
-  const normalized = normalizeCopilotModelId(requested)
+  const normalized = canonicalModelId(requested.trim(), cachedCatalogModels(config))
+  if (isRetiredDesktopRoute(normalized)) {
+    throw codexRequestError(staleDesktopMessage, "relay_unsupported_model")
+  }
 
   // Refreshes the catalog once when it does not list the model, so a newly added model is found,
   // then pins it: the effort clamp later reads the same capabilities that admitted the request.
   await ensureCopilotModelCatalog(config, normalized, signal)
   pinCopilotModelCatalog(config)
 
-  if (isClaudeModelId(normalized)) {
-    const capabilities = getCachedCopilotModel(config, normalized)
+  const catalog = cachedCatalogModels(config)
+  // Preserve passthrough without discovery. With a catalog, an unlisted explicit Claude name
+  // needs a selected family match; it must not silently become the default non-Claude model.
+  const exact = canonicalModelId(requested.trim(), catalog)
+  let model = exact
+  if (catalog) {
+    const matched = matchModelId(exact, catalog)
+    model = matched ?? (isClaudeModelId(exact) ? exact : canonicalModelId(getUpstreamModelIds()[0], catalog))
+  }
+
+  const capabilities = getCachedCopilotModel(config, model)
+  const notChat = capabilities?.type !== undefined && capabilities.type !== "chat"
+  if (isClaudeModelId(model)) {
     if (capabilities === undefined) {
       throw codexRequestError(
         `${requested} is not in Copilot's model list. Check copilot-relay models for the exact Claude model ID.`,
@@ -92,20 +96,16 @@ export const resolveCodexModel = async (
       )
     }
 
-    if (capabilities.supportedEndpoints !== undefined && !capabilities.supportedEndpoints.includes("/v1/messages")) {
+    if (notChat || (capabilities.supportedEndpoints !== undefined && !capabilities.supportedEndpoints.includes("/v1/messages"))) {
       throw codexRequestError(
-        `${normalized} does not serve Claude Messages on Copilot, which Codex needs for Claude models.`,
+        `${model} does not serve Claude Messages on Copilot, which Codex needs for Claude models.`,
         "relay_unsupported_endpoint",
       )
     }
 
-    return { model: normalized, api: "messages" }
+    return { model, api: "messages" }
   }
 
-  const listed = getCachedCopilotModel(config, normalized) !== undefined
-  const model = !listed && catalogDescribesUpstream(config) ? getModelRouting().gptModel : normalized
-  const capabilities = getCachedCopilotModel(config, model)
-  const notChat = capabilities?.type !== undefined && capabilities.type !== "chat"
   const noResponses =
     capabilities?.supportedEndpoints !== undefined && !capabilities.supportedEndpoints.includes("/responses")
 

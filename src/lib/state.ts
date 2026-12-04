@@ -18,31 +18,35 @@ export const runtimeState: RuntimeState = {}
 const requestState = new AsyncLocalStorage<RuntimeState>()
 export const getRuntimeState = (): RuntimeState => requestState.getStore() ?? runtimeState
 
-// Each routing object's generation: one identity shared by the routing a reload publishes and every
-// request's copy of it, so work prepared for one generation is reused by all of its copies. It is kept
-// beside the object rather than on it, so the routing keeps its two fields in captures and replays.
-const routingGenerations = new WeakMap<ModelRoutingConfig, object>()
+// A request uses its publication's immutable snapshot. The weak identity lookup is O(1) even
+// for a long list. Only a new publication compares IDs, and only the latest roster is retained.
+const routingSnapshots = new WeakMap<ModelRoutingConfig, ModelRoutingConfig>()
+let latestRouting: ModelRoutingConfig | undefined
 
-export const routingGeneration = (routing: ModelRoutingConfig): object => {
-  const known = routingGenerations.get(routing)
+const sameModelOrder = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && left.every((id, index) => id === right[index])
+
+export const routingGeneration = (routing: ModelRoutingConfig): ModelRoutingConfig => {
+  const known = routingSnapshots.get(routing)
   if (known !== undefined) {
     return known
   }
 
-  const generation = {}
-  routingGenerations.set(routing, generation)
-  return generation
+  // A reload can change unrelated settings without changing model routing. Keep that roster's
+  // prepared indexes, but never share a mutable caller array or treat a reorder as equivalent.
+  const models = routing.models
+  if (latestRouting === undefined || !sameModelOrder(models, latestRouting.models)) {
+    latestRouting = Object.freeze({ models: Object.freeze([...models]) })
+    routingSnapshots.set(latestRouting, latestRouting)
+  }
+
+  routingSnapshots.set(routing, latestRouting)
+  return latestRouting
 }
 
 export const snapshotRuntimeState = (): RuntimeState => {
   const state = getRuntimeState()
-  if (state.modelRouting === undefined) {
-    return { ...state }
-  }
-
-  const modelRouting = { ...state.modelRouting }
-  routingGenerations.set(modelRouting, routingGeneration(state.modelRouting))
-  return { ...state, modelRouting }
+  return state.modelRouting ? { ...state, modelRouting: routingGeneration(state.modelRouting) } : { ...state }
 }
 
 export const withRuntimeState = <T>(state: RuntimeState, run: () => T): T => requestState.run(state, run)

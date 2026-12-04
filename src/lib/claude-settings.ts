@@ -1,180 +1,113 @@
-// Optional writer for Claude Code settings so it points at the local proxy.
-import { readFileSnapshot, writeFileSnapshot } from "~/lib/atomic-file"
-import { normalizeClaudeModelId, normalizeCopilotModelId, type ModelTokenLimits } from "~/lib/models"
+import type { CatalogModel } from "~/codex/catalog"
+import { readFileSnapshot } from "./atomic-file"
+import { prepareFiles, staticSetup, type PreparedSetup } from "./setup-files"
 
-interface ApplyClaudeConfigInput {
-  // The relay's inbound apiKey. Empty or absent keeps an existing token and writes the dummy
-  // only when there is none.
-  apiKey?: string
+interface ClaudeSettingsInput {
+  configPath: string
   baseUrl: string
-  configPath: string
-  gptModel: string
-  gptLimits?: ModelTokenLimits
-  // A model's catalog window; unknown leaves its ID as written.
-  contextWindowOf?: (model: string) => number | undefined
-  maxOutputTokens?: number
+  apiKey?: string
+  models: CatalogModel[]
 }
-
-interface ApplyClaudeResult {
-  configPath: string
-  changed: boolean
-  created: boolean
-  previousBaseUrl?: string
-  // Why the file was left as it is, when it could not be read safely.
-  skippedReason?: string
-}
-
-const knownModelEnvKeys = [
-  "ANTHROPIC_MODEL",
-  "ANTHROPIC_DEFAULT_SONNET_MODEL",
-  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-  "ANTHROPIC_DEFAULT_OPUS_MODEL",
-  "ANTHROPIC_DEFAULT_FABLE_MODEL",
-  "ANTHROPIC_SMALL_FAST_MODEL",
-  "CLAUDE_CODE_SUBAGENT_MODEL",
-] as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-const hasMalformedModelOverride = (
-  parsed: Record<string, unknown>,
-): boolean => {
-  if (parsed.model !== undefined && typeof parsed.model !== "string") {
-    return true
-  }
+const modelKeys = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]
+const providerKeys = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
 
-  const env = parsed.env
-  if (!isRecord(env)) {
-    return false
-  }
-
-  return knownModelEnvKeys.some(
-    (key) => env[key] !== undefined && typeof env[key] !== "string",
-  )
-}
-
-const hasPrimaryModelOverride = (
-  parsed: Record<string, unknown>,
-  env: Record<string, unknown>,
-): boolean =>
-  typeof parsed.model === "string"
-  || typeof env.ANTHROPIC_MODEL === "string"
-
-/**
- * Update `~/.claude/settings.json` so its env block points Claude Code at the
- * running proxy. Preserves unrelated keys and model choices while normalizing
- * managed one-million-context GPT overrides. Sets the auth token to the relay's
- * apiKey when one is configured and then publishes the file owner-only;
- * otherwise keeps an existing token and writes a dummy value only if none is set.
- */
-export async function applyClaudeConfig(
-  input: ApplyClaudeConfigInput,
-): Promise<ApplyClaudeResult> {
-  const { configPath, baseUrl, gptModel } = input
-
+export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: ClaudeSettingsInput): Promise<PreparedSetup> => {
   const snapshot = await readFileSnapshot(configPath)
-  const raw = snapshot.raw ?? ""
-  const created = snapshot.raw === null
-
-  let parsed: Record<string, unknown> = {}
-
-  // Only a missing file is created. An existing blank one is treated like a malformed file and left
-  // as it is.
-  if (!created && raw.trim().length === 0) {
-    return { configPath, changed: false, created: false, skippedReason: "the file is empty" }
+  const failed = (detail: string) => staticSetup({ path: configPath, status: "failed", detail })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(snapshot.raw ?? "{}")
+  } catch {
+    return failed("Settings are not valid JSON; left unchanged.")
   }
 
-  if (raw.trim().length > 0) {
-    try {
-      const value = JSON.parse(raw) as unknown
-      if (
-        !isRecord(value)
-        || (value.env !== undefined && !isRecord(value.env))
-        || hasMalformedModelOverride(value)
-      ) {
-        return { configPath, changed: false, created: false, skippedReason: "it holds a setting of an unexpected type" }
-      }
-
-      parsed = value
-    } catch {
-      // Refuse to overwrite a malformed file; bail without changes.
-      return { configPath, changed: false, created: false, skippedReason: "it is not valid JSON" }
-    }
+  if (!isRecord(parsed) || (parsed.env !== undefined && !isRecord(parsed.env)) || (parsed.model !== undefined && typeof parsed.model !== "string") || (parsed.modelPicker !== undefined && !isRecord(parsed.modelPicker))) {
+    return failed("Settings contain an unexpected value type; left unchanged.")
   }
 
-  const env: Record<string, unknown> = isRecord(parsed.env) ? { ...parsed.env } : {}
+  const env = { ...(parsed.env as Record<string, unknown> | undefined) }
+  const picker = { ...(parsed.modelPicker as Record<string, unknown> | undefined) }
+  const invalidOption = (option: unknown) => !isRecord(option) || typeof option.model !== "string"
+    || (option.label !== undefined && typeof option.label !== "string")
+  const managedEnv = [...modelKeys, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
+  if (
+    (picker.options !== undefined && (!Array.isArray(picker.options) || picker.options.some(invalidOption)))
+    || (picker.replaceBuiltInOptions !== undefined && typeof picker.replaceBuiltInOptions !== "boolean")
+    || managedEnv.some((key) => env[key] !== undefined && typeof env[key] !== "string")
+  ) {
+    return failed("Settings contain an invalid picker or environment override; left unchanged.")
+  }
 
-  const previousBaseUrl =
-    typeof env.ANTHROPIC_BASE_URL === "string"
-      ? (env.ANTHROPIC_BASE_URL as string)
-      : undefined
+  const token = apiKey || "dummy"
+  const conflicting = [
+    ...(process.env.ANTHROPIC_BASE_URL && process.env.ANTHROPIC_BASE_URL !== baseUrl ? ["ANTHROPIC_BASE_URL"] : []),
+    ...(process.env.ANTHROPIC_AUTH_TOKEN && process.env.ANTHROPIC_AUTH_TOKEN !== token ? ["ANTHROPIC_AUTH_TOKEN"] : []),
+    ...["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", ...providerKeys].filter((key) => process.env[key]),
+  ]
+  if (conflicting.length) {
+    return staticSetup({ path: configPath, status: "overridden", detail: `Clear conflicting environment settings before setup: ${conflicting.join(", ")}. No files written.` })
+  }
 
-  const hadPrimaryModelOverride = hasPrimaryModelOverride(parsed, env)
-  const contextWindow = input.gptLimits?.max_context_window_tokens
-  const windowOf = (model: string): number | undefined => input.contextWindowOf?.(normalizeCopilotModelId(model))
-  const claudeGptModel = normalizeClaudeModelId(gptModel, windowOf(gptModel) ?? contextWindow)
-  const shouldSeedTopLevelModel = !hadPrimaryModelOverride
-  const nextModel =
-    typeof parsed.model === "string"
-      ? normalizeClaudeModelId(parsed.model, windowOf(parsed.model))
-      : undefined
+  if (parsed.apiKeyHelper || env.ANTHROPIC_API_KEY || env.ANTHROPIC_CUSTOM_HEADERS || providerKeys.some((key) => env[key])) {
+    return staticSetup({ path: configPath, status: "manual", detail: "Remove the other provider, API key, custom headers or key helper before changing the endpoint. No files written." })
+  }
 
-  // ANTHROPIC_MODEL outranks the saved model setting, so only normalize it
-  // when the user already set it; managed defaults belong in `model`.
-  for (const key of knownModelEnvKeys) {
-    if (typeof env[key] === "string") {
-      env[key] = normalizeClaudeModelId(env[key], windowOf(env[key]))
-    }
+  const options = models.map(({ id, capabilities }) => ({
+    model: (capabilities?.limits?.max_context_window_tokens ?? 0) >= 1_000_000 ? `${id}[1m]` : id,
+    label: capabilities?.name?.trim() || id,
+  }))
+  if (!options.length) {
+    return staticSetup({ path: configPath, status: "skipped", detail: "No eligible models selected." })
   }
 
   env.ANTHROPIC_BASE_URL = baseUrl
-
-  // With an apiKey set, the relay requires that key on every request, so the token
-  // is replaced, whether it was the dummy value or an older key. Without one, an
-  // existing token is kept, even a key an earlier apiKey wrote, and only a missing,
-  // empty or non-string token becomes the dummy: Claude Code only requires a
-  // syntactically present auth token here; real upstream authentication is handled
-  // by copilot-relay's Copilot token.
-  if (input.apiKey) {
-    env.ANTHROPIC_AUTH_TOKEN = input.apiKey
-  } else if (typeof env.ANTHROPIC_AUTH_TOKEN !== "string" || !env.ANTHROPIC_AUTH_TOKEN) {
-    env.ANTHROPIC_AUTH_TOKEN = "dummy"
+  env.ANTHROPIC_AUTH_TOKEN = token
+  env.CLAUDE_CODE_AUTO_MODE_SERVER ??= "0"
+  const overrides = modelKeys.filter((key) => env[key] || process.env[key])
+  if (parsed.availableModels !== undefined) {
+    overrides.push("availableModels")
   }
 
-  if (contextWindow !== undefined && env.CLAUDE_CODE_MAX_CONTEXT_TOKENS === undefined) {
-    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(contextWindow)
+  // Both limits are global in Claude Code; a maximum across models would overstate the smallest
+  // one. Without every limit there is no verified common budget. Preserve explicit user limits.
+  const limits = models.flatMap((model) => model.capabilities?.limits ?? [])
+  // The documented env map can carry relay-owned metadata. Record only the numeric seeds, never
+  // a key or another environment value, so a user edit is preserved but our old budget can move.
+  const marker = "COPILOT_RELAY_MANAGED_LIMITS"
+  const previous = typeof env[marker] === "string" ? env[marker].split(":") : []
+  const managed: string[] = []
+  for (const [key, field] of [["CLAUDE_CODE_MAX_CONTEXT_TOKENS", "max_context_window_tokens"], ["CLAUDE_CODE_MAX_OUTPUT_TOKENS", "max_output_tokens"]] as const) {
+    const budget = limits.length === models.length ? String(Math.min(...limits.map((limit) => limit[field]))) : undefined
+    const owned = env[key] !== undefined && env[key] === previous[managed.length]
+    if (env[key] === undefined || owned) {
+      if (budget === undefined) {
+        delete env[key]
+      } else {
+        env[key] = budget
+      }
+
+      managed.push(budget ?? "")
+    } else {
+      managed.push("")
+    }
+
+    if (env[key] !== undefined && env[key] !== budget || process.env[key] !== undefined && process.env[key] !== budget) {
+      overrides.push(key)
+    }
   }
 
-  if (input.maxOutputTokens !== undefined && env.CLAUDE_CODE_MAX_OUTPUT_TOKENS === undefined) {
-    env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(input.maxOutputTokens)
+  if (managed.some(Boolean)) {
+    env[marker] = managed.join(":")
+  } else {
+    delete env[marker]
   }
 
-  // In auto mode Claude Code asks the server to check actions. Those checks do not reach
-  // it through the relay, so it makes its own classifier requests and prints a notice asking the
-  // gateway to support them. "0" skips the server check and the notice; the classifier requests
-  // stay as they were. Seeded only when absent, so a value the user set is kept.
-  if (env.CLAUDE_CODE_AUTO_MODE_SERVER === undefined) {
-    env.CLAUDE_CODE_AUTO_MODE_SERVER = "0"
-  }
-
-  const next: Record<string, unknown> = {
-    ...parsed,
-    ...(nextModel !== undefined && { model: nextModel }),
-    ...(shouldSeedTopLevelModel && { model: claudeGptModel }),
-    env,
-  }
-  const serialized = `${JSON.stringify(next, null, 2)}\n`
-  const writesKey = Boolean(input.apiKey)
-  // The apiKey is a credential, so a file holding it is published owner-only, and published again
-  // when its mode lets other local users read it, even if its content is current. Windows has no
-  // POSIX mode bits.
-  const keyExposed = writesKey && process.platform !== "win32" && (snapshot.mode & 0o077) !== 0
-
-  if (serialized === raw && !keyExposed) {
-    return { configPath, changed: false, created: false, previousBaseUrl }
-  }
-
-  await writeFileSnapshot(snapshot, serialized, { ownerOnly: writesKey })
-  return { configPath, changed: true, created, previousBaseUrl }
+  const next = { ...parsed, model: options[0]!.model, modelPicker: { ...picker, replaceBuiltInOptions: true, options }, env }
+  return prepareFiles(configPath, [{ snapshot, content: `${JSON.stringify(next, null, 2)}\n`, ownerOnly: true }], overrides.length ? {
+    status: "overridden", detail: `Settings that may override this picker or its budgets: ${overrides.join(", ")}.`,
+  } : undefined)
 }

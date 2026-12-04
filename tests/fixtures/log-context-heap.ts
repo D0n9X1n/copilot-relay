@@ -6,10 +6,11 @@ import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import os from "node:os"
 import path from "node:path"
 
+import { testHomeEnv } from "./test-home.mjs"
+
 // src/lib/paths reads the home directory on import, so redirect HOME and USERPROFILE (Windows) first.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-log-context-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { log } = await import("../../src/lib/log")

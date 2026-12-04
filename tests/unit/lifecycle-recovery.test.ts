@@ -7,12 +7,12 @@ import path from "node:path"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify, stripVTControlCharacters } from "node:util"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 // See log-rotation.test.ts: the home directory must be redirected before
 // paths.ts loads, and Windows resolves it from USERPROFILE rather than HOME.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-lifecycle-recovery-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 
 // Replace the OS boundary before lifecycle captures promisify(execFile). No
 // fixture is allowed to fall through to ps/lsof/PowerShell or a real signal.
@@ -724,6 +724,50 @@ test("status reports an initial unknown port candidate instead of claiming no re
   assert.deepEqual(fixture.signals, [])
 })
 
+test("deep status probes the daemon's first ID or falls back to the configured default", async (t) => {
+  const { collectStatus, relayListener, resolveExitCode } = await import("../../src/status")
+  const p = relay()
+  await savePid(p)
+  inventory(t, [p])
+  const key = "STATUS_COMMAND_KEY_SENTINEL"
+  await fs.writeFile(paths.configPath, `port: 45001\napiKey: ${key}\nmodels:\n  - configured\n  - secondary\n`)
+  t.after(() => fs.rm(paths.configPath, { force: true }))
+  const sent: string[] = []
+  let offered = ["daemon-default[1m]", "other"]
+  t.mock.method(relayListener, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/healthz")) {
+      return Response.json({ ok: true })
+    }
+
+    if (url.endsWith("/v1/models")) {
+      return Response.json({ data: offered.map((id) => ({ id })) })
+    }
+
+    assert.ok(url.endsWith("/v1/messages"))
+    sent.push(JSON.parse(String(init.body)).model)
+    return Response.json({ content: [{ type: "text", text: "ok" }] })
+  })
+  assert.equal(resolveExitCode(await collectStatus({ deep: true })), 0)
+  offered = []
+  assert.equal(resolveExitCode(await collectStatus({ deep: true })), 0)
+  assert.deepEqual(sent, ["daemon-default[1m]", "configured"])
+
+  // Daemon IDs cross a trust boundary even though config rejects hidden characters in its own IDs.
+  offered = ["STATUS_COMMAND_\u200bKEY_SENTINEL", "STATUS_COMMAND_\u0085KEY_SENTINEL"]
+  const { runCommand } = await import("citty")
+  const { status } = await import("../../src/status")
+  const output: string[] = []
+  t.mock.method(console, "log", (value: string) => output.push(value))
+  const previousExitCode = process.exitCode
+  t.after(() => {
+    process.exitCode = previousExitCode
+  })
+  await runCommand(status, { rawArgs: ["--json"] })
+  await runCommand(status, { rawArgs: [] })
+  assert.deepEqual(JSON.parse(output[0]).models, ["[redacted]", "[redacted]"])
+  assert.match(output[1], /models\s+\[redacted\], \[redacted\]/)
+})
+
 test("status command exits 2 with a fixed diagnostic for initial inspection failure", async (t) => {
   const { runCommand } = await import("citty")
   const { status } = await import("../../src/status")
@@ -875,7 +919,7 @@ for (const command of ["status", "restart", "stop"] as const) {
       ], {
         cwd,
         timeout: 10_000,
-        env: { ...process.env, HOME: childHome, USERPROFILE: childHome, FORCE_COLOR: "0" },
+        env: { ...process.env, ...testHomeEnv(childHome), FORCE_COLOR: "0" },
       }, (error, stdout, stderr) => {
         const code = error ? error.code : 0
         if (error?.killed || typeof code !== "number") {

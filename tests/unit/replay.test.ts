@@ -4,12 +4,12 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 // See log-rotation.test.ts: the home directory must be redirected before
 // paths.ts loads, and Windows resolves it from USERPROFILE rather than HOME.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-replay-unit-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { replayCapture } = await import("../../src/replay")
@@ -28,7 +28,7 @@ const fixture = async () => {
   const request = new Request("http://localhost/v1/messages/count_tokens", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "opus", messages: [{ role: "user", content: "PRIVATE_PROMPT" }] }),
+    body: JSON.stringify({ model: "gpt-6.2-astra", messages: [{ role: "user", content: "PRIVATE_PROMPT" }] }),
   })
   const trace = await withoutLogging(() => RequestTrace.create(id, request, config, {}, true))
 
@@ -70,6 +70,18 @@ test("a capture written and replayed while path stats report dev 0 on Windows ma
   assert.equal((await replayCapture(capture.id)).verdict, "MATCH")
 })
 
+test("slot-based format 1 is diagnosed before reading exchange bodies", async () => {
+  const capture = await fixture()
+  await fs.writeFile(path.join(capture.directory, "meta.json"), JSON.stringify({
+    ...capture.manifest, format: 1, runtime: { modelRouting: { gptModel: "primary", opusModel: "secondary" } },
+  }))
+  await fs.unlink(path.join(capture.directory, "client-request.bin"))
+
+  const result = await replayCapture(capture.directory)
+  assert.equal(result.verdict, "MALFORMED")
+  assert.match(result.differences[0].reason, /format 1.*replay.*record/i)
+})
+
 for (const [name, mutate] of [
   ["unsupported format", (manifest: CaptureManifest) => {
     (manifest as unknown as { format: number }).format = 999
@@ -96,7 +108,7 @@ for (const [name, mutate] of [
     manifest.config.upstreamTimeoutMs = -1
   }],
   ["invalid routing", (manifest: CaptureManifest) => {
-    manifest.runtime.modelRouting = { gptModel: "", opusModel: "opus" }
+    manifest.runtime.selectedModelIds = [""]
   }],
   ["invalid catalog", (manifest: CaptureManifest) => {
     manifest.runtime.models = [["bad", { limits: { max_output_tokens: -1 } }]]
