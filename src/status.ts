@@ -8,7 +8,8 @@ import type { AppConfig } from "~/lib/app-config"
 import { readSelectionDocument } from "~/lib/app-config"
 import { statusProbeMaxTokens, statusProbePrompt } from "~/claude/initiator"
 import { getRelayBaseUrl } from "~/lib/address"
-import { setupTargets } from "~/lib/client-setup"
+import { setupTargets, type SetupTarget } from "~/lib/client-setup"
+import { readClientStatus, type ClientDiskState, type ClientStatusReport } from "./lib/client-status"
 import { readSetupSelection, type SetupSelectionState } from "~/lib/setup-receipt"
 import { readProxyConfig } from "~/lib/config"
 import { findRelayOnPort, RelayInspectionError } from "~/lib/lifecycle"
@@ -23,7 +24,7 @@ import {
 } from "~/lib/redact"
 import { loadUndici } from "~/lib/undici"
 import { appVersion } from "~/lib/version"
-import { boldText, colorEnabled, colorText, heading, mark, printableCell, unicodeEnabled, withoutHiddenCharacters } from "~/lib/terminal"
+import { boldText, colorEnabled, colorText, displayWidth, heading, mark, printableCell, unicodeEnabled, withoutHiddenCharacters, wrapText } from "~/lib/terminal"
 import type { MarkState, TerminalTone } from "~/lib/terminal"
 
 /**
@@ -89,6 +90,7 @@ export const toStatusConfig = (config: AppConfig): StatusConfig => ({
 
 export interface RelayStatus {
   baseUrl?: string
+  clientSetup: ClientStatusReport
   /**
    * Every key readAppConfig() resolved — not the two that happened to fit in a
    * parenthetical. These are the values on disk; see renderConfig for why that
@@ -289,12 +291,87 @@ const filesBlock = (status: RelayStatus, color: boolean): Array<string> => [
   `    ${"config".padEnd(10)}${printableCell(homeRelative(status.configPath))}`,
 ]
 
-// A receipt says what setup last verified on disk, not whether a client has reloaded it.
-const setupBlock = (status: RelayStatus, color: boolean): string[] => [
-  boldText("Last verified setup (advisory)", color),
-  ...Object.entries(status.setup).map(([target, state]) => `    ${target.padEnd(18)}${state}`),
-  ...(Object.values(status.setup).includes("stale") ? ["    Selection changed; run copilot-relay setup for the stale targets."] : []),
-]
+const clientNames: Record<SetupTarget, string> = {
+  "claude-code-cli": "Claude Code CLI", "claude-code-app": "Claude Desktop", "codex-cli": "Codex CLI",
+  "codex-app": "Codex app", "copilot-cli": "Copilot CLI", "copilot-app": "GitHub Copilot app",
+}
+
+// A check describes files or the last setup outcome, never whether a running client uses them.
+const diskChecks: Record<ClientDiskState, [MarkState, string]> = {
+  match: ["ok", "Files match setup"], changed: ["warn", "Changed since setup"], missing: ["warn", "File missing"],
+  unreadable: ["fail", "Could not read settings"], "profile-changed": ["warn", "Profile changed"],
+  "selection-changed": ["warn", "Relay settings changed"], unverified: ["warn", "Not verified"],
+  "import-ready": ["warn", "Ready to import"], "in-app": ["warn", "Check in app"],
+  overridden: ["warn", "Overridden"], failed: ["fail", "Setup failed"],
+}
+const checkTones: Record<MarkState, TerminalTone> = { ok: "good", warn: "warning", fail: "bad", off: "muted" }
+
+const setupBlock = (report: ClientStatusReport, color: boolean, unicode: boolean, width: number): string[] => {
+  const lines = [boldText("Selected clients", color)]
+  const detail = (text: string, tone: TerminalTone, indent = "  ") => {
+    lines.push(...wrapText(text, Math.max(1, width - indent.length)).map((part) => indent + colorText(part, tone, color)))
+  }
+
+  if (report.choice === "unreadable") {
+    detail(`${mark("fail", unicode)} Could not read saved client selection.`, "bad")
+    detail("Check ~/.copilot-relay/client-picks.json.", "muted")
+    return lines
+  }
+
+  if (report.choice === "unrecorded") {
+    detail("No client selection saved.", "muted")
+    if (report.previous.length) {
+      detail(`Previously set up: ${report.previous.map((target) => clientNames[target]).join(", ")}`, "muted")
+    }
+
+    detail("To choose clients, run:", "muted")
+    lines.push(`  ${boldText("copilot-relay setup", color)}`)
+    return lines
+  }
+
+  if (!report.picked.length) {
+    detail("No clients selected.", "muted")
+  }
+
+  for (const { target, state } of report.picked) {
+    const name = `[x] ${clientNames[target]}`
+    const [kind, label] = diskChecks[state]
+    const check = `${mark(kind, unicode)} ${label}`
+    if (displayWidth(`  ${name}  ${check}`) <= width) {
+      lines.push(`  ${colorText(name, "good", color)}  ${colorText(check, checkTones[kind], color)}`)
+    } else {
+      detail(name, "good")
+      detail(check, checkTones[kind], "    ")
+    }
+  }
+
+  const states = report.picked.map(({ state }) => state)
+  if (states.includes("changed")) {
+    detail("Review changed settings.", "muted")
+  }
+
+  const retry = report.picked.filter(({ state }) => ["missing", "profile-changed", "selection-changed", "unverified", "failed"].includes(state))
+  if (states.includes("unreadable")) {
+    detail("Check file permissions and syntax for the unreadable settings.", "muted")
+  } else if (retry.length) {
+    detail("To review setup, run:", "muted")
+    const command = `copilot-relay setup ${retry.map(({ target }) => target).join(" ")}`
+    lines.push(...wrapText(command, Math.max(1, width - 2)).map((part) => `  ${boldText(part, color)}`))
+  } else if (states.includes("overridden")) {
+    detail("Check which client settings take precedence.", "muted")
+  }
+
+  if (report.unpicked.length) {
+    lines.push("", boldText("Not selected", color))
+    const names = report.unpicked.map((target) => clientNames[target])
+    const list = names.join(", ")
+    for (const row of displayWidth(list) + 2 <= width ? [list] : names) {
+      detail(row, "muted")
+    }
+  }
+
+  return lines
+}
 
 /**
  * Pure state-to-lines mapping, kept free of IO so it can be tested directly
@@ -304,7 +381,7 @@ const setupBlock = (status: RelayStatus, color: boolean): string[] => [
  * (is the process up, does it answer, does Copilot answer through it, which build serves, which
  * models it offers). Paths and the resolved config follow under their own headings.
  */
-export const renderStatus = (status: RelayStatus, color = false, unicode = unicodeEnabled()): Array<string> => {
+export const renderStatus = (status: RelayStatus, color = false, unicode = unicodeEnabled(), width = 80): Array<string> => {
   if (!status.running) {
     return [
       heading(`copilot-relay ${status.version}`, undefined, color, unicode),
@@ -316,7 +393,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
       boldText("Config", color),
       ...renderConfig(status.config, false, color),
       "",
-      ...setupBlock(status, color),
+      ...setupBlock(status.clientSetup, color, unicode, width),
       "",
       `Start it with: ${boldText("copilot-relay start", color)}`,
     ]
@@ -361,7 +438,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
     : stateRow("warn", "models", "unavailable", "", "warning", color, unicode),
   )
 
-  lines.push("", ...filesBlock(status, color), "", boldText("Config", color), ...renderConfig(status.config, true, color), "", ...setupBlock(status, color))
+  lines.push("", ...filesBlock(status, color), "", boldText("Config", color), ...renderConfig(status.config, true, color), "", ...setupBlock(status.clientSetup, color, unicode, width))
 
   if (status.health?.ok && status.deep && !status.deep.ok) {
     lines.push(
@@ -575,14 +652,16 @@ export const collectStatus = async (options: {
   // The /v1 probes below send the relay's apiKey, and the output is scrubbed of it.
   registerLogSecret(appConfig.apiKey)
 
+  const setup = Object.fromEntries(await Promise.all(setupTargets.map(async (target) =>
+    [target, await readSetupSelection(target, appConfig.models)] as const
+  )))
   const base = {
     // logLevel and thinkEffort are derived from the same appConfig as `config`,
     // so they cannot drift from it. They predate the config block and something
     // may parse them out of `status --json`, so they stay.
     config: toStatusConfig(appConfig),
-    setup: Object.fromEntries(await Promise.all(setupTargets.map(async (target) =>
-      [target, await readSetupSelection(target, appConfig.models)] as const
-    ))),
+    setup,
+    clientSetup: await readClientStatus(appConfig, setup),
     configPath: paths.configPath,
     logLevel: appConfig.logLevel,
     logPath: getLogPath(),
@@ -686,7 +765,8 @@ export const status = defineCommand({
     if (args.json) {
       console.log(scrubLogSecrets(scrubSensitiveUrls(withoutHiddenCharacters(JSON.stringify(result, null, 2)))))
     } else {
-      console.log(scrubLogSecrets(scrubSensitiveUrls(withoutHiddenCharacters(renderStatus(result, colorEnabled()).join("\n")))))
+      const lines = renderStatus(result, colorEnabled(), unicodeEnabled(), process.stdout.columns)
+      console.log(scrubLogSecrets(scrubSensitiveUrls(withoutHiddenCharacters(lines.join("\n")))))
     }
 
     // 0 requires both a live process and a passing health probe. A relay that

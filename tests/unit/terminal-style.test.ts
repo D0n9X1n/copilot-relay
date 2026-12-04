@@ -7,6 +7,7 @@ import {
   colorDepth,
   colorText,
   heading,
+  italicText,
   priceRamp,
   rampShade,
   renderTable,
@@ -68,6 +69,13 @@ test("boldText and a heading's title are bold only with color on", () => {
   assert.equal(boldText("Copilot models", false), "Copilot models")
   assert.equal(heading("Copilot models", "35", true, true), "\u001b[1mCopilot models\u001b[22m · 35")
   assert.equal(heading("Copilot models", "35", false, true), "Copilot models · 35")
+})
+
+test("italic hints end with SGR 23 without resetting surrounding bold or color", () => {
+  const hint = italicText("optional", true)
+  assert.equal(hint, "\u001b[3moptional\u001b[23m")
+  assert.equal(boldText(`${hint} command`, true), "\u001b[1m\u001b[3moptional\u001b[23m command\u001b[22m")
+  assert.equal(italicText("optional", false), "optional")
 })
 
 interface Row {

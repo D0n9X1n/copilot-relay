@@ -16,9 +16,11 @@ import path from "node:path"
 
 import { formatLogDate, homeRelative, paths } from "~/lib/paths"
 import {
+  boldText,
   formatCount,
   formatTokens,
   heading,
+  italicText,
   mark,
   renderTable,
   terminalText,
@@ -891,9 +893,9 @@ export const renderCacheReport = (
 ): Array<string> => {
   if (rows.length === 0) {
     return [
-      `No prompt-cache data ${describeScope(options, true)}.`,
+      `${boldText("No prompt-cache data", color)} ${describeScope(options, true)}.`,
       `The report reads upstream completion entries in ${homeRelative(paths.logsDir)},`,
-      "written at logLevel info or debug and kept for logRetentionDays.",
+      italicText("written at logLevel info or debug and kept for logRetentionDays.", color),
     ]
   }
 

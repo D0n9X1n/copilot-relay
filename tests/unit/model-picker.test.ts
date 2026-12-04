@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { stripVTControlCharacters } from "node:util"
 
 import { ModelPicker } from "../../src/lib/model-picker"
 import { displayWidth } from "../../src/lib/terminal"
@@ -65,4 +66,26 @@ test("d promotes a checked model without dropping the other picks or losing thei
   picker.key("d", "d")
   assert.match(picker.lines(80, 24, false).join("\n"), /^> .*\[default\].*Twins \(beta\)/m)
   assert.deepEqual(picker.key("return"), ["beta", "alpha", "gamma"])
+})
+
+test("checked rows are green after clipping; focus alone is not a selection", () => {
+  const picker = new ModelPicker([{ id: "alpha", name: "\u001b[31m界😀".repeat(16) }, { id: "beta" }], ["alpha"])
+  picker.key("down")
+  for (const unicode of [false, true]) {
+    const plain = picker.lines(40, 14, unicode, false)
+    const colored = picker.lines(40, 14, unicode, true)
+    assert.deepEqual(colored.map(stripVTControlCharacters), plain)
+    assert.ok(plain.every((line) => displayWidth(line) <= 40 && !line.includes("\u001b")))
+    assert.ok(plain.length < 14)
+    assert.equal(colored[0], "\u001b[1mSelect models\u001b[22m")
+    assert.ok(colored.includes(`  \u001b[32m[x] [default] ${"界😀".repeat(5)}界${unicode ? "…" : ">"}\u001b[0m`), colored[2])
+    assert.ok(colored.includes("> [ ] beta"))
+    assert.ok(colored.includes("\u001b[3m/: filter  Enter: review\u001b[23m"))
+    assert.doesNotMatch(colored.join(""), /\u001b\[31m/)
+  }
+
+  picker.key("up")
+  picker.key("space")
+  picker.key("return")
+  assert.ok(picker.lines(80, 24, true, true).includes("\u001b[33mSelect at least one model.\u001b[0m"))
 })

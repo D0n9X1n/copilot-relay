@@ -515,7 +515,7 @@ const clearPidSnapshot = async (expected: PidSnapshot | undefined): Promise<void
 export const writeRelayPidFile = async (
   config: Pick<ProxyConfig, "host" | "port">,
 ): Promise<void> => {
-  await fs.mkdir(paths.appDir, { recursive: true })
+  await fs.mkdir(paths.appDir, { recursive: true, mode: 0o700 })
 
   const payload: RelayPidFile = {
     host: config.host,

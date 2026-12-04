@@ -351,6 +351,8 @@ test("a failed second publication reports the partial state and never loses the 
   assert.equal(result.status, "failed")
   assert.match(result.detail ?? "", /1 of 2 files written/)
   assert.match(result.detail ?? "", /catalog.json/)
+  assert.deepEqual(result.backups?.map(({ original }) => original), [configPath])
+  assert.equal(await fs.readFile(result.backups![0].copy, "utf8"), "# private\n")
   assert.doesNotMatch(JSON.stringify(result), /private-value/)
   assert.equal(await fs.readFile(configPath, "utf8"), "# private\n")
   assert.deepEqual((await fs.readdir(codexHome)).sort(), ["catalog.json", "config.toml"])

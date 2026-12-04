@@ -96,7 +96,7 @@ The wiki used to be a separate repo, outside the PR surface. #21 changed the log
 
 Consequence: **changing a shipped default reaches fresh installs only.** That is intended. A user's config value is theirs; do not add migration machinery to push a new default onto existing installs. A `configVersion` mechanism existed briefly for exactly that and was removed in #26 as unnecessary complexity.
 
-**Serving and client setup are separate.** `start` validates the selected models against the catalog and probes only the first. It never writes client settings. Change client settings only through explicit setup or the confirmed apply action in `models select`. A retired model/setup key is an error, not a migration trigger: leave the file unchanged.
+**Serving and client setup are separate.** `start` validates the selected models against the catalog and probes only the first. It never writes client settings. Change client settings only through explicit setup or the confirmed apply action in `models select`. A recognized two-model config is the one supported format upgrade: project it without writes for read-only commands; on start, restart or confirmed save, verify a private first-original backup before converting it. Retired setup flags never authorize client writes. Mixed, malformed or ambiguous configuration stays untouched.
 
 Configuration-first rule: if behavior might reasonably vary per user, add a config key rather than hardcoding. Reflect any new key in `config.default.yaml`, README, and `wiki/` — `EN-Configuration.md` **and** `ZH-Configuration.md`.
 

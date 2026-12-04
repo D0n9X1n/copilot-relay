@@ -1,5 +1,7 @@
 # Codex CLI 与 Codex app
 
+[English](EN-Codex.md)
+
 中继在 `POST /v1/responses` 提供 OpenAI Responses API，这是 Codex 唯一使用的接口。
 Codex CLI、Codex app 和 IDE 扩展读取同一个 `~/.codex/config.toml`，运行同一个
 `codex app-server`。显式配置写入[所选模型](ZH-Models.md)中兼容的条目，不需要登录 ChatGPT。
@@ -10,7 +12,7 @@ Codex CLI、Codex app 和 IDE 扩展读取同一个 `~/.codex/config.toml`，运
 
 ## 配置 Codex
 
-运行 `copilot-relay setup codex-cli` 或 `copilot-relay setup codex-app`。它们共用一份配置。应用后重启 Codex 或 app 以重新读取文件；重启中继不会配置 Codex。`--force` 允许配置尚未运行过的客户端。
+运行 `copilot-relay setup codex-cli` 或 `copilot-relay setup codex-app`。它们共用一份配置。应用后重启 Codex 或 app 以重新读取文件；重启中继不会配置 Codex。确认中继正在运行，再新开会话，选择已保存的模型（CLI 输入 `/model`，app 使用模型选择器）。若未检测到配置目录，可先打开一次客户端，或用 `--force` 创建配置；这不会安装 Codex。若报告 `overridden`，请先检查当前 Codex profile 中覆盖模型或提供方的设置，再重试。
 
 - `~/.copilot-relay/codex-models.json`：按选择顺序列出兼容的 Copilot 原始 ID，附目录显示名称。第一项兼容 ID 是 Codex 的默认模型。
 - `~/.codex/config.toml` 中的：

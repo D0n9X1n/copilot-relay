@@ -1,5 +1,7 @@
 # Choose and order models
 
+[中文](ZH-Models.md)
+
 `models:` is a nonempty list of Copilot IDs. The first is the default. Fresh installs use:
 
 ```yaml
@@ -11,6 +13,8 @@ models:
 ## Choose once, apply where needed
 
 `copilot-relay models` lists the upstream catalog; add search words to find an ID or display name. Neither changes your selection. Run `copilot-relay models select` to choose and order models with the keyboard, or `copilot-relay models select gpt-6.2-astra claude-opus-5.5` to start with exact IDs. Space toggles a row. To move `[default]` to another checked model without unchecking the current one, focus that row and press `d`. In the review, `PgUp` and `PgDn` page through client details. Save just the relay configuration, or apply the selection to chosen clients. `copilot-relay setup` can apply the saved list later; name targets explicitly for a noninteractive invocation. See [Commands](EN-Commands.md).
+
+**Which clients did I choose?** Open **Choose clients** in the full picker to review your last confirmed setup choices. **Save and apply** remembers those choices. A named command such as `copilot-relay setup codex-cli` affects only its named scope; it does not deselect your other clients. Cancelling or choosing **Save only** leaves the remembered client choices alone. Run `copilot-relay status` to check the picked clients’ files; the remaining clients are listed separately.
 
 `start` checks every selection against the catalog and probes **only the default** before listening. It does not configure clients. Use `models --deep --model <id>` to test another model (consumes Copilot usage). `GET /v1/models` advertises the selection in order; it is not a health probe or an access-control list.
 
@@ -57,15 +61,15 @@ A selectable model is not a promise that every client flag works. For example, o
 
 ## How clients see the selection
 
-| Target | What to expect after explicit setup |
-| --- | --- |
-| Claude Code CLI | `modelPicker` rows pair the real model ID with its catalog label. A picker label does not change the upstream identity. See the [Claude Code picker reference](https://code.claude.com/docs/en/settings-reference#modelpicker). |
-| Claude desktop | Gateway `inferenceModels` can represent only compatible Claude identities. Setup provides manual settings for the client or MDM: `inferenceProvider: gateway`, `inferenceGatewayBaseUrl`, `inferenceCredentialKind: static`, and `inferenceModels` with real IDs and `labelOverride`. Enter the key in the client. No private profile write or invented Anthropic ID. Read the result before relying on a choice. |
-| Codex CLI and app | Both use the same `config.toml` and catalog, with plain wire IDs, friendly names and an eligible default. See [Codex](EN-Codex.md). |
-| Copilot CLI | Setup configures the relay provider’s selectable models, without replacing unrelated providers. Environment settings can override the file. |
-| Copilot app | Add a BYOK provider through the app; model discovery reads the relay list. Where there is no public writer, setup gives manual instructions rather than editing private storage. See [Copilot app and CLI](EN-Copilot-App.md). |
+For Codex CLI or the Codex app, follow [Set up Codex](EN-Codex.md). For Copilot CLI or the GitHub Copilot app, follow the [provider guide](EN-Copilot-App.md). Use the section for your client: the CLI’s provider file does not configure the app.
 
-With the example limits above, the Claude CLI picker fields look like this (an excerpt, not a file to overwrite your settings with):
+### Claude Code CLI
+
+1. Run `copilot-relay setup claude-code-cli`. Review the selection and choose **Save and apply**. Setup targets `$CLAUDE_CONFIG_DIR/settings.json` (normally `~/.claude/settings.json`). It does not start the relay.
+2. With the relay running, restart `claude` and enter `/model`. Choose the saved model by name and context size. A generated subtitle starts with **Via Copilot Relay** and includes prices or a premium-request multiplier if the catalog supplies them. A custom description for the same model can appear instead. The first eligible ID is the saved default; **Default** may also appear. The label and subtitle do not change the upstream ID.
+3. If the result is `overridden`, inspect `copilot-relay setup claude-code-cli --details` for the names of conflicting settings. Check the named shell or settings-file overrides before retrying; do not copy credentials from another provider. If no profile is detected, open Claude Code once or deliberately use `--force` to set it up before first launch.
+
+With the example limits and prices above, the [picker fields](https://code.claude.com/docs/en/settings-reference#modelpicker) look like this (an excerpt, not a settings file to overwrite yours with):
 
 ```json
 {
@@ -73,15 +77,24 @@ With the example limits above, the Claude CLI picker fields look like this (an e
   "modelPicker": {
     "replaceBuiltInOptions": true,
     "options": [
-      { "model": "gpt-6.2-astra[1m]", "label": "GPT-6.2 Astra" },
-      { "model": "claude-opus-5.5[1m]", "label": "Claude Opus 5.5" }
+      { "model": "gpt-6.2-astra[1m]", "label": "GPT-6.2 Astra (1M context)", "description": "Via Copilot Relay · $8 input / $40 output per 1M tokens" },
+      { "model": "claude-opus-5.5[1m]", "label": "Claude Opus 5.5 (1M context)", "description": "Via Copilot Relay · $4 input / $20 output per 1M tokens" }
     ]
   }
 }
 ```
 
+### Claude Desktop
+
+1. Run `copilot-relay setup claude-code-app` and confirm **Save and apply**. With at least one compatible Claude model, `manual: Ready to import` means the file is ready, **not** that Desktop is configured. Copy its printed path under `~/.copilot-relay/imports/`. A named setup can prepare a portable import even if no profile is detected; it does not install Desktop or edit its private settings.
+2. In Claude Desktop, choose **Import configuration**, select that file, then choose **Apply Changes → Relaunch now**. With the relay running, open the model picker and try the model in a new chat. Delete the import file when finished. It contains your relay `apiKey` (or a placeholder if unset); never share or paste its contents.
+
+The v2 import sets the gateway to the bare relay address, without `/v1`. Its `models.list` contains only compatible Claude IDs. If no selected ID qualifies, choose a compatible Claude model or use a different client; renaming GPT to look like Claude will not work.
+
 ### What was verified
 
-In isolated homes, Claude Code CLI **2.1.332** and Copilot CLI **1.0.119** both displayed the selected catalog labels. Selecting a non-Claude test model sent its real ID to a local mock: `/v1/messages` from Claude Code and `/v1/responses` from Copilot CLI. Claude Code retained **Default**; Copilot CLI also displayed unavailable built-ins. These checks cover CLI selection and request identity, **not** live Copilot acceptance. The Codex binary and the Claude, Codex and Copilot desktop apps were not exercised in this check.
+In an isolated home, Claude Code CLI **2.1.332** showed `Atlas Preview (1M context)` with catalog input/output prices in USD per million tokens, and `Birch Standard (200K context)` with a `1.5×` premium-request subtitle. Selecting each in `/model` sent its exact base ID to a local `/v1/messages` mock. Only the 1M selection sent the 1M beta header. These were synthetic models and prices: the check did not verify Copilot billing or live model access.
+
+Copilot CLI **1.0.119** also showed the selected catalog labels; choosing a non-Claude test model sent its real ID to a local `/v1/responses` mock. Claude Code retained **Default**; Copilot CLI also displayed unavailable built-ins. These CLI checks did not exercise the Codex binary or the Claude, Codex or Copilot desktop apps.
 
 Reopen the client after applying settings. A successful file write is not evidence that a running picker has loaded it or that a model accepts every request flag. Anthropic does not support non-Claude models through a gateway; see [LLM gateway](https://code.claude.com/docs/en/llm-gateway).

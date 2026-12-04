@@ -40,15 +40,14 @@ copilot-relay setup claude-code-cli   # explicitly configure this client
 copilot-relay start    # serve in the foreground; never writes client settings
 ```
 
-Then run `claude` in a **second terminal**. Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
-Settings live in `~/.copilot-relay/config.yaml` ([configuration guide](wiki/EN-Configuration.md));
-behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`.
+Then run `claude` in a **second terminal** and enter `/model`. After applying settings, follow the client’s Wiki link to load or finish setup ([client instructions](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)). Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
+Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`.
 
 ## Everyday commands
 
 | Command | What it shows |
 | --- | --- |
-| `copilot-relay status` | Is the relay up and usable; `--deep` also sends one real request through it |
+| `copilot-relay status` | Relay health and a fresh check of the clients you picked; `--deep` also sends one real request through the relay |
 | `copilot-relay models` | Chat model prices and context windows (`--all` includes non-chat entries); `models sol fast` searches IDs and display names |
 | `copilot-relay models --deep --model claude-opus-5.5` | Tests one model end to end (**consumes Copilot usage**) |
 | `copilot-relay cache` | Prompt-cache hit rate per model; `--hourly`, `--daily`, `--since 6h`, `--json` |

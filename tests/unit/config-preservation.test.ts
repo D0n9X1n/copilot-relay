@@ -581,7 +581,8 @@ const badReloads: Array<[string, string | null]> = [
     completeDocument({}, key as keyof AppConfig),
   ]),
   ["invalid models", completeDocument({ models: "\n  - one\n  - ONE" })],
-  ["a removed key", completeDocument() + "codex_setup: false\n"],
+  ["mixed old and current keys", completeDocument() + "codex_setup: false\n"],
+  ["an older complete config", completeDocument({}, "models") + "gpt_model: old-model\n"],
   ["invalid explicit port", completeDocument({ port: "0" })],
   ["invalid explicit retention", completeDocument({ logRetentionDays: "0" })],
   ["invalid explicit upstreamProxy", completeDocument({ upstreamProxy: "ftp://proxy-fixture.invalid" })],
@@ -610,6 +611,7 @@ for (const [name, edited] of badReloads) {
       assert.equal(await readConfigFile(), edited)
     }
 
+    await assert.rejects(fs.stat(path.join(paths.appDir, "backups")), { code: "ENOENT" })
     const recovered = completeDocument({ thinkEffort: "low" })
     await writeConfigFile(recovered)
     await watcher.poll()

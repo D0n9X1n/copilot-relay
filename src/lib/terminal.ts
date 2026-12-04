@@ -78,6 +78,10 @@ export const colorText = (text: string, shade: TerminalShade, enabled: boolean):
 export const boldText = (text: string, enabled: boolean): string =>
   enabled ? `\u001b[1m${text}\u001b[22m` : text
 
+// SGR 23 ends the hint without resetting a surrounding color or emphasis.
+export const italicText = (text: string, enabled: boolean): string =>
+  enabled ? `\u001b[3m${text}\u001b[23m` : text
+
 /**
  * Where each price sits from cheapest (0) to dearest (1), for a ramp from green to red. Paid prices
  * spread on a log scale between the cheapest and the dearest, because prices are compared as
@@ -219,6 +223,25 @@ export const wrapCells = (text: string, columns: number): string[] => {
 
     line += segment
     used += width
+  }
+
+  return [...lines, line]
+}
+
+// Wrap printable prose at word boundaries, splitting only words that cannot fit on their own.
+// This is for display, not paths or IDs stored on disk; apply styles to the returned lines.
+export const wrapText = (text: string, width: number): string[] => {
+  const lines: string[] = []
+  let line = ""
+  for (const word of printableCell(text).split(/\s+/)) {
+    if (line && displayWidth(`${line} ${word}`) > width) {
+      lines.push(line)
+      line = ""
+    }
+
+    const parts = wrapCells(line ? `${line} ${word}` : word, width)
+    line = parts.pop()!
+    lines.push(...parts)
   }
 
   return [...lines, line]

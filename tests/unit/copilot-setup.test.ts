@@ -21,14 +21,24 @@ const catalog: CopilotModelCatalog = { baseUrl: "http://catalog.invalid", models
 ]) }
 const context = { appConfig: { models: ["alpha", "beta"], copilotBaseUrl: catalog.baseUrl, apiKey: "fixture-explicit-key" } as AppConfig, catalog, baseUrl: "http://127.0.0.1:4142", force: true }
 
-test("Copilot App shows route-specific BYOK and discovery steps without touching a private store", async () => {
+test("Copilot app offers provider discovery first and copyable settings only for eligible wire APIs", async () => {
   const [row] = await applyClientSetup(await planClientSetup(["copilot-app"], context))
-  assert.equal(row!.status, "manual")
-  assert.match(row!.detail!, /Settings > Model providers/)
-  assert.match(row!.detail!, /Responses.*http:\/\/127\.0\.0\.1:4142\/v1.*alpha/)
-  assert.match(row!.detail!, /Anthropic.*http:\/\/127\.0\.0\.1:4142(?:\s|[,;]).*beta/)
-  assert.match(row!.detail!, /discover/i)
-  assert.doesNotMatch(JSON.stringify(row), /fixture-explicit-key/)
+  assert.equal(row.status, "manual")
+  const action = row.action ?? ""
+  assert.match(action, /already connected.*discover.*Settings.*Model providers.*Add provider/i)
+  assert.match(action, /OpenAI-compatible.*Responses.*http:\/\/127\.0\.0\.1:4142\/v1/)
+  assert.match(action, /Anthropic.*http:\/\/127\.0\.0\.1:4142(?!\/)/)
+  assert.ok(action.split(/\s+/).includes(context.baseUrl))
+  assert.ok(action.split(/\s+/).includes(`${context.baseUrl}/v1`))
+  assert.match(action, /^[\x20-\x7e]+$/)
+  assert.match(action, /enter your relay API key.*placeholder/i)
+  assert.doesNotMatch(JSON.stringify(row), /fixture-explicit-key|alpha|beta|installed/i)
+  for (const [id, excluded] of [["alpha", "Anthropic"], ["beta", "Responses"]]) {
+    const appConfig = { ...context.appConfig, models: [id] }
+    const [oneRoute] = await applyClientSetup(await planClientSetup(["copilot-app"], { ...context, appConfig }))
+    assert.ok(!oneRoute.action?.includes(excluded))
+  }
+
   assert.deepEqual(await fs.readdir(home), [])
 })
 

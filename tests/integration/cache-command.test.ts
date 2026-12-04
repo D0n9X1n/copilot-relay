@@ -171,9 +171,19 @@ test("cache --json groups selected catalog casing and window suffixes before cou
   assert.deepEqual(trend.map((row) => row.model), ["BENCH-HOT", "Bench-Hot[1M][1m]", "Bench.Hot", "bench-hot"])
 })
 
-test("an invalid or legacy config warns without echoing its contents or claiming any selection", async () => {
+test("a valid two-slot config contributes selected models without writing an upgrade", async (t) => {
+  await fs.writeFile(paths.configPath, "gpt_model: old-gpt\nopusModel: claude-opus-5.5\n")
+  t.after(() => fs.unlink(paths.configPath))
+  const result = await run(["cache", "--json"])
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.stderr, "")
+  const rows = JSON.parse(result.stdout) as CacheRow[]
+  assert.deepEqual(rows.slice(0, 2).map((row) => [row.model, row.requests]), [["old-gpt", 0], ["claude-opus-5.5", 1]])
+})
+
+test("an invalid config warns without echoing its contents or claiming any selection", async () => {
   try {
-    for (const invalid of ["gptModel: private-value", "models: private-value"]) {
+    for (const invalid of ["gptModel: private-value\nclaude_setup: not-a-boolean", "models: private-value"]) {
       await fs.writeFile(paths.configPath, invalid)
       const result = await run(["cache", "--json"])
       assert.equal(result.code, 0, result.stderr)

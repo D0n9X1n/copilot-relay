@@ -400,9 +400,14 @@ test("auth starts device login through upstreamProxy", async (t) => {
   t.after(() => proxy.close())
   const childHome = await prepareHome(t, proxy.url, "https://copilot-fixture.invalid")
 
+  const config = path.join(childHome, ".copilot-relay", "config.yaml")
+  await fs.appendFile(config, "gpt_model: fixture\n")
+  const original = await fs.readFile(config, "utf8")
   const result = await runRelay(childHome, ["auth"])
 
   // The proxy refuses github.com, so device login fails here.
+  assert.equal(await fs.readFile(config, "utf8"), original)
+  await assert.rejects(fs.stat(path.join(path.dirname(config), "backups")), { code: "ENOENT" })
   assert.notEqual(result.code, 0)
   assert.doesNotMatch(result.output, /UNEXPECTED_NETWORK_ACCESS/)
   assert.deepEqual(proxy.records.map((record) => `${record.method} ${record.target}`), ["CONNECT github.com:443"])

@@ -3,7 +3,7 @@ import { renderUsage, type ArgsDef, type CommandDef } from "citty"
 import { consola } from "consola"
 import { stripVTControlCharacters } from "node:util"
 
-import { displayWidth } from "./terminal"
+import { boldText, colorEnabled, displayWidth, italicText } from "./terminal"
 
 const helpWidth = 80
 
@@ -72,6 +72,32 @@ export const wrapHelp = (text: string, width = helpWidth): string =>
 // prints as is. Help is written without them, so it reads the same in a terminal, a pipe and CI.
 const backtickSpan = /`([^`\n]*)`/g
 
+// citty marks the command, option or argument with backticks. Use that metadata rather than
+// highlighting a matching word in its description. Lay out plain text before adding any SGR.
+const helpLine = (source: string, color: boolean): string[] => {
+  const lines = wrapHelp(source.replace(backtickSpan, "$1")).split("\n")
+  if (!color) {
+    return lines
+  }
+
+  if (/^(USAGE |ARGUMENTS$|OPTIONS$|COMMANDS$)/.test(source)) {
+    return lines.map((line) => boldText(line, color))
+  }
+
+  const name = /`([^`]+)`/.exec(source)
+  if (name) {
+    const hint = source.startsWith("Use `")
+    const at = lines[0].indexOf(name[1])
+    if (at !== -1) {
+      const before = lines[0].slice(0, at)
+      const after = lines[0].slice(at + name[1].length)
+      lines[0] = italicText(before, hint) + boldText(name[1], color) + italicText(after, hint)
+    }
+  }
+
+  return lines
+}
+
 /**
  * citty's showUsage, wrapped and written straight to stdout rather than through consola, whose basic
  * reporter, used in CI and some pipes, would add a "[log]" prefix to the first line.
@@ -79,7 +105,9 @@ const backtickSpan = /`([^`\n]*)`/g
 export const showHelp = async <T extends ArgsDef = ArgsDef>(command: CommandDef<T>, parent?: CommandDef<T>): Promise<void> => {
   try {
     const usage = await renderUsage(command, parent)
-    process.stdout.write(`${wrapHelp(usage.replace(backtickSpan, "$1"))}\n\n`)
+    const color = colorEnabled()
+    const lines = stripVTControlCharacters(usage).split("\n").flatMap((line) => helpLine(line, color))
+    process.stdout.write(`${lines.join("\n")}\n\n`)
   } catch (error) {
     consola.error(error)
   }

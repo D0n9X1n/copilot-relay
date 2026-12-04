@@ -11,9 +11,8 @@ import ts from "typescript"
 // GitHub Wiki tab. This suite pins the structural contract that makes that
 // true -- flatness, EN/ZH parity, resolvable links, a publish transform that
 // leaves no broken link behind, and Commands pages that cover every command. It
-// imports nothing from src/: command definitions are parsed with the TypeScript
-// compiler API. Python subprocesses use temporary folders with both HOME and
-// USERPROFILE isolated.
+// checks emitted setup links against the published guides. Command definitions
+// are parsed with the TypeScript compiler API; Python runs with an isolated home.
 const repoRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../..")
 const wikiDir = path.join(repoRoot, "wiki")
 
@@ -358,7 +357,7 @@ test("wiki publishing preserves code examples and verifies real navigation fixtu
 
 // Build validates source .md links, flat targets and no cross-page anchors;
 // verify checks the extensionless published targets using that same code parser.
-test("the actual publish script validates source and published navigation", () => {
+test("the actual publish script validates navigation and every terminal setup link", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "relay-wiki-publish-"))
   const destination = path.join(home, "wiki")
   fs.mkdirSync(destination)
@@ -369,6 +368,19 @@ test("the actual publish script validates source and published navigation", () =
     assert.equal(fs.existsSync(path.join(destination, "README.md")), false)
 
     runWikiScript("publish-wiki.py", ["verify", destination], home)
+    const { renderSetupReport } = await import("../../src/setup")
+    const { setupTargets } = await import("../../src/lib/client-setup")
+    for (const target of setupTargets) {
+      const lines = renderSetupReport([{ target, path: "", status: "unchanged" }], "localhost")
+      const [address] = lines.filter((line) => line.startsWith("https://"))
+      const link = /^https:\/\/github\.com\/D0n9X1n\/copilot-relay\/wiki\/(EN-[\w-]+)#([a-z0-9-]+)$/.exec(address)
+      assert(link, `missing project Wiki destination for ${target}`)
+      const page = fs.readFileSync(path.join(destination, `${link[1]}.md`), "utf8")
+      // All CLI link destinations use plain, unique English headings, with no slug punctuation.
+      const headings = [...page.matchAll(/^#{2,3} ([A-Za-z0-9 ]+)\r?$/gm)].map((match) => match[1].toLowerCase().replaceAll(" ", "-"))
+      assert.equal(headings.filter((slug) => slug === link[2]).length, 1, address)
+      assert.ok(page.includes(`](ZH-${link[1].slice(3)})`), `no published Chinese counterpart on ${address}`)
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
@@ -542,7 +554,7 @@ test("both Models guides give the ordered defaults and separate selection from c
   for (const name of ["EN-Models.md", "ZH-Models.md"]) {
     const page = readPage(name)
     assert.match(page, /^models:\r?\n  - gpt-6\.2-astra\r?\n  - claude-opus-5\.5$/m, name)
-    for (const term of ["copilot-relay models select", "copilot-relay setup", "modelPicker", "inferenceModels", "GET /v1/models"]) {
+    for (const term of ["copilot-relay models select", "copilot-relay setup", "modelPicker", "models.list", "GET /v1/models"]) {
       assert(page.includes(term), `${name} needs ${term}`)
     }
   }
@@ -560,6 +572,17 @@ test("the Models and Commands guides name the default and review paging controls
   }
 })
 
+test("the Commands guides distinguish keyboard focus from selection even without color", () => {
+  for (const language of ["EN", "ZH"]) {
+    const models = commandSections(readPage(`${language}-Commands.md`)).get("models")!
+    for (const marker of ["`>`", "`[x]`", "`[ ]`", "`[default]`"]) {
+      assert.ok(models.includes(marker), `${language}: ${marker}`)
+    }
+
+    assert.doesNotMatch(models, /The ID a config key\s+names is bold|选中的 ID 用粗体/)
+  }
+})
+
 test("the picker example in each Models guide labels the ordered IDs without replacing their identity", () => {
   for (const name of ["EN-Models.md", "ZH-Models.md"]) {
     const page = readPage(name)
@@ -570,10 +593,83 @@ test("the picker example in each Models guide labels the ordered IDs without rep
     assert.deepEqual(example.modelPicker, {
       replaceBuiltInOptions: true,
       options: [
-        { model: "gpt-6.2-astra[1m]", label: "GPT-6.2 Astra" },
-        { model: "claude-opus-5.5[1m]", label: "Claude Opus 5.5" },
+        { model: "gpt-6.2-astra[1m]", label: "GPT-6.2 Astra (1M context)", description: "Via Copilot Relay · $8 input / $40 output per 1M tokens" },
+        { model: "claude-opus-5.5[1m]", label: "Claude Opus 5.5 (1M context)", description: "Via Copilot Relay · $4 input / $20 output per 1M tokens" },
       ],
     })
+  }
+})
+
+test("both Models guides give separate working steps for the Claude CLI and Desktop", () => {
+  for (const language of ["EN", "ZH"]) {
+    const page = readPage(`${language}-Models.md`)
+    const cli = page.split("### Claude Code CLI")[1]?.split(/^###? /m)[0] ?? ""
+    for (const term of ["copilot-relay setup claude-code-cli", "/model", "CLAUDE_CONFIG_DIR", "Via Copilot Relay"]) {
+      assert.ok(cli.includes(term), `${language} Claude Code CLI: ${term}`)
+    }
+
+    const desktop = page.split("### Claude Desktop")[1]?.split(/^###? /m)[0] ?? ""
+    for (const term of ["copilot-relay setup claude-code-app", "Ready to import", "~/.copilot-relay/imports/", "Import configuration", "Apply Changes", "Relaunch now", "models.list", "apiKey"]) {
+      assert.ok(desktop.includes(term), `${language} Claude Desktop: ${term}`)
+    }
+  }
+})
+
+test("both setup references distinguish post-apply details from targeted consent and installation", () => {
+  for (const language of ["EN", "ZH"]) {
+    const setup = commandSections(readPage(`${language}-Commands.md`)).get("setup")!
+    assert.ok(setup.includes("`--details`"))
+    assert.ok(setup.includes(`](${language}-Models.md)`))
+    assert.match(setup, /does not install|不会安装/)
+  }
+
+  const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8")
+  const quickStart = readme.split("## Quick start")[1].split("## Everyday commands")[0]
+  for (const language of ["EN", "ZH"]) {
+    assert.ok(quickStart.includes(`](wiki/${language}-Models.md)`))
+  }
+})
+
+test("both command summaries distinguish read-only legacy projection from backed-up conversion", () => {
+  for (const language of ["EN", "ZH"]) {
+    const summary = readPage(`${language}-Commands.md`).split(/^## `start`/m)[0].split("| `completion` |").at(-1)!
+    const lookup = summary.split(/\r?\n\r?\n/).find((text) => text.includes("`auth`") && text.includes("`completion --models`"))
+    assert.ok(lookup, `${language}: read-only command list`)
+    for (const command of ["stop", "status", "models", "usage", "cache"]) {
+      assert.ok(lookup.includes(`\`${command}\``), `${language}: ${command}`)
+    }
+
+    assert.match(lookup, /in memory|在内存中/)
+    assert.match(summary, /back up|备份/)
+    assert.ok(summary.includes(`](${language}-Configuration.md)`))
+  }
+})
+
+test("client status guides distinguish explicit client choices, file evidence and legacy JSON", () => {
+  for (const language of ["EN", "ZH"]) {
+    const status = commandSections(readPage(`${language}-Commands.md`)).get("status")!
+    for (const term of ["`setup`", "`clientSetup`", "`current`", "`stale`", "`unknown`"]) {
+      assert.ok(status.includes(term), `${language} status: ${term}`)
+    }
+
+    assert.match(status, /any byte|任一字节|一个空格/i)
+    assert.match(status, /does not mean.*broken|不代表.*损坏/i)
+    assert.match(status, /Codex CLI/)
+    const models = readPage(`${language}-Models.md`)
+    for (const term of ["**Choose clients**", "**Save only**", "`copilot-relay setup codex-cli`", "`copilot-relay status`"]) {
+      assert.ok(models.includes(term), `${language} Models: ${term}`)
+    }
+  }
+})
+
+test("both Models guides scope picker verification to real clients with synthetic upstream data", () => {
+  for (const language of ["EN", "ZH"]) {
+    const section = readPage(`${language}-Models.md`).split(/^### (?:What was verified|验证范围)\r?$/m)[1] ?? ""
+    for (const term of ["2.1.332", "1.0.119", "Atlas Preview (1M context)", "Birch Standard (200K context)", "1.5×", "beta", "/v1/messages", "/v1/responses"]) {
+      assert.ok(section.includes(term), `${language}: ${term}`)
+    }
+
+    assert.match(section, /not.*billing|不.*计费/)
   }
 })
 
@@ -695,6 +791,7 @@ test("both Copilot app guides give the provider settings that reach a relay rout
       return match[1]
     }
 
+    assert(page.includes("`copilot-relay setup copilot-cli --details`"), `${name} must show how to diagnose provider and session overrides`)
     assert(page.includes(baseUrlRow), `${name} app form must use the /v1 base URL`)
     assert(page.includes(wireApiRow), `${name} app form must choose the Responses wire API`)
 
@@ -734,6 +831,15 @@ test("both Copilot app guides give the provider settings that reach a relay rout
     ]) {
       assert(page.includes(text), `${name} must give ${text}`)
     }
+  }
+})
+
+test("both upgrade guides explain where the first original goes and how to get it back", () => {
+  for (const [page, restore, readOnly] of [["EN-Configuration.md", /restore/i, /read.only/i], ["ZH-Configuration.md", /恢复/, /只读/]] as const) {
+    const body = readPage(page)
+    assert.ok(body.includes("~/.copilot-relay/backups/"), page)
+    assert.match(body, restore)
+    assert.match(body, readOnly)
   }
 })
 

@@ -31,6 +31,54 @@ const context = (models: string[]) => ({
   force: true,
 })
 
+test("missing Codex settings take precedence over model limits; an existing profile names the model", async () => {
+  const original = process.env.CODEX_HOME
+  const unused = path.join(home, "unused-codex")
+  process.env.CODEX_HOME = unused
+  try {
+    const selection = context(["gemini-4-neon"])
+    const catalog = { ...selection.catalog, models: new Map([["gemini-4-neon", { name: "Gemini 4 Neon", supportedEndpoints: ["/chat/completions"] }]]) }
+    const check = () => setup.planClientSetup(["codex-cli", "codex-app"], { ...selection, catalog, force: false })
+    const missing = await check()
+    for (const row of missing.rows) {
+      assert.equal(row.status, "skipped")
+      assert.equal(row.summary, "Codex settings not found.")
+      assert.match(row.action ?? "", /open Codex once/i)
+      assert.doesNotMatch(JSON.stringify(row), /Gemini|responses/i)
+    }
+
+    assert.deepEqual(await setup.applyClientSetup(missing), missing.rows)
+    await assert.rejects(fs.stat(unused), { code: "ENOENT" })
+    await fs.writeFile(unused, "not a directory")
+    assert.equal((await check()).rows[0]?.status, "failed")
+    await fs.unlink(unused)
+    await fs.mkdir(unused)
+    const present = await check()
+    assert.equal(present.rows[0]?.status, "skipped")
+    assert.match(present.rows[0]?.summary ?? "", /Codex can.t use Gemini 4 Neon through this relay/)
+    assert.doesNotMatch(present.rows[0]?.summary ?? "", /upstream|responses|endpoint/i)
+  } finally {
+    process.env.CODEX_HOME = original
+    await fs.rm(unused, { force: true, recursive: true })
+  }
+})
+
+test("a denied client profile is not reported as missing or eligible for force", async (t) => {
+  t.mock.method(fs, "stat", async () => {
+    throw Object.assign(new Error("fixture-private-key"), { code: "EACCES" })
+  })
+  for (const force of [false, true]) {
+    const plan = await setup.planClientSetup(["claude-code-cli", "codex-cli", "copilot-cli"], { ...context(["alpha"]), force })
+    const outcomes = await setup.applyClientSetup(plan)
+    for (const row of outcomes) {
+      assert.equal(row.status, "failed")
+      assert.match(row.summary ?? "", /Cannot read .* settings\./)
+      assert.match(row.action ?? "", /permissions/)
+      assert.doesNotMatch(JSON.stringify(row), /not found|install|fixture-private-key/i)
+    }
+  }
+})
+
 test("one read-only preview applies both Codex targets once and reports excluded IDs", async () => {
   const selection = context(["alpha", "chat-only", "claude-sonnet-5"])
   const plan = await setup.planClientSetup(["codex-app", "codex-cli", "codex-cli"], selection)
@@ -72,7 +120,9 @@ test("Claude CLI skips an unused home unless forced, then previews the eligible 
     await assert.rejects(fs.stat(process.env.CLAUDE_CONFIG_DIR!), { code: "ENOENT" })
     const result = await setup.applyClientSetup(plan)
     assert.equal(result[0]!.status, "applied")
-    assert.deepEqual(JSON.parse(await fs.readFile(result[0]!.path, "utf8")).modelPicker.options, [{ model: "alpha", label: "Alpha" }])
+    assert.deepEqual(JSON.parse(await fs.readFile(result[0]!.path, "utf8")).modelPicker.options, [
+      { model: "alpha", label: "Alpha", description: "Via Copilot Relay" },
+    ])
   } finally {
     Object.assign(process.env, env)
   }

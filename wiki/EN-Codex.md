@@ -1,5 +1,7 @@
 # Codex CLI and the Codex app
 
+[中文](ZH-Codex.md)
+
 The relay serves the OpenAI Responses API at `POST /v1/responses`, the only wire
 API Codex speaks. Codex CLI, the Codex app, and the IDE extension read the same
 `~/.codex/config.toml` and run the same `codex app-server`. Explicit setup writes the eligible subset of the [selected models](EN-Models.md); no ChatGPT sign-in is required.
@@ -10,7 +12,7 @@ shell command and completed, and the app server listed exactly those two models.
 
 ## Set up Codex
 
-Run `copilot-relay setup codex-cli` or `copilot-relay setup codex-app`. They share one configuration. Restart Codex or the app after applying, so it reads the files; restarting the relay never configures Codex. `--force` permits setup before the client has run.
+Run `copilot-relay setup codex-cli` or `copilot-relay setup codex-app`. They share one configuration. Restart Codex or the app after applying, so it reads the files; restarting the relay never configures Codex. With the relay running, open a fresh session and choose the saved model (`/model` in the CLI, the model picker in the app). If setup reports no profile, open the client once or use `--force` to create its configuration; this does not install Codex. For `overridden`, check the active Codex profile for model or provider settings before retrying.
 
 - `~/.copilot-relay/codex-models.json`: eligible plain Copilot IDs in selected order, with friendly catalog names. The first eligible ID becomes the Codex default.
 - In `~/.codex/config.toml`:

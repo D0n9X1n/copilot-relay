@@ -41,7 +41,9 @@ copilot-relay models --help
 | `replay` | 离线重放 debug 捕获 | 无 |
 | `completion` | 打印 shell 补全脚本 | 无 |
 
-`start`、`restart`、`stop`、`auth` 和普通 `models` 可能创建 `config.yaml` 或补齐缺失的默认值。无效文档不会被改写。`models select` 和 `setup` 在核对前读取快照，确认后才保存选择。`status`、`usage`、`cache` 和 `completion --models` 只读配置，不补写文件。`replay` 和 `completion <SHELL>` 不读配置。
+`auth`、`stop`、`status`、普通 `models`、`cache`、`usage` 和 `completion --models` 可以读取 `config.yaml`，但不改写它。遇到支持的旧格式时，它们只在内存中按新格式解读。`replay` 和 `completion <SHELL>` 不读此文件。
+
+`start` 和 `restart` 可以创建文件或补齐缺失的默认值。转换有效的旧配置前会先备份；在 `models select` 或 `setup` 中确认保存时也是如此。仅打开或取消核对界面不会备份或转换，格式无效的文档也不会被改写。备份和恢复方法见[配置说明](ZH-Configuration.md)。
 
 ## `start`
 
@@ -158,7 +160,9 @@ Config
     on restart; the rest hot-reload.
 ```
 
-`status` 将每个目标上次应用的有序列表与当前选择比较：`current`（相同）、`stale`（不同）、`unknown`（无可用记录）。这是提示，不检查运行中的选择器，不测试模型，也不改变退出码。
+每次运行 `status` 都会检查你在 setup 中选过的客户端的设置文件，其他客户端单独列出。“自 setup 后已更改”表示文件与**该客户端**上次经核验的设置有所不同，哪怕只改了一个空格。例如，只为 Codex app 运行 setup，也可能刷新它与 Codex CLI 共用的模型目录，因此 CLI 会显示文件已更改。这不代表有人手动编辑了文件，也不代表客户端已损坏。对于需要导入或手动操作的桌面应用，已准备好文件或操作说明不代表应用已经采用设置；请重新打开应用，检查模型列表。
+
+`status --json` 保留原有 `setup` 提示：`current`（相同）、`stale`（不同）、`unknown`（无可用记录）比较的是记录中的模型列表与当前选择。新增的 `clientSetup` 字段报告选过哪些客户端以及本次检查的依据。旧版 setup 记录不能证明你选过某个客户端。这两项提示均不改变下列退出码。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -196,16 +200,16 @@ copilot-relay setup claude-code-cli codex-app
 copilot-relay setup codex-cli --force   # Codex 尚未运行过也配置
 ```
 
-`[TARGETS]` 可取 `claude-code-cli`、`claude-code-app`、`codex-cli`、`codex-app`、`copilot-cli`、`copilot-app`。显式指定目标仅授权配置这些客户端。既未指定目标也未给出 `--yes` 时，需在终端核对并确认；无人值守调用会拒绝应用。`--yes` 不提示、不发起设备登录，直接应用已保存的选择。列出目标可限制范围；`setup --yes` 授权应用到所有目标。`--force` 允许为尚未运行过的兼容客户端配置，不等于同意全部应用。setup 不启动监听。
+`[TARGETS]` 可取 `claude-code-cli`、`claude-code-app`、`codex-cli`、`codex-app`、`copilot-cli`、`copilot-app`。显式指定目标仅授权配置这些客户端。既未指定目标也未给出 `--yes` 时，需在终端核对并确认；无人值守调用会拒绝应用。`--yes` 不提示、不发起设备登录，直接应用已保存的选择。列出目标可限制范围；`setup --yes` 授权应用到所有目标。`--force` 允许为尚未运行过的兼容客户端配置，不会安装客户端，也不授权其他目标。setup 不启动监听。
 
 | 目标 | 涉及的设置 |
 | --- | --- |
 | Claude Code CLI | `$CLAUDE_CONFIG_DIR/settings.json`（默认 `~/.claude/settings.json`）：中继连接与 `modelPicker`，可用 ID 使用目录标签。 |
-| Claude 桌面版 | `manual`：setup 给出可由客户端或 MDM 应用的公开第三方网关字段。`inferenceModels` 只包含兼容的 Claude 身份；不写私有配置，不编造厂商身份。请重开应用验证。 |
+| Claude Desktop | `manual: Ready to import` 表示私有网关导入文件已准备好，不代表桌面版已加载。请按[桌面版操作步骤](ZH-Models.md)导入；setup 不修改应用的私有配置。 |
 | Codex CLI/app | 共用 `$CODEX_HOME/config.toml`（默认 `~/.codex`）及 `~/.copilot-relay/codex-models.json`，为两个目标只写一次。见 [Codex](ZH-Codex.md)。 |
 | Copilot CLI/app | CLI 提供方设置不等于 app 设置。已配置的 BYOK app 提供方通过 `GET /v1/models` 发现所选列表；如未配置，在应用内添加。见 [Copilot app 与 CLI](ZH-Copilot-App.md)。 |
 
-逐个核对结果：`applied` 表示已写入设置；`unchanged` 表示原本就匹配；`manual` 表示需要按指引到客户端操作；`overridden` 表示有更高优先级的设置；`skipped` 表示未应用（检查安装状态及支持的端点）；`failed` 表示无法安全完成。重试前查看详情中的不兼容模型及是否有文件已写入。不会替换无关提供方。核对设置文件不等于测试正在运行的选择器。
+逐个核对结果：`applied` 表示已写入设置；`unchanged` 表示原本就匹配；`manual` 表示需要按指引到客户端操作；`overridden` 表示有更高优先级的设置；`skipped` 表示未应用（检查是否检测到客户端配置目录，以及是否有兼容端点）；`failed` 表示无法安全完成。选择 **Save and apply** 后，请按结果中的下一步操作，查看该客户端对应的 Wiki 链接。用 `--details` 查看文件路径、具体覆盖项、未纳入的模型 ID 或部分写入信息，检查文件后再重试。两个 Codex 目标的路径和结果一致时合并显示。见[客户端操作说明](ZH-Models.md)。不会替换无关提供方。核对设置文件不等于测试正在运行的选择器。
 
 setup 在输入、配置、认证或目录错误时退出 `1`，有目标或记录写入失败时退出 `2`，否则退出 `0`。零退出码不代表 `manual` 或 `skipped` 的目标已生效。
 
@@ -235,7 +239,7 @@ copilot-relay models --deep --model claude-opus-5.5    # 测试一个模型
 单位为每百万输入/输出 token 的美元（`$8/$40`）；目录只报告倍率时显示每次调用的高级请求数（`1×`），否则为
 `–`。价格按输出价格在所显示的有价行上以对数刻度着色：最便宜的付费价格为绿色，最贵的为红色，中间的为
 琥珀色和橙色，免费的（`$0/$0`）为绿色；倍率，或没有可比价格的列表，不着色。橙色需要 256 色终端；
-16 色终端上分为绿、黄、红三段。选中的 ID 用粗体，窗口不小于 1M 时标 `[1m]`。SELECTED 标出顺序与默认项。`--all` 也列出非聊天条目，用 NOTE 中的 `!` 标注原因。较长的说明放在该行下方，ID 和原因均不截断。
+16 色终端上分为绿、黄、红三段。选中的 ID 用绿色，纯文本也用 SELECTED 列标明顺序。窗口不小于 1M 时标 `[1m]`。SELECTED 标出顺序与默认项。`--all` 也列出非聊天条目，用 NOTE 中的 `!` 标注原因。较长的说明放在该行下方，ID 和原因均不截断。
 终端不支持 Unicode 时标记为 ASCII：`<` 代替 `◀`，`x` 代替 `×`，`-` 代替 `–`。
 列表不验证模型能否工作。
 令牌缓存提示输出到 stderr，因此 stdout 只有结果。
@@ -274,9 +278,9 @@ Copilot chat models · 4 of 6
 
 ### `models select [ids...]`
 
-`[IDS]` 是准确的目录 ID，默认项在首位。没有终端时至少提供一个：`copilot-relay models select gpt-6.2-astra claude-opus-5.5` 替换中继的选择，**不写客户端**。加 `--apply` 还会应用到支持的客户端；若只要部分目标，先只保存，再用 `setup` 明确指定目标。选择需要可用的目录；无人值守时还需缓存凭据。ID 不可用或重复时，在写设置前报错。
+`[IDS]` 是准确的目录 ID，默认项在首位。没有终端时至少提供一个：`copilot-relay models select gpt-6.2-astra claude-opus-5.5` 替换中继的选择，**不写客户端**。加 `--apply` 会同时应用到支持的客户端，配合 `--details` 可查看应用后的诊断。若只要部分目标，先只保存，再用 `setup` 明确指定目标。选择需要可用的目录；无人值守时还需缓存凭据。ID 不可用或重复时，在写设置前报错。
 
-在终端用上下键移动、空格切换选中状态、`/` 筛选；筛选不会丢弃已选项。`[default]` 标记列表首项。将光标移到另一个已勾选的模型并按 `d`，即可将其设为默认，两项均保持勾选。按 Enter 核对顺序、增减项及各客户端的计划；详情超出一屏时，用 `PgUp` 和 `PgDn` 翻页查看。如果移除了原默认项且还有多项可选，先选新默认模型。随后选择 **Save only**（只保存）、**Save and apply**（保存并应用）、**Back**（返回）或 **Choose clients**（选择客户端）。保存前按 Ctrl+C 可取消。setup 使用相同的核对流程。输入、认证、目录或保存冲突错误退出 `1`；保存后有客户端应用或记录写入失败，退出 `2`。重试前请逐个检查结果。
+在终端用上下键移动、空格切换选中状态、`/` 筛选；筛选不会丢弃已选项。`>` 表示键盘焦点，并不等于选中。`[x]` 表示已选（开启样式时为绿色），`[ ]` 表示未选。`[default]` 标记列表首项。将光标移到另一个已勾选的模型并按 `d`，即可将其设为默认，两项均保持勾选。按 Enter 核对顺序、增减项及各客户端的计划；详情超出一屏时，用 `PgUp` 和 `PgDn` 翻页查看。如果移除了原默认项且还有多项可选，先选新默认模型。随后选择 **Save only**（只保存）、**Save and apply**（保存并应用）、**Back**（返回）或 **Choose clients**（选择客户端）。保存前按 Ctrl+C 可取消。setup 使用相同的核对流程。输入、认证、目录或保存冲突错误退出 `1`；保存后有客户端应用或记录写入失败，退出 `2`。重试前请逐个检查结果。
 
 ## `usage`
 

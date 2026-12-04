@@ -1,5 +1,7 @@
 # GitHub Copilot app and Copilot CLI
 
+[中文](ZH-Copilot-App.md)
+
 The GitHub Copilot app and Copilot CLI can use a custom model provider, a preview
 feature GitHub calls bring your own key (BYOK). The relay advertises your ordered selection through `GET /v1/models`. Forwarded usage appears in its logs and in `copilot-relay cache`.
 
@@ -31,9 +33,9 @@ With the Responses wire API, the relay passes GPT requests through to Copilot
 `/responses` and translates Claude requests to native Messages, as it does for
 Codex; see [Codex](EN-Codex.md).
 
-## Set up the Copilot app
+## Copilot app
 
-Open **Settings → Model providers**, add a provider, and fill it in:
+Run `copilot-relay setup copilot-app --details` to see which wire API to use for each selected ID. In the app, open **Settings → Model providers**, add a provider, and fill it in:
 
 | Field | Value |
 | --- | --- |
@@ -58,11 +60,13 @@ The relay logs them at startup, on its `Model token limits` lines, and
 [Configuration](EN-Configuration.md) explains them and why output needs room
 within the total context.
 
-`copilot-relay setup copilot-app` reports `manual` and gives the compatible wire APIs and IDs. It does not write private app storage or operating-system credentials. `start` never configures either Copilot client.
+`copilot-relay setup copilot-app` reports `manual` because the provider must be saved in the app. It does not write private app storage or operating-system credentials. `start` never configures either Copilot client.
 
 ## Set up Copilot CLI
 
-Run `copilot-relay setup copilot-cli` to configure the relay as a provider with eligible named models, preserving unrelated providers. Existing provider environment variables can override the file; check the setup result. The default file is `$COPILOT_HOME/providers.json` (`~/.copilot/providers.json`); `COPILOT_PROVIDERS_CONFIG` selects an explicit file. Setup adds or updates only its owned provider/model entries. It assigns a Responses provider to models usable on that wire API and an Anthropic provider to eligible Messages-only models, using the catalog name when available. With a conflicting `COPILOT_PROVIDER_BASE_URL` and no explicit providers file, the result is `overridden`, not a successful write.
+Run `copilot-relay setup copilot-cli` to configure the relay as a provider with eligible named models, preserving unrelated providers. Existing provider environment variables can override the file; check the setup result. The default file is `$COPILOT_HOME/providers.json` (`~/.copilot/providers.json`); `COPILOT_PROVIDERS_CONFIG` selects an explicit file. Setup adds or updates only its owned provider/model entries. It assigns a Responses provider to models usable on that wire API and an Anthropic provider to eligible Messages-only models, using the catalog name when available. If the result is `overridden`, use `copilot-relay setup copilot-cli --details` to identify the override. `COPILOT_PROVIDER_BASE_URL` takes precedence unless you explicitly select a providers file: unset it or set `COPILOT_PROVIDERS_CONFIG` to the intended file before retrying. `COPILOT_MODEL` selects the session model; unset it or use `/model` to switch.
+
+Restart Copilot CLI, enter `/model`, and choose the model under the relay provider rather than a built-in model with the same name.
 
 For a manual shell-specific alternative, in zsh or bash:
 

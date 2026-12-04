@@ -1,11 +1,10 @@
 // `copilot-relay restart`: stop stale local relay processes, then start normally.
 import { defineCommand } from "citty"
 
-import { readAppConfig } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
 import { cleanupLogs, log, setLogLevel } from "~/lib/log"
 import { stopExistingRelay } from "~/lib/lifecycle"
-import { startRelay } from "./start"
+import { readStartupConfig, startRelay } from "./start"
 import { describeStopped } from "./stop"
 
 export const restart = defineCommand({
@@ -14,7 +13,7 @@ export const restart = defineCommand({
     description: "Stop any existing copilot-relay instance and start a new one.",
   },
   async run() {
-    const appConfig = await readAppConfig()
+    const appConfig = await readStartupConfig()
     setLogLevel(appConfig.logLevel)
     await cleanupLogs(appConfig.logRetentionDays)
 

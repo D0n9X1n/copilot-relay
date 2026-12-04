@@ -5,19 +5,19 @@
   <circle cx="20" cy="17" r="6" fill="#ff5f57"/><circle cx="40" cy="17" r="6" fill="#febc2e"/><circle cx="60" cy="17" r="6" fill="#28c840"/>
   <text x="331" y="21" text-anchor="middle" fill="#8b949e" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">copilot-relay models</text>
   <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="#e6edf3" xml:space="preserve">
-    <text x="20" y="54"><tspan font-weight="bold">$</tspan> copilot-relay models</text>
-    <text x="20" y="73"></text>
-    <text x="20" y="92">  <tspan font-weight="bold">MODEL</tspan>              <tspan font-weight="bold">NAME</tspan>                    <tspan font-weight="bold">COST</tspan>    <tspan font-weight="bold">CONTEXT</tspan>  <tspan font-weight="bold">SELECTED</tspan></text>
-    <text x="20" y="111">  claude-haiku-5.5   <tspan fill="#6e7681">Claude Haiku 5.5</tspan>   <tspan fill="#2a9d4a">$0.1/$0.5</tspan>       200K</text>
-    <text x="20" y="130">  <tspan font-weight="bold">claude-opus-5.5</tspan>    <tspan fill="#6e7681">Claude Opus 5.5</tspan>       <tspan fill="#c55c21">$4/$20</tspan>    1M [1m]  ◀ 2 selected</text>
-    <text x="20" y="149">  claude-sonnet-5.5  <tspan fill="#6e7681">Claude Sonnet 5.5</tspan>     <tspan fill="#ad7806">$2/$10</tspan>    1M [1m]</text>
-    <text x="20" y="168">  gpt-4.1            <tspan fill="#6e7681">GPT-4.1</tspan>                <tspan fill="#2a9d4a">$0/$0</tspan>       128K</text>
-    <text x="20" y="187">  gpt-5.3-codex      <tspan fill="#6e7681">GPT-5.3 Codex</tspan>      <tspan fill="#b96b13">$1.75/$14</tspan>       400K</text>
-    <text x="20" y="206">  gpt-6-luna         <tspan fill="#6e7681">GPT-6 Luna</tspan>         <tspan fill="#2a9d4a">$0.1/$0.5</tspan>       400K</text>
-    <text x="20" y="225">  gpt-6.1-terra      <tspan fill="#6e7681">GPT-6.1 Terra</tspan>          <tspan fill="#8f830e">$1/$5</tspan>       400K</text>
-    <text x="20" y="244">  <tspan font-weight="bold">gpt-6.2-astra</tspan>      <tspan fill="#6e7681">GPT-6.2 Astra</tspan>         <tspan fill="#d73a3a">$8/$40</tspan>  1.1M [1m]  ◀ 1 default</text>
-    <text x="20" y="263">  grok-4.7           <tspan fill="#6e7681">Grok 4.7</tspan>               <tspan fill="#978109">$2/$6</tspan>       500K</text>
-    <text x="20" y="282"></text>
-    <text x="20" y="301">Choose models and their default with copilot-relay models select.</text>
+    <text x="20" y="54" style="white-space: pre"><tspan font-weight="bold">$</tspan> copilot-relay models</text>
+    <text x="20" y="73" style="white-space: pre"></text>
+    <text x="20" y="92" style="white-space: pre">  <tspan font-weight="bold">MODEL</tspan>              <tspan font-weight="bold">NAME</tspan>                    <tspan font-weight="bold">COST</tspan>    <tspan font-weight="bold">CONTEXT</tspan>  <tspan font-weight="bold">SELECTED</tspan></text>
+    <text x="20" y="111" style="white-space: pre">  claude-haiku-5.5   <tspan fill="#6e7681">Claude Haiku 5.5</tspan>   <tspan fill="#2a9d4a">$0.1/$0.5</tspan>       200K</text>
+    <text x="20" y="130" style="white-space: pre">  <tspan fill="#3fb950">claude-opus-5.5</tspan>    <tspan fill="#6e7681">Claude Opus 5.5</tspan>       <tspan fill="#c55c21">$4/$20</tspan>    1M [1m]  <tspan fill="#3fb950">◀ 2 selected</tspan></text>
+    <text x="20" y="149" style="white-space: pre">  claude-sonnet-5.5  <tspan fill="#6e7681">Claude Sonnet 5.5</tspan>     <tspan fill="#ad7806">$2/$10</tspan>    1M [1m]</text>
+    <text x="20" y="168" style="white-space: pre">  gpt-4.1            <tspan fill="#6e7681">GPT-4.1</tspan>                <tspan fill="#2a9d4a">$0/$0</tspan>       128K</text>
+    <text x="20" y="187" style="white-space: pre">  gpt-5.3-codex      <tspan fill="#6e7681">GPT-5.3 Codex</tspan>      <tspan fill="#b96b13">$1.75/$14</tspan>       400K</text>
+    <text x="20" y="206" style="white-space: pre">  gpt-6-luna         <tspan fill="#6e7681">GPT-6 Luna</tspan>         <tspan fill="#2a9d4a">$0.1/$0.5</tspan>       400K</text>
+    <text x="20" y="225" style="white-space: pre">  gpt-6.1-terra      <tspan fill="#6e7681">GPT-6.1 Terra</tspan>          <tspan fill="#8f830e">$1/$5</tspan>       400K</text>
+    <text x="20" y="244" style="white-space: pre">  <tspan fill="#3fb950">gpt-6.2-astra</tspan>      <tspan fill="#6e7681">GPT-6.2 Astra</tspan>         <tspan fill="#d73a3a">$8/$40</tspan>  1.1M [1m]  <tspan fill="#3fb950">◀ 1 default</tspan></text>
+    <text x="20" y="263" style="white-space: pre">  grok-4.7           <tspan fill="#6e7681">Grok 4.7</tspan>               <tspan fill="#978109">$2/$6</tspan>       500K</text>
+    <text x="20" y="282" style="white-space: pre"></text>
+    <text x="20" y="301" style="white-space: pre"><tspan font-style="italic">Choose models and their default with </tspan><tspan font-weight="bold">copilot-relay models select</tspan>.</text>
   </g>
 </svg>

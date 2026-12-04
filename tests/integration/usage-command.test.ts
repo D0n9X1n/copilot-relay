@@ -304,11 +304,11 @@ const writeConfig = async (t: TestContext, lines: Array<string>): Promise<void> 
 // Why: behind a proxy the usage request must go through upstreamProxy, like every other
 // GitHub call. run() checks that nothing under the home directory changed: reading the config
 // neither completes nor rewrites it, and no log file appears.
-test("usage sends its request through upstreamProxy and still writes no file", async (t) => {
+test("usage reads the proxy from an old config without writing any file", async (t) => {
   await storeToken()
   const proxy = await startRecordingProxy()
   t.after(() => proxy.close())
-  await writeConfig(t, [`upstreamProxy: ${proxy.url.replace("http://", "http://usage-user:usage-pass@")}`])
+  await writeConfig(t, ["gpt_model: gpt-fixture", `upstreamProxy: ${proxy.url.replace("http://", "http://usage-user:usage-pass@")}`])
 
   const result = await run(["usage"], "quota")
 

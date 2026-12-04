@@ -17,7 +17,7 @@ import { getCachedCopilotModel } from "~/copilot/models"
 import { validateUpstream } from "~/lib/preflight"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
 import { runtimeState } from "~/lib/state"
-import { terminalText } from "~/lib/terminal"
+import { printableCell, terminalText } from "~/lib/terminal"
 import { loadedTokenizers, preloadTokenizers } from "~/lib/tokenizer"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { appVersion } from "~/lib/version"
@@ -93,8 +93,17 @@ export const exposedConfigWarning = (
   )
 }
 
+export const readStartupConfig = (): Promise<AppConfig> => readAppConfig((backup, config) => {
+  registerLogSecret(config.apiKey)
+  console.error([
+    "Converted config.yaml. Original saved at:",
+    printableCell(backup),
+    "To restore, stop the relay and copy this file back to config.yaml.",
+  ].join("\n"))
+})
+
 export async function startRelay(appConfig?: AppConfig): Promise<void> {
-  appConfig ??= await readAppConfig()
+  appConfig ??= await readStartupConfig()
   appConfig = {
     ...appConfig,
     thinkEffort: normalizeThinkEffort(appConfig.thinkEffort) ?? defaultReasoningEffort,

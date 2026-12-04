@@ -9,7 +9,21 @@ import { testHomeEnv } from "../fixtures/test-home.mjs"
 const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-lifecycle-"))
 Object.assign(process.env, testHomeEnv(tempHome))
 
-const { isRelayStartProcess } = await import("../../src/lib/lifecycle")
+const { isRelayStartProcess, writeRelayPidFile } = await import("../../src/lib/lifecycle")
+const { ensurePaths, paths } = await import("../../src/lib/paths")
+
+for (const [name, create] of [["credential setup", ensurePaths], ["pid file setup", () => writeRelayPidFile({ host: "127.0.0.1", port: 4142 })]] as const) {
+  test(`${name} creates an owner-only relay folder even with a group-sharing umask`, { skip: process.platform === "win32" }, async () => {
+    const previous = process.umask(0o002)
+    try {
+      await create()
+      assert.equal((await fs.stat(paths.appDir)).mode & 0o777, 0o700)
+    } finally {
+      process.umask(previous)
+      await fs.rm(paths.appDir, { recursive: true, force: true })
+    }
+  })
+}
 
 test.after(async () => {
   await fs.rm(tempHome, { recursive: true, force: true })

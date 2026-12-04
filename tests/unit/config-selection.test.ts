@@ -145,23 +145,56 @@ test("a config rejects ambiguous YAML, controls and duplicate canonical IDs with
   }
 })
 
-test("all removed key spellings and line numbers are reported without values or migration", async () => {
-  const oldKeys = ["gptModel", "gpt_model", "opusModel", "opus_model", "claudeSetup", "claude_setup", "codexSetup", "codex_setup"]
-  const original = ["# header", "models: [unsupported]", ...oldKeys.map((key) => `${key}: PRIVATE_CONFIG_SENTINEL`)].join("\r\n")
-  await writeConfig(original)
-  for (const read of [config.readAppConfig, config.readSelectionDocument, config.readExistingAppConfig]) {
-    await assert.rejects(read(), (error: Error) => {
-      for (const [index, key] of oldKeys.entries()) {
-        assert.match(error.message, new RegExp(`${key} \\(line ${index + 3}\\)`))
-      }
+test("both old spellings project the historical slots and flags without touching the file", async () => {
+  for (const [gpt, opus, claude, codex] of [["gptModel", "opusModel", "claudeSetup", "codexSetup"], ["gpt_model", "opus_model", "claude_setup", "codex_setup"]]) {
+    for (const [slots, expected] of [
+      [[], ["gpt-6.2-astra", "claude-opus-5.5"]],
+      [[`${opus}: ' New-Opus[1M] '`], ["gpt-6.2-astra", "new-opus"]],
+      [[`${gpt}: NEW-GPT`], ["new-gpt", "claude-opus-5.5"]],
+      [[`${opus}: FIRST[1m]`, `${gpt}: first`], ["first"]],
+      [[`${opus}: second`, `${gpt}: first`], ["first", "second"]],
+    ]) {
+      const original = [...slots, `${claude}: 'TRUE' # retired`, `${codex}: FaLsE`, "port: 4901", "api_key: private-local-key-value", "host: localhost", "upstream_proxy: env"].join("\r\n")
+      await writeConfig(original)
+      const document = await config.readSelectionDocument()
+      assert.deepEqual(document.config.models, expected)
+      assert.deepEqual(await config.readExistingAppConfig(), document.config)
+      assert.equal(document.config.port, 4901)
+      assert.equal(document.config.apiKey, "private-local-key-value")
+      assert.equal(document.config.host, "localhost")
+      assert.equal(document.config.upstreamProxy, "env")
+      assert.equal(document.snapshot.raw, original)
+      assert.deepEqual((await config.readSelectionDocument()).snapshot, document.snapshot)
+      assert.deepEqual(await fs.readdir(paths.appDir), ["config.yaml"])
+    }
+  }
+})
 
-      assert.match(error.message, /move .*aside/i)
-      assert.match(error.message, /copilot-relay setup/)
-      assert.match(error.message, /edit .*manually|manually edit/i)
-      assert.doesNotMatch(error.message, /PRIVATE_CONFIG_SENTINEL/)
-      return true
-    })
-    assert.equal(await readConfig(), original)
+test("ambiguous old keys, invalid slots and invalid retained values fail before any backup", async () => {
+  for (const [body, reason] of [
+    ["gptModel: one\ngpt_model: two", /Duplicate config key on line 2/],
+    ["codex_setup: true\ncodexSetup: false", /Duplicate config key on line 2/],
+    ["models:\n  - one\nopus_model: two", /models.*old|old.*models/i],
+    ["opusModel: okay\ngpt_model: 'okay\\bad'", /Invalid gpt_model.*line 2/],
+    ["gptModel: one\nopus_model: 'one\t'", /Invalid (opus_model|opusModel|models)/],
+    ["gptModel: ''", /Invalid (gptModel|models)/],
+    ["claudeSetup: true\nport: 65536", /Invalid port/],
+    ["codexSetup: false\napi_key: short", /Invalid apiKey/],
+    ["opus_model: one\nupstreamProxy: ftp://invalid", /Invalid upstreamProxy/],
+    ["opus_model: one\nport: 4901\nport: 4901", /Duplicate config key on line 3/],
+    ...["codexSetup", "codex_setup", "claudeSetup", "claude_setup"].flatMap((key) =>
+      ["", "yes", "no", "0", "1", "PRIVATE_CONFIG_SENTINEL"].map((value) => [`${key}: ${value}`, /expected true or false/] as const)),
+  ] as const) {
+    await writeConfig(body)
+    for (const read of [config.readAppConfig, config.readSelectionDocument, config.readExistingAppConfig]) {
+      await assert.rejects(read(), (error: Error) => {
+        assert.match(error.message, reason)
+        assert.doesNotMatch(error.message, /PRIVATE_CONFIG_SENTINEL|move .*aside/i)
+        return true
+      })
+      assert.equal(await readConfig(), body)
+      assert.deepEqual(await fs.readdir(paths.appDir), ["config.yaml"])
+    }
   }
 })
 
@@ -233,13 +266,12 @@ for (const [label, heading] of [["first key", ""], ["first comment", "# user's l
   })
 }
 
-test("a retired key after a leading BOM is diagnosed on line one without writing", async () => {
-  const original = "﻿gpt_model: PRIVATE_SENTINEL\r\n# comment\r\nclaudeSetup: PRIVATE_SENTINEL"
+test("a malformed setup flag after a BOM names the invalid key without its value", async () => {
+  const original = "﻿gpt_model: valid\r\n# comment\r\nclaudeSetup: PRIVATE_SENTINEL"
   await writeConfig(original)
-  await assert.rejects(config.readAppConfig(), (error: Error) => {
-    assert.ok(error instanceof config.RemovedConfigKeysError)
-    assert.match(error.message, /gpt_model \(line 1\)/)
-    assert.match(error.message, /claudeSetup \(line 3\)/)
+  await assert.rejects(config.readSelectionDocument(), (error: Error) => {
+    assert.ok(error instanceof config.ConfigValidationError)
+    assert.match(error.message, /Invalid claudeSetup: expected true or false/)
     assert.doesNotMatch(error.message, /PRIVATE_SENTINEL/)
     return true
   })
@@ -253,4 +285,67 @@ test("only one initial BOM is ignored; any subsequent BOM or control rejects the
     await assert.rejects(config.readSelectionDocument(), new RegExp(`Invalid config text on line ${line}`))
     assert.deepEqual(await fs.readFile(paths.configPath), Buffer.from(original))
   }
+})
+
+test("saving a legacy selection backs up the exact bytes and edits only the old fields", async () => {
+  const apiKey = "private-config-key-fixture"
+  const upstreamProxy = "http://proxy-user:fixture-pass@proxy.invalid:3128"
+  const original = `﻿opusModel: ONE[1m] # model note\r\ngpt_model: one\r\nclaude_setup: 'TRUE' # my note\r\ncustom_hint: 'kept # literally'\r\nport: 4901 # local\r\nhost: localhost\r\napi_key: ${apiKey}\r\nupstream_proxy: '${upstreamProxy}' # outbound\r\ncodexSetup: false`
+  await writeConfig(original)
+  const document = await config.readSelectionDocument()
+  const backup = await config.writeModelSelection(document, ["two", "one"])
+  assert.ok(backup)
+  assert.equal(await fs.readFile(backup, "utf8"), original)
+  const saved = await readConfig()
+  assert.ok(saved.startsWith("﻿"))
+  assert.ok(!saved.endsWith("\n"))
+  assert.match(saved, /# model note\r\n/)
+  assert.match(saved, /# my note\r\ncustom_hint: 'kept # literally'\r\nport: 4901 # local/)
+  assert.match(saved, /models:\r\n  - two\r\n  - one/)
+  assert.doesNotMatch(saved, /(?<!\r)\n|opusModel:|gpt_model:|claude_setup:|codexSetup:|apiKey:/)
+  const committed = await config.readExistingAppConfig()
+  assert.deepEqual(committed, { ...document.config, models: ["two", "one"], port: 4901, host: "localhost", apiKey, upstreamProxy })
+  assert.ok(saved.includes(`host: localhost\r\napi_key: ${apiKey}\r\nupstream_proxy: '${upstreamProxy}' # outbound`))
+  assert.equal(await config.writeModelSelection(await config.readSelectionDocument(), ["two", "one"]), undefined)
+})
+
+test("an invalid new selection or stale legacy preview cannot leave a backup", async () => {
+  await writeConfig("opusModel: old\n")
+  const document = await config.readSelectionDocument()
+  await assert.rejects(config.writeModelSelection(document, ["invalid id"]), /Invalid models/)
+  await writeConfig("opusModel: changed\n")
+  await assert.rejects(config.writeModelSelection(document, ["new"]), FileConflictError)
+  assert.equal(await readConfig(), "opusModel: changed\n")
+  assert.deepEqual(await fs.readdir(paths.appDir), ["config.yaml"])
+})
+
+test("startup converts a symlink target without exposing its key in the backup announcement", async (t) => {
+  const key = "private-config-key-fixture"
+  const target = path.join(paths.appDir, key)
+  const original = `gpt_model: one\napi_key: ${key}\n`
+  await fs.mkdir(paths.appDir)
+  await fs.writeFile(target, original)
+  try {
+    await fs.symlink(target, paths.configPath, "file")
+  } catch (error) {
+    if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
+      t.skip("Windows host does not permit file symlinks")
+      return
+    }
+
+    throw error
+  }
+
+  const { readStartupConfig } = await import("../../src/start")
+  const notices: string[] = []
+  t.mock.method(console, "error", (line: string) => notices.push(line))
+  const started = await readStartupConfig()
+  assert.deepEqual(started.models, ["one", "claude-opus-5.5"])
+  assert.equal(await fs.readlink(paths.configPath), target)
+  assert.match(await fs.readFile(target, "utf8"), /^models:\n  - one/m)
+  assert.deepEqual(await readStartupConfig(), started)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /^.{1,80}\n[^\n]*backups[/\\]/)
+  assert.match(notices[0], /\nTo restore, stop the relay and copy this file back to config\.yaml\.$/)
+  assert.ok(!notices[0].includes(key))
 })

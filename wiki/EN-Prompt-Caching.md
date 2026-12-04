@@ -158,8 +158,7 @@ copilot-relay cache --json               # an array of rows, for scripts
 
 The summary starts with the selected `models` in configuration order, then lists other IDs
 observed in the window, including models no longer selected. `--model` filters both groups.
-Without a config file it uses the factory selection without creating a file. If the file is
-invalid or uses removed keys, a warning goes to stderr and only observed rows are shown.
+Without a config file it uses the factory selection without creating a file. It can read a valid two-model configuration without upgrading it. If the file is invalid, a warning goes to stderr and only observed rows are shown.
 Hourly and daily trends contain actual observations only, never empty time buckets.
 
 Example with illustrative counters, not a benchmark:

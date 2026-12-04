@@ -8,6 +8,7 @@ import {
   searchModels,
   type ListedModel,
 } from "../../src/lib/model-listing"
+import { registerLogSecret } from "../../src/lib/log"
 import { displayWidth } from "../../src/lib/terminal"
 
 // The relevant part of a live catalog: the display names come from Copilot.
@@ -268,10 +269,52 @@ test("COST falls back to three bands on 16 colors and is plain with color off", 
   assert.ok(renderModelRows(priced, false, true).every((line) => !line.includes("\u001b")))
 })
 
-test("the configured model's ID is bold and the header names are bold", () => {
-  const lines = renderModelRows(priced, 24, true)
+test("green identifies the selected ID and its position, not a duplicate name or price", () => {
+  const models: ListedModel[] = [
+    { id: "alpha", name: "alpha", price: { input: 5, output: 10 }, selected: 1 },
+    { id: "beta", price: { input: 0, output: 0 } },
+  ]
+  const colored = renderModelRows(models, true, true)
+  assert.deepEqual(colored.map(stripVTControlCharacters), renderModelRows(models, false, true))
+  assert.match(colored[0], /^ {2}\u001b\[1mMODEL\u001b\[22m/)
+  assert.match(colored[1], /^ {2}\u001b\[32malpha\u001b\[0m +\u001b\[90malpha\u001b\[0m +\u001b\[31m\$5\/\$10\u001b\[0m +– +\u001b\[32m◀ 1 default\u001b\[0m$/)
+  assert.match(colored[2], /^ {2}beta +\u001b\[32m\$0\/\$0\u001b\[0m +–$/)
+})
 
-  assert.match(lines[0], /^ {2}\u001b\[1mMODEL\u001b\[22m/)
-  assert.ok(lines.some((line) => line.startsWith("  \u001b[1mclaude-opus-5.5\u001b[22m")))
-  assert.ok(lines.some((line) => line.startsWith("  claude-sonnet-5.5 ")))
+test("selection notes beneath a long ID retain selection or warning tones", () => {
+  const models = [{ id: "z".repeat(65), selected: 2 }, { id: "y", unusable: "Policy conflict" }]
+  const colored = renderModelRows(models, true, false)
+  assert.deepEqual(colored.map(stripVTControlCharacters), renderModelRows(models, false, false))
+  assert.ok(colored.includes("    \u001b[32m< 2 selected\u001b[0m"))
+  assert.ok(colored.includes("    \u001b[33m! policy conflict\u001b[0m"))
+})
+
+test("selector guidance scrubs warnings before styling and sets the command apart from its hint", () => {
+  const selected = ["\u001b[35mmissing\u202e"]
+  const lines = renderSelectionGuide(selected, [], true)
+  assert.deepEqual(lines, [
+    "\u001b[33mWarning: missing is not advertised by upstream.\u001b[0m",
+    "\u001b[3mChoose models and their default with \u001b[23m\u001b[1mcopilot-relay models select\u001b[22m.",
+  ])
+  assert.deepEqual(lines.map(stripVTControlCharacters), renderSelectionGuide(selected, []))
+})
+
+test("a selected but unusable model keeps a green selection and a separate yellow warning", () => {
+  for (const id of ["alpha", "a".repeat(60)]) {
+    const models = [{ id, selected: 1, unusable: "Policy\u001b[35m conflict\u202e" }]
+    const colored = renderModelRows(models, true, true)
+    assert.deepEqual(colored.map(stripVTControlCharacters), renderModelRows(models, false, true))
+    assert.ok(colored.some((line) => line.endsWith("\u001b[32m◀ 1 default\u001b[0m  \u001b[33m! policy conflict\u001b[0m")))
+  }
+})
+
+test("styling never restores a secret crossing the selection and warning runs", () => {
+  const secret = "selected  ! private reason"
+  registerLogSecret(secret)
+  const models = [{ id: "alpha", selected: 2, unusable: "Private reason" }]
+  for (const color of [false, true]) {
+    const line = stripVTControlCharacters(renderModelRows(models, color, true)[1])
+    assert.match(line, /^ {2}alpha +– +– +◀ 2 \[redacted\]$/)
+    assert.ok(!line.includes(secret))
+  }
 })

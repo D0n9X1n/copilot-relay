@@ -1,11 +1,14 @@
 // Human-readable catalog rows and selection guidance; no inference requests.
 import {
+  boldText,
   colorText,
   columnWidths,
   displayWidth,
   formatTokens,
+  italicText,
   mark,
   priceRamp,
+  printableCell,
   rampShade,
   renderTable,
   unicodeEnabled,
@@ -136,18 +139,20 @@ const lineWidth = 80
 const indent = 2
 const gutter = 2
 
-const noteOf = (model: ListedModel, unicode: boolean): string => {
-  const parts: string[] = []
-
+const noteOf = (model: ListedModel, unicode: boolean, color = false): string => {
+  const parts: Array<{ text: string; tone: "good" | "warning" }> = []
   if (model.selected !== undefined) {
-    parts.push(`${unicode ? "◀" : "<"} ${model.selected} ${model.selected === 1 ? "default" : "selected"}`)
+    parts.push({ text: `${unicode ? "◀" : "<"} ${model.selected} ${model.selected === 1 ? "default" : "selected"}`, tone: "good" })
   }
 
   if (model.unusable !== undefined) {
-    parts.push(`${mark("warn", unicode)} ${lowerFirst(model.unusable)}`)
+    parts.push({ text: printableCell(`${mark("warn", unicode)} ${lowerFirst(model.unusable)}`).trimEnd(), tone: "warning" })
   }
 
-  return parts.join("  ")
+  const text = parts.map((part) => part.text).join("  ")
+  const safe = printableCell(text)
+  // A redaction crossing the separator invalidates the run boundaries. Show it unstyled.
+  return color && text === safe ? parts.map((part) => colorText(part.text, part.tone, color)).join("  ") : safe
 }
 
 const widthOf = (columns: Array<TableColumn<ListedModel>>, models: ListedModel[]): number => {
@@ -183,23 +188,25 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
   }
 
   const fixed: Array<TableColumn<ListedModel>> = [
-    { header: "MODEL", align: "left", cell: (model) => model.id, bold: (model) => model.selected !== undefined },
+    { header: "MODEL", align: "left", cell: (model) => model.id, tone: (model) => model.selected !== undefined ? "good" : undefined },
     { header: "COST", align: "right", cell: (model) => costOf(model, unicode), tone: costShade },
     { header: "CONTEXT", align: "right", cell: (model) => contextOf(model, unicode) },
   ]
   const anyUnusable = models.some((model) => model.unusable !== undefined)
   const room = lineWidth - widthOf(fixed, models) - gutter
-  const inline = (model: ListedModel): boolean => displayWidth(noteOf(model, unicode)) <= room
+  const inline = (note: string): boolean => displayWidth(note) <= room
   const columns = [...fixed]
 
   // SELECTED when the column holds only selection positions; NOTE once it also explains a mark. It is left out when
   // every note prints under its row.
-  if (models.some((model) => noteOf(model, unicode) !== "" && inline(model))) {
+  if (models.map((model) => noteOf(model, unicode)).some((note) => note !== "" && inline(note))) {
     columns.push({
       header: anyUnusable ? "NOTE" : "SELECTED",
       align: "left",
-      cell: (model) => inline(model) ? noteOf(model, unicode) : "",
-      tone: (model) => model.unusable === undefined ? undefined : "warning",
+      cell: (model) => {
+        const note = noteOf(model, unicode)
+        return inline(note) ? note : ""
+      },
     })
   }
 
@@ -216,10 +223,13 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
   for (const [index, row] of rows.entries()) {
     const model = models[index]
     const note = noteOf(model, unicode)
-    lines.push(row)
-
-    if (note !== "" && !inline(model)) {
-      lines.push(noteIndent + (model.unusable === undefined ? note : colorText(note, "warning", colored)))
+    if (!note) {
+      lines.push(row)
+    } else if (inline(note)) {
+      // NOTE is the last column. Replace only this exact suffix, never an identical ID or name.
+      lines.push(row.slice(0, -note.length) + noteOf(model, unicode, colored))
+    } else {
+      lines.push(row, noteIndent + noteOf(model, unicode, colored))
     }
   }
 
@@ -231,17 +241,17 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
   return lines
 }
 
-export const renderSelectionGuide = (selected: readonly string[], listed: ListedModel[]): string[] => {
+export const renderSelectionGuide = (selected: readonly string[], listed: ListedModel[], color = false): string[] => {
   const lines: string[] = []
   for (const id of selected) {
     const model = listed.find((row) => row.id === id)
     if (!model) {
-      lines.push(`Warning: ${id} is not advertised by upstream.`)
+      lines.push(colorText(printableCell(`Warning: ${id} is not advertised by upstream.`), "warning", color))
     } else if (model.unusable) {
-      lines.push(`Warning: ${id} cannot be selected (${lowerFirst(model.unusable)}).`)
+      lines.push(colorText(printableCell(`Warning: ${id} cannot be selected (${lowerFirst(model.unusable)}).`), "warning", color))
     }
   }
 
-  lines.push("Choose models and their default with copilot-relay models select.")
+  lines.push(`${italicText("Choose models and their default with ", color)}${boldText("copilot-relay models select", color)}.`)
   return lines
 }

@@ -7,9 +7,9 @@ import test, { type TestContext } from "node:test"
 
 import { testHomeEnv } from "../fixtures/test-home.mjs"
 
-const oldKeys = ["gpt_model", "opusModel", "claudeSetup", "codex_setup"]
 const secret = "upgrade-private-sentinel"
-const original = ["# saved settings", ...oldKeys.map((key) => `${key}: ${secret}`), "port: 4915"].join("\r\n")
+const original = ["# saved settings", "gpt_model: GPT-manual[1m]", "opusModel: claude-opus-5.5", "claudeSetup: true", "codex_setup: TRUE", `apiKey: ${secret}`, "port: 4915"].join("\r\n")
+const invalid = original.replace("codex_setup: TRUE", `codex_setup: ${secret}`)
 const freshModels = ["gpt-6.2-astra", "claude-opus-5.5"]
 const originalClient = '{"theme":"dark"}\n'
 
@@ -25,11 +25,28 @@ const fixture = async (t: TestContext) => {
   await fs.writeFile(config, original)
   await fs.writeFile(client, originalClient)
 
-  const run = async (args: string[]) => {
+  const signIn = async () => {
+    await fs.writeFile(path.join(app, "github_token"), "test-github-token")
+    await fs.writeFile(path.join(app, "copilot_token.json"), JSON.stringify({ token: "cached-test-token", refreshedAt: Date.now(), refreshIn: 3600 }))
+  }
+
+  const run = async (args: string[], steps?: Array<[string, string, string?]>) => {
     // Run the real CLI and auth/cache stack, but no socket can be opened or listener bound.
     // Report dispatch attempts explicitly so a catch in the CLI cannot conceal one.
     const script = `
       import net from "node:net";
+      import childProcess from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      import { promisify } from "node:util";
+      // A private HOME does not isolate a global process scan. No child sees a live process
+      // table, can start an inspection utility, or can send a signal, even on regression.
+      childProcess.execFile = () => { throw new Error("UNEXPECTED_PROCESS"); };
+      childProcess.execFile[promisify.custom] = async (file, args) => {
+        console.error("FIXTURE_PROCESS", file, ...args);
+        return { stdout: "", stderr: "" };
+      };
+      process.kill = () => { throw new Error("UNEXPECTED_SIGNAL"); };
+      syncBuiltinESMExports();
       import { Agent, MockAgent } from "undici";
       const blocked = () => { console.error("UNEXPECTED_SOCKET"); throw new Error("offline"); };
       net.Socket.prototype.connect = blocked;
@@ -53,7 +70,9 @@ const fixture = async (t: TestContext) => {
       await mock.close();
     `
     return new Promise<{ code: number; output: string }>((resolve, reject) => {
-      const child = execFile(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+      const command = [process.execPath, "--import", "tsx", "--input-type=module", "--eval", script]
+      const launcher = steps ? ["python3", "-I", path.resolve(import.meta.dirname, "models-select-pty.py"), JSON.stringify(steps), "[24,100]", ...command] : command
+      const child = execFile(launcher[0], launcher.slice(1), {
         cwd: path.resolve(import.meta.dirname, "../.."), timeout: 60_000,
         // Do not leak authentication, alternate providers or real profile overrides into the child.
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: os.tmpdir(), TMP: os.tmpdir(), TEMP: os.tmpdir(), TSX_DISABLE_CACHE: "1", NO_COLOR: "1", ...env },
@@ -69,28 +88,25 @@ const fixture = async (t: TestContext) => {
     })
   }
 
-  return { app, client, config, run }
+  return { app, client, config, env, run, signIn }
 }
 
 const commands = [
-  ["start"], ["models"], ["models", "select"], ["models", "select", "gpt-manual"],
+  ["start"], ["restart"], ["models"], ["models", "select"], ["models", "select", "gpt-manual"],
   ["setup"], ["setup", "claude-code-cli", "--yes"],
 ]
 
 for (const args of commands) {
-  test(`${args.join(" ")} rejects old keys before authentication, writes or a listener`, async (t) => {
+  test(`${args.join(" ")} rejects a malformed setup flag before authentication, writes or a listener`, async (t) => {
     const f = await fixture(t)
+    await fs.writeFile(f.config, invalid)
     const before = await fs.stat(f.config)
     const result = await f.run(args)
     assert.equal(result.code, 1, result.output)
-    for (const [index, key] of oldKeys.entries()) {
-      assert.ok(result.output.includes(`${key} (line ${index + 2})`), result.output)
-    }
-
-    assert.match(result.output, /copilot-relay setup/)
-    assert.match(result.output, /manually/)
-    assert.doesNotMatch(result.output, /upgrade-private-sentinel|FIXTURE_DISPATCH|UNEXPECTED_SOCKET/)
-    assert.equal(await fs.readFile(f.config, "utf8"), original)
+    assert.match(result.output, /Invalid codex_setup: expected true or false/)
+    assert.doesNotMatch(result.output, /upgrade-private-sentinel|FIXTURE_DISPATCH|FIXTURE_PROCESS|UNEXPECTED_SOCKET|move .*aside/i)
+    assert.equal(await fs.readFile(f.config, "utf8"), invalid)
+    await assert.rejects(fs.stat(path.join(f.app, "backups")), { code: "ENOENT" })
     assert.equal((await fs.stat(f.config)).ino, before.ino)
     assert.equal((await fs.stat(f.config)).mtimeMs, before.mtimeMs)
     assert.equal(await fs.readFile(f.client, "utf8"), originalClient)
@@ -108,8 +124,7 @@ for (const recovery of ["move aside", "manual edit"]) {
       await fs.writeFile(f.config, manual)
     }
 
-    await fs.writeFile(path.join(f.app, "github_token"), "test-github-token")
-    await fs.writeFile(path.join(f.app, "copilot_token.json"), JSON.stringify({ token: "cached-test-token", refreshedAt: Date.now(), refreshIn: 3600 }))
+    await f.signIn()
     const result = await f.run(["setup", "claude-code-cli", "--yes"])
     assert.equal(result.code, 0, result.output)
     assert.doesNotMatch(result.output, /UNEXPECTED_SOCKET|upgrade-private-sentinel/)
@@ -128,3 +143,82 @@ for (const recovery of ["move aside", "manual edit"]) {
     assert.doesNotMatch(written, /^(gptModel|gpt_model|opusModel|opus_model|claudeSetup|claude_setup|codexSetup|codex_setup):/m)
   })
 }
+
+for (const [args, code, evidence] of [
+  [["models"], 0, /gpt-manual/i], [["status", "--json"], 1, /"gpt-manual"/],
+  [["stop"], 0, /(?:-iTCP:|-LocalPort )4915/], [["cache", "--json"], 0, /"gpt-manual"/],
+  [["completion", "--models"], 0, /gpt-manual\r?\nclaude-opus-5.5/],
+] as const) {
+  test(`${args.join(" ")} uses the old configuration without converting or backing up`, async (t) => {
+    const f = await fixture(t)
+    await f.signIn()
+    const before = await fs.stat(f.config)
+    const result = await f.run([...args])
+    assert.equal(result.code, code, result.output)
+    assert.match(result.output, evidence)
+    assert.doesNotMatch(result.output, /upgrade-private-sentinel|UNEXPECTED_SOCKET|UNEXPECTED_PROCESS|UNEXPECTED_SIGNAL/)
+    assert.equal(await fs.readFile(f.config, "utf8"), original)
+    assert.equal((await fs.stat(f.config)).mtimeMs, before.mtimeMs)
+    assert.equal(await fs.readFile(f.client, "utf8"), originalClient)
+    await assert.rejects(fs.stat(path.join(f.app, "backups")), { code: "ENOENT" })
+  })
+}
+
+test("named setup converts and applies only the named client, ignoring both old setup flags", async (t) => {
+  const f = await fixture(t)
+  await f.signIn()
+  const result = await f.run(["setup", "claude-code-cli", "--yes"])
+  assert.equal(result.code, 0, result.output)
+  assert.doesNotMatch(result.output, /upgrade-private-sentinel|UNEXPECTED_SOCKET/)
+  const saved = await fs.readFile(f.config, "utf8")
+  assert.match(saved, /models:\r\n  - gpt-manual\r\n  - claude-opus-5.5/)
+  assert.match(saved, /port: 4915/)
+  assert.doesNotMatch(saved, /gpt_model:|opusModel:|claudeSetup:|codex_setup:/)
+  const client = JSON.parse(await fs.readFile(f.client, "utf8"))
+  assert.deepEqual(client.modelPicker.options.map((option: { model: string }) => option.model), ["gpt-manual", "claude-opus-5.5"])
+  assert.equal(client.theme, "dark")
+  await assert.rejects(fs.stat(path.join(f.env.CODEX_HOME, "config.toml")), { code: "ENOENT" })
+  await assert.rejects(fs.stat(path.join(f.app, "codex-models.json")), { code: "ENOENT" })
+})
+
+for (const stale of [false, true]) {
+  test(`a ${stale ? "stale" : "cancelled"} setup review does not convert an old file`, { skip: process.platform === "win32" }, async (t) => {
+    const f = await fixture(t)
+    await f.signIn()
+    const marker = "Ctrl-C: cancel"
+    const result = await f.run(["setup", "claude-code-cli"], [stale ? [marker, "\r", f.config] : [marker, "\u0003"]])
+    assert.equal(result.code, stale ? 1 : 0, result.output)
+    assert.match(result.output, stale ? /concurrent edit/i : /Cancelled/)
+    assert.equal(await fs.readFile(f.config, "utf8"), original + (stale ? "# concurrent edit\n" : ""))
+    assert.equal(await fs.readFile(f.client, "utf8"), originalClient)
+    await assert.rejects(fs.stat(path.join(f.app, "backups")), { code: "ENOENT" })
+  })
+}
+
+test("stop still performs verified discovery without a port hint when old settings are invalid", async (t) => {
+  const f = await fixture(t)
+  await fs.writeFile(f.config, invalid)
+  const result = await f.run(["stop"])
+  assert.equal(result.code, 0, result.output)
+  assert.match(result.output, /without a port hint/)
+  assert.match(result.output, /FIXTURE_PROCESS/)
+  assert.doesNotMatch(result.output, /-iTCP:|-LocalPort |UNEXPECTED_SIGNAL|upgrade-private-sentinel/)
+  assert.equal(await fs.readFile(f.config, "utf8"), invalid)
+  await assert.rejects(fs.stat(path.join(f.app, "backups")), { code: "ENOENT" })
+})
+
+test("restart converts before verified discovery and upstream preflight", async (t) => {
+  const f = await fixture(t)
+  await f.signIn()
+  const result = await f.run(["restart"])
+  // No completion is stubbed, so preflight fails without ever starting a listener.
+  assert.equal(result.code, 1, result.output)
+  assert.match(result.output, /Startup preflight failed/)
+  assert.match(result.output, /(?:-iTCP:|-LocalPort )4915/)
+  assert.doesNotMatch(result.output, /UNEXPECTED_SOCKET|UNEXPECTED_SIGNAL|upgrade-private-sentinel/)
+  const notice = result.output.split(/\r?\n/).find((line) => /backups[/\\]/.test(line))
+  assert.ok(notice && path.isAbsolute(notice))
+  assert.equal(await fs.readFile(notice, "utf8"), original)
+  assert.match(await fs.readFile(f.config, "utf8"), /models:\r\n  - gpt-manual\r\n  - claude-opus-5.5/)
+  assert.equal(await fs.readFile(f.client, "utf8"), originalClient)
+})
