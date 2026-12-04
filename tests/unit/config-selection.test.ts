@@ -48,7 +48,7 @@ test("selection on a fresh install publishes normalized model IDs in the chosen 
   const document = await config.readSelectionDocument()
   await config.writeModelSelection(document, [" CLAUDE-custom[1M] ", "GPT-fixture_2.1"])
   const created = await readConfig()
-  assert.match(created, /^models:\n  - claude-custom\n  - gpt-fixture_2\.1$/m)
+  assert.match(created, /^models:\r?\n  - claude-custom\r?\n  - gpt-fixture_2\.1$/m)
   assert.deepEqual((await config.readAppConfig()).models, ["claude-custom", "gpt-fixture_2.1"])
   assert.equal(await readConfig(), created, "a freshly created config is complete")
 })

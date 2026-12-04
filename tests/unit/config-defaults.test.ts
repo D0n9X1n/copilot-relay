@@ -83,7 +83,7 @@ test("uses shipped defaults for a fresh install", async () => {
   const config = await readAppConfig()
 
   assert.deepEqual(config.models, ["gpt-6.2-astra", "claude-opus-5.5"])
-  assert.match(await readConfigFile(), /^models:\n  - gpt-6\.2-astra\n  - claude-opus-5\.5$/m)
+  assert.match(await readConfigFile(), /^models:\r?\n  - gpt-6\.2-astra\r?\n  - claude-opus-5\.5$/m)
   for (const key of ["gptModel", "opusModel", "claudeSetup", "codexSetup"]) {
     assert.ok(!Object.hasOwn(config, key))
     assert.doesNotMatch(await readConfigFile(), new RegExp(`^${key}:`, "m"))

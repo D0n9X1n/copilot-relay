@@ -8,6 +8,7 @@ import path from "node:path"
 import net from "node:net"
 import test, { type TestContext } from "node:test"
 import { isDeepStrictEqual } from "node:util"
+import { unicodeTerminal } from "../fixtures/network"
 import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 // src/lib/paths reads the home directory on import, so redirect HOME and USERPROFILE (Windows) first.
@@ -319,7 +320,7 @@ const runCli = async (target: string) => {
     execFile(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
       cwd: fileURLToPath(new URL("../../", import.meta.url)),
       timeout: 15_000,
-      env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1", FORCE_COLOR: "0" },
+      env: { ...process.env, ...unicodeTerminal, ...testHomeEnv(home), NO_COLOR: "1", FORCE_COLOR: "0" },
     }, (error, stdout, stderr) => {
       const code = error ? error.code : 0
       if (error?.killed || typeof code !== "number") {

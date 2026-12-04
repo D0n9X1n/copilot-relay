@@ -497,7 +497,9 @@ test("keeps exit code 0 on a version mismatch", () => {
 // versions agree would train users to ignore it.
 test("stays quiet when daemon and CLI versions agree: the heading carries the version", () => {
   const matched = { ...runningStatus, daemonVersion: "0.3.0", version: "0.3.0" }
-  const out = render(matched)
+  const out = renderStatus(matched, false, true).join("\n")
+  const ascii = renderStatus(matched, false, false)
+  assert.equal(ascii[0], `copilot-relay 0.3.0 - ${matched.baseUrl}`)
 
   assert.equal(hasVersionMismatch(matched), false)
   assert.match(out, /^copilot-relay 0\.3\.0 · /m)
