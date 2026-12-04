@@ -824,6 +824,37 @@ test("a provider rejection with a top-level code keeps its details alongside the
   })
 })
 
+for (const shape of ["top-level", "nested"]) {
+  test(`a ${shape} provider rejection preserves its policy code, message and details`, async () => {
+    const id = "grok-task-model"
+    runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: id }
+    const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
+    const fields = {
+      code: "risk-policy-denied",
+      message: "Task-policy prevents access",
+      details: { feature: "task-routing", model: id },
+    }
+    const provider = shape === "top-level" ? fields : { type: "error", error: { type: "permission_error", ...fields } }
+    const sent: string[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        sent.push(JSON.parse(request.body!).model)
+        return Response.json(provider, { status: 403, headers: { "x-request-id": "policy-fixture" } })
+      },
+      refresh: async () => {},
+    }, async () => {
+      const response = await post(config, { model: "grok" })
+      const message = "Task-policy prevents access (model=grok-task-model)"
+      assert.equal(response.status, 403)
+      assert.equal(response.headers.get("x-request-id"), "policy-fixture")
+      assert.deepEqual(sent, [id])
+      assert.deepEqual(await response.json(), shape === "top-level"
+        ? { ...fields, type: "error", error: { type: "api_error", message } }
+        : { type: "error", error: { ...fields, type: "permission_error", message } })
+    })
+  })
+}
+
 const fallbackEndpointCases = [
   undefined,
   ["/chat/completions"],

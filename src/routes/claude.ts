@@ -81,16 +81,16 @@ const errorHeaders = (response: Response): Headers => {
   return headers
 }
 
+// The "sk-" inside "task-model" is not a credential prefix.
+const responseCredentialPattern = new RegExp(`(?<![A-Za-z0-9])${credentialPattern.source}`)
+
 const safeErrorText = (text: string): string => {
   const value = printableCell(text)
-  return credentialPattern.test(value) ? redactedMarker : value
+  return responseCredentialPattern.test(value) ? redactedMarker : value
 }
 
-// The "sk-" inside "task-model" is not a credential prefix.
-const modelCredential = new RegExp(`(?<![A-Za-z0-9])${credentialPattern.source}`)
-
 const safeModelLabel = (model: string): string => {
-  if (model.length > 128 || printableCell(model) !== model || /https?:/i.test(model) || modelCredential.test(model)) {
+  if (model.length > 128 || printableCell(model) !== model || /https?:/i.test(model) || responseCredentialPattern.test(model)) {
     return redactedMarker
   }
 
