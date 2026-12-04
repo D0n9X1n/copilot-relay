@@ -39,7 +39,7 @@ import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
 import type { ProxyEnv } from "~/lib/config"
 import { HTTPError, ModelCapabilityError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
-import { credentialPattern, redactedMarker } from "~/lib/redact"
+import { redactedMarker } from "~/lib/redact"
 import { printableCell } from "~/lib/terminal"
 import { getRequestReasoningEffort, getSlotModelIds, normalizeCopilotModelId, routeModelSlot, slotModelId } from "~/lib/models"
 import { getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
@@ -82,7 +82,7 @@ const errorHeaders = (response: Response): Headers => {
 }
 
 // The "sk-" inside "task-model" is not a credential prefix.
-const responseCredentialPattern = new RegExp(`(?<![A-Za-z0-9])${credentialPattern.source}`)
+const responseCredentialPattern = /(?:gh[pousr]_|github_pat_|(?<![A-Za-z0-9])sk-|eyJ)[A-Za-z0-9_-]+/
 
 const safeErrorText = (text: string): string => {
   const value = printableCell(text)

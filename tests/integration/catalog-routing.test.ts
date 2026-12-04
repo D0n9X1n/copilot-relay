@@ -855,6 +855,36 @@ for (const shape of ["top-level", "nested"]) {
   })
 }
 
+for (const prefix of ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "eyJ"]) {
+  test(`a provider rejection redacts ${prefix} credentials in error fields and model labels`, async () => {
+    const sample = `${prefix}sample`
+    const id = `fixture${sample}`
+    const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
+    runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: id }
+    runtimeState.upstreamBaseUrl = baseUrl
+    runtimeState.modelCatalog = config.modelCatalog
+    const sent: string[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        sent.push(JSON.parse(request.body!).model)
+        return Response.json({ code: "risk-policy-denied", message: `Denied ${id}`, details: { source: sample } }, { status: 403 })
+      },
+      refresh: async () => {},
+    }, async () => {
+      const response = await post(config, { model: "grok" })
+      assert.equal(response.status, 403)
+      assert.deepEqual(sent, [id])
+      assert.deepEqual(await response.json(), {
+        code: "risk-policy-denied",
+        message: "[redacted]",
+        details: { source: "[redacted]" },
+        type: "error",
+        error: { type: "api_error", message: "[redacted] (model=[redacted])" },
+      })
+    })
+  })
+}
+
 const fallbackEndpointCases = [
   undefined,
   ["/chat/completions"],
