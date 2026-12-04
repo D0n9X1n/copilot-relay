@@ -147,7 +147,28 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
   await fs.writeFile(path.join(dir, "copilot_token.json"), JSON.stringify({ token, refreshedAt: Date.now(), refreshIn: 3600 }))
   const run = async (args: string[], steps?: Array<[string, string, string?]>, size = [24, 80], color = false, codexHome = path.dirname(client)) => {
     const script = `
+      import assert from "node:assert/strict";
+      import childProcess from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      import { promisify } from "node:util";
       import { redirectGitHubTo, refuseExternalConnections } from "./tests/fixtures/network.ts";
+      const listenerLookups = [];
+      if (${args[0] === "status"}) {
+        childProcess.execFile = () => { throw new Error("Unexpected process inspection"); };
+        childProcess.execFile[promisify.custom] = async (file, args) => {
+          const port = ${JSON.stringify(new URL(catalog.origin).port)};
+          if (process.platform === "win32") {
+            assert.equal(file, "powershell.exe");
+            assert.ok(args.some((arg) => arg.startsWith("Get-NetTCPConnection -LocalPort " + port + " -State Listen ")));
+          } else {
+            assert.equal(file, "lsof");
+            assert.ok(args.includes("-iTCP:" + port) && args.includes("-sTCP:LISTEN"));
+          }
+          listenerLookups.push(port);
+          return { stdout: "", stderr: "" };
+        };
+        syncBuiltinESMExports();
+      }
       redirectGitHubTo(${JSON.stringify(github.origin)});
       refuseExternalConnections();
       ${options.fresh ? `
@@ -162,6 +183,9 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
       ` : ""}
       process.argv = [process.execPath, "src/main.ts", ...${JSON.stringify(args)}];
       await import("./src/main.ts");
+      if (${args[0] === "status"}) {
+        assert.deepEqual(listenerLookups, [${JSON.stringify(new URL(catalog.origin).port)}]);
+      }
     `
     const command = [process.execPath, "--import", "tsx", "--input-type=module", "-e", script]
     const launcher = steps ? ["python3", "-I", path.join(cwd, "tests/integration/models-select-pty.py"), JSON.stringify(steps), JSON.stringify(size), ...command] : command
