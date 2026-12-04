@@ -133,12 +133,7 @@ restarted.
 
 ## Model routing
 
-Routing is deliberately simple and entirely config-driven:
-
-| Requested model | Upstream model |
-| --- | --- |
-| contains `opus` | `opusModel` |
-| anything else | `gptModel` |
+A Claude request selects a configured ID first, then a keyword. GPT is the fallback. See [Models](EN-Models.md) for the optional Gemini and Grok slots and the matching order.
 
 Preferred fresh-install defaults:
 
@@ -324,8 +319,8 @@ that relay deadline.
 
 `readAppConfig()` preserves existing text and appends only absent defaults using
 snapshot-checked atomic replacement. Explicit invalid values fail without a
-rewrite. The read-only watcher rejects partial/empty documents until every key
-is present, retaining the last valid settings. Changed shipped defaults never
+rewrite. If any required key is missing, the read-only watcher keeps the last
+valid settings. Changed shipped defaults never
 migrate a saved value; a deliberate pin survives upgrades.
 
 Per-key meaning, validation rules, and the hot-reload/restart split live in

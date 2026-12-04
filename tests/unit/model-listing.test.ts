@@ -71,7 +71,7 @@ test("the listing is a table of exact IDs, names, costs, context windows and not
     "  claude-sonnet-5.5       Claude Sonnet 5.5     –       200K",
     "  text-embedding-ada-002                        –          –  ! not a chat model",
     "",
-    "! marks a model that cannot be gptModel or opusModel.",
+    "! marks a model that cannot serve chat requests.",
   ])
 })
 
@@ -168,7 +168,7 @@ test("without Unicode the listing prints only ASCII, with COST right-aligned lik
     "  text-embedding-ada-002          -        -  < gptModel  ! not a chat model",
     "  bare-model                      -        -",
     "",
-    "! marks a model that cannot be gptModel or opusModel.",
+    "! marks a model that cannot serve chat requests.",
   ])
 
   for (const line of lines) {
@@ -233,19 +233,18 @@ test("the config guide shows the current routes and warns about values the start
 
   assert.deepEqual(renderConfigGuide("/home/me/.copilot-relay/config.yaml", configured), [
     "Config file: /home/me/.copilot-relay/config.yaml",
-    `  gptModel: gpt-6-astra-fast${" ".repeat(9)}# requests without "opus" in the model name`,
-    "  opusModel: text-embedding-ada-002  # requests with \"opus\" in the model name",
+    `  gptModel: gpt-6-astra-fast${" ".repeat(9)}# fallback for unmatched requests`,
+    "  opusModel: text-embedding-ada-002  # keyword: opus",
     "  Warning: gptModel gpt-6-astra-fast is not advertised by upstream.",
     "  Warning: opusModel text-embedding-ada-002 cannot be used (not a chat model).",
-    "  The startup check rejects these values.",
-    "Set gptModel or opusModel to a chat model ID exactly as listed.",
-    "A running relay uses the change for new requests; a restart rechecks it.",
+    "Use exact chat model IDs. Leave geminiModel or grokModel blank to disable it.",
+    "Changes apply to new requests. Startup probes only gptModel and opusModel.",
   ])
 
   assert.deepEqual(renderConfigGuide("config.yaml", configured, { id: "gpt-5.6-sol-fast" }).slice(-3), [
     "To use gpt-5.6-sol-fast, set this line in the config file:",
     "  gptModel: gpt-5.6-sol-fast",
-    "A running relay uses the change for new requests; a restart rechecks it.",
+    "Changes apply to new requests. Startup probes only gptModel and opusModel.",
   ])
 
   // An ID containing "opus" is offered as opusModel, matching how requests are routed.
@@ -254,6 +253,8 @@ test("the config guide shows the current routes and warns about values the start
     "  opusModel: claude-opus-5.5",
   ])
 
+  assert.ok(renderConfigGuide("config.yaml", configured, { id: "gemini-pro" }).includes("  geminiModel: gemini-pro"))
+  assert.ok(renderConfigGuide("config.yaml", configured, { id: "grok-code" }).includes("  grokModel: grok-code"))
   const current: ConfiguredModel[] = [{ key: "gptModel", value: "gpt-6-astra", advertised: true }]
 
   assert.ok(renderConfigGuide("config.yaml", current, { id: "gpt-6-astra" }).includes("gptModel already uses gpt-6-astra."))

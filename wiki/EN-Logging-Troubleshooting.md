@@ -484,11 +484,11 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 
 Hot reload updates `logLevel`, `logRetentionDays`, `thinkEffort`,
 `upstreamTimeoutSeconds`, `copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`,
-`gptModel`, and `opusModel`. Changing `host`, `port`, `claudeSetup`, or
-`upstreamProxy` requires a restart. The watcher never rewrites the file: invalid,
-empty, or partial saves retain the last valid settings until every materialized
-key is present again. Active requests retain their admission-time policy while
-using refreshed credentials.
+`gptModel`, `opusModel`, `geminiModel`, and `grokModel`. Changing `host`, `port`,
+`claudeSetup`, or `upstreamProxy` requires a restart. The watcher never rewrites
+the file. If an edit is invalid or a required key is missing, the relay keeps
+the last valid settings. Active requests retain their admission-time policy
+while using refreshed credentials.
 
 ## Startup failed
 
@@ -526,7 +526,7 @@ copilot-relay start
 
 A bad edit need not stop a daemon already serving its last valid policy. `status`
 exits `2` with a safe config diagnostic rather than guessing health or rewriting
-invalid values. Fix the file and restore every key for hot reload; see
+invalid values. Correct the file and restore any missing required keys. See
 [Configuration](EN-Configuration.md).
 
 If you need to stop it first, `copilot-relay stop` continues best-effort without a

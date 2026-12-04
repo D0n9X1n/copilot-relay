@@ -111,12 +111,7 @@ Other OpenAI-compatible routes, such as Chat Completions, are intentionally not 
 
 ## Model routing
 
-Routing is simple by design:
-
-| Requested model | Upstream model |
-| --- | --- |
-| contains `opus` | `opusModel` |
-| anything else | `gptModel` |
+Ask for a configured model by its ID or keyword. For example, `grok` selects `grokModel` if you set it; with no exact match or enabled Grok slot, it uses the GPT fallback. See [Models](EN-Models.md) for the matching order and optional slots.
 
 Preferred fresh-install upstream models:
 

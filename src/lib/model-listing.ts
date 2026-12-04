@@ -34,7 +34,7 @@ export interface ListedModel {
   slot?: ModelKey
 }
 
-export type ModelKey = "gptModel" | "opusModel"
+export type ModelKey = import("./models").ModelSlot
 
 // A price keeps the digits the catalog sent: whole dollars as "$8", cents as "$0.4".
 const dollars = (value: number): string => `$${value}`
@@ -238,21 +238,35 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
 
   // A note keeps the reason short; this line says what the mark means.
   if (anyUnusable) {
-    lines.push("", `${mark("warn", unicode)} marks a model that cannot be gptModel or opusModel.`)
+    lines.push("", `${mark("warn", unicode)} marks a model that cannot serve chat requests.`)
   }
 
   return lines
 }
 
 const routes: Record<ModelKey, string> = {
-  gptModel: "requests without \"opus\" in the model name",
-  opusModel: "requests with \"opus\" in the model name",
+  gptModel: "fallback for unmatched requests",
+  opusModel: "keyword: opus",
+  geminiModel: "keyword: gemini",
+  grokModel: "keyword: grok",
 }
 
-const applyNote = "A running relay uses the change for new requests; a restart rechecks it."
+const applyNote = "Changes apply to new requests. Startup probes only gptModel and opusModel."
 
-// Requests whose model name contains "opus" go to opusModel, so an Opus ID is offered there.
-const keyFor = (id: string): ModelKey => id.toLowerCase().includes("opus") ? "opusModel" : "gptModel"
+const keyFor = (model: ListedModel): ModelKey => {
+  if (model.slot !== undefined) {
+    return model.slot
+  }
+
+  const id = model.id.toLowerCase()
+  for (const keyword of ["opus", "gemini", "grok"] as const) {
+    if (id.includes(keyword)) {
+      return `${keyword}Model`
+    }
+  }
+
+  return "gptModel"
+}
 
 const problemOf = (model: ConfiguredModel): string | undefined => {
   if (!model.advertised) {
@@ -281,29 +295,22 @@ export const renderConfigGuide = (
     lines.push(`  ${settingOf(model).padEnd(width)}  # ${routes[model.key]}`)
   }
 
-  let rejected = false
   for (const model of configured) {
     const problem = problemOf(model)
 
     if (problem !== undefined) {
       lines.push(`  Warning: ${model.key} ${model.value} ${problem}.`)
-      rejected = true
     }
   }
 
-  // Said once under the warnings, so each warning stays one short line.
-  if (rejected) {
-    lines.push("  The startup check rejects these values.")
-  }
-
   if (chosen === undefined) {
-    lines.push("Set gptModel or opusModel to a chat model ID exactly as listed.", applyNote)
+    lines.push("Use exact chat model IDs. Leave geminiModel or grokModel blank to disable it.", applyNote)
     return lines
   }
 
-  const key = keyFor(chosen.id)
+  const key = keyFor(chosen)
 
-  if (configured.some((model) => model.key === key && model.value === chosen.id)) {
+  if (chosen.slot !== undefined || configured.some((model) => model.key === key && model.value === chosen.id)) {
     lines.push(`${key} already uses ${chosen.id}.`)
     return lines
   }

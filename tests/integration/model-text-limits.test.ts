@@ -71,6 +71,27 @@ test("unknown tokenizer names retain the conservative fallback without errors", 
   }
 })
 
+test("count_tokens uses the optional slot's published tokenizer, not the fallback's", async () => {
+  const baseUrl = "http://127.0.0.1:1"
+  runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: "count-model" }
+  const app = createServer({
+    copilotBaseUrl: baseUrl, copilotToken: "fixture", host: "localhost", port: 0, upstreamTimeoutMs: 1000, vsCodeVersion: "test",
+    modelCatalog: { baseUrl, models: new Map([["main", { tokenizer: "o200k_base" }], ["count-model", { tokenizer: "cl100k_base" }]]) },
+  })
+  const text = "お誕生日おめでとう".repeat(10)
+  const { encode: cl100k } = await import("gpt-tokenizer/encoding/cl100k_base")
+  assert.notEqual(cl100k(text).length, encode(text).length)
+  for (const [model, tokens] of [["grok", cl100k(text).length], ["unknown", encode(text).length]] as const) {
+    const response = await app.fetch(new Request("http://localhost/v1/messages/count_tokens", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: text }] }),
+    }))
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { input_tokens: tokens + 7 })
+  }
+})
+
 for (const claudeUpstreamApi of ["auto", "messages"] as const) {
   test(`native ${claudeUpstreamApi} counts system controls locally without changing the Messages payload`, async () => {
     const requests: Array<{ path: string; body: Record<string, unknown> }> = []

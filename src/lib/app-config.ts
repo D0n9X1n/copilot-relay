@@ -28,6 +28,8 @@ export interface AppConfig {
   codexSetup: boolean
   copilotBaseUrl: string
   gptModel: string
+  geminiModel?: string
+  grokModel?: string
   host: string
   logLevel: LogLevelName
   logRetentionDays: number
@@ -54,6 +56,8 @@ const defaultConfig: AppConfig = {
   codexSetup: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
   gptModel: "gpt-6.2-astra",
+  geminiModel: undefined,
+  grokModel: undefined,
   host: "127.0.0.1",
   logLevel: "info",
   logRetentionDays: 3,
@@ -459,6 +463,8 @@ const configAliases: Record<string, keyof AppConfig> = {
   codex_setup: "codexSetup",
   copilot_base_url: "copilotBaseUrl",
   gpt_model: "gptModel",
+  gemini_model: "geminiModel",
+  grok_model: "grokModel",
   log_level: "logLevel",
   log_retention_days: "logRetentionDays",
   opus_model: "opusModel",
@@ -470,6 +476,7 @@ const configAliases: Record<string, keyof AppConfig> = {
 }
 
 const configKeys = Object.keys(defaultConfig) as Array<keyof AppConfig>
+const requiredReloadKeys = configKeys.filter((key) => key !== "geminiModel" && key !== "grokModel")
 
 const retiredConfigKeys = new Set(["models"])
 
@@ -622,14 +629,19 @@ const serializeConfig = (config: AppConfig): string =>
     "# Claude upstream protocol: auto, messages, or chat-completions.",
     `claudeUpstreamApi: ${config.claudeUpstreamApi ?? "chat-completions"}`,
     "",
-    "# Model routing for Claude requests: a name equal to gptModel or opusModel uses that model;",
-    "# any other name containing \"opus\" uses opusModel, and the rest use gptModel.",
-    "",
-    "# Upstream Copilot model used for non-Opus requests.",
+    "# A configured ID selects its slot. Otherwise check opus, then enabled gemini and grok",
+    "# keywords in order; unmatched names use gptModel.",
+    "# Default upstream Copilot model.",
     `gptModel: ${config.gptModel}`,
     "",
     "# Upstream Copilot model used for Opus requests.",
     `opusModel: ${config.opusModel}`,
+    "",
+    "# Upstream ID for the gemini keyword. Empty disables this slot.",
+    `geminiModel: ${config.geminiModel ?? ""}`,
+    "",
+    "# Upstream ID for the grok keyword. Empty disables this slot.",
+    `grokModel: ${config.grokModel ?? ""}`,
     "",
   ].join("\n")
 
@@ -641,6 +653,8 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
     normalizeRequiredString(raw.copilotBaseUrl, "copilotBaseUrl"),
   ) ?? defaultConfig.copilotBaseUrl,
   gptModel: normalizeRequiredString(raw.gptModel, "gptModel") ?? defaultConfig.gptModel,
+  geminiModel: normalizeString(raw.geminiModel),
+  grokModel: normalizeString(raw.grokModel),
   host: normalizeRequiredString(raw.host, "host") ?? defaultConfig.host,
   logLevel: normalizeLogLevel(raw.logLevel) ?? defaultConfig.logLevel,
   logRetentionDays: normalizeInteger(raw.logRetentionDays, "logRetentionDays", 1)
@@ -762,10 +776,10 @@ export const watchAppConfig = (
       }
 
       const raw = parseConfigYaml(snapshot.raw)
-      // Removing even an optional-but-materialized field during an editor save
-      // is not permission to restore its default or change the live backend.
-      if (configKeys.some((key) => !Object.hasOwn(raw, key))) {
-        throw new Error("Config reload requires every materialized key")
+      // A partial save must not restore defaults, even for keys that allow blank values.
+      const missingKey = requiredReloadKeys.find((key) => !Object.hasOwn(raw, key))
+      if (missingKey) {
+        throw new Error(`Missing config key on reload: ${missingKey}`)
       }
 
       const config = resolveConfig(raw)

@@ -229,6 +229,27 @@ test("an exact slot name wins over the opus rule in both directions", () => {
   assert.deepEqual(getSlotModelIds(), ["gpt-opus-lab", "claude-sonnet-5"])
 })
 
+test("full IDs win over keywords; only enabled keywords select an optional slot", () => {
+  const pair = { gptModel: "grok-4.6", opusModel: "standard" }
+  const gemini = { geminiModel: "lab-opus" }
+  const grok = { grokModel: "lab-gemini" }
+  for (const [extra, expected] of [
+    [{}, ["grok-4.6", "grok-4.6", "grok-4.6"]],
+    [gemini, ["lab-opus", "grok-4.6", "lab-opus"]],
+    [grok, ["grok-4.6", "lab-gemini", "lab-gemini"]],
+    [{ ...gemini, ...grok }, ["lab-opus", "lab-gemini", "lab-opus"]],
+  ] as const) {
+    runtimeState.modelRouting = { ...pair, ...extra }
+    assert.deepEqual(["GeMiNi[1M]", "grok-4.7", "grok-gemini"].map(routeModelId), expected)
+    assert.equal(routeModelId("  GROK-4.6[1M][1m]  "), "grok-4.6")
+    assert.equal(routeModelId("grok-gemini-opus"), "standard")
+    assert.equal(routeModelId("unknown"), "grok-4.6")
+  }
+
+  assert.equal(routeModelId(" LAB-OPUS[1m] "), "lab-opus")
+  assert.equal(routeModelId(" LAB-GEMINI[1m] "), "lab-gemini")
+})
+
 test("offers one entry when both slots name the same model", () => {
   runtimeState.modelRouting = {
     gptModel: "claude-opus-5.5",

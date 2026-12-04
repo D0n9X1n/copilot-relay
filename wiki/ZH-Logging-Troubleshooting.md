@@ -416,8 +416,8 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 
 热重载会更新 `logLevel`、`logRetentionDays`、`thinkEffort`、
 `upstreamTimeoutSeconds`、`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、
-`gptModel` 和 `opusModel`。改 `host`、`port`、`claudeSetup` 或 `upstreamProxy` 需要重启。
-Watcher 从不重写文件：无效、空白或不完整保存会保留上一次有效设置，直到全部落盘键再次齐备。
+`gptModel`、`opusModel`、`geminiModel` 和 `grokModel`。改 `host`、`port`、`claudeSetup` 或 `upstreamProxy` 需要重启。
+配置监听器不写文件。修改无效或缺少必需键时，中继保留上一次有效设置。
 活动请求保持接入时策略，但会使用刷新后的凭据。
 
 ## 启动失败
@@ -454,7 +454,7 @@ copilot-relay start
 ## 配置损坏与安全停止
 
 错误编辑不一定停止正在用上一次有效策略服务的 daemon。`status` 会以 `2` 退出并输出
-安全的配置诊断，不猜测健康状态，也不改写无效值。修复文件并恢复全部键后才能热重载；
+安全的配置诊断，不猜测健康状态，也不改写无效值。请修复文件，并补回缺少的必需键；
 见[配置说明](ZH-Configuration.md)。
 
 若需要先停止，`copilot-relay stop` 可不依赖配置端口提示继续尽力恢复，并识别 `start`

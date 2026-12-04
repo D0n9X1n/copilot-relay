@@ -149,6 +149,15 @@ const fixture = async (options: {
   return { directory, manifest, response, requests, save }
 }
 
+test("replay sends an optional alias to the same upstream model as the captured request", async () => {
+  const capture = await fixture({
+    runtime: { modelRouting: { gptModel: "main", opusModel: "other", grokModel: "xai-tool-model" } },
+    payload: { ...clientPayload, model: "grok" },
+  })
+  assert.equal(JSON.parse(capture.requests[0].body!).model, "xai-tool-model")
+  assert.equal((await replayCapture(capture.directory)).verdict, "MATCH")
+})
+
 for (const current of [true, false]) {
   test(`reconstructs ${current ? "current" : "stale"} catalog and consumes recorded discovery only when needed`, async () => {
     // A catalog discovered from another base URL is stale, so the relay rediscovers /models first.

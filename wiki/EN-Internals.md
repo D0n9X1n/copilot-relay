@@ -139,10 +139,11 @@ use the shipped default. Invalid reloads log their reason once and retain active
 settings. Validation messages name a key, a line or a rule and never repeat a
 value, because a value typed under the wrong key can be a credential.
 
-`watchAppConfig` is read-only: every known materialized key, even the optional
-empty search backend, must be present. Empty/partial saves do not reinstate
-defaults. It verifies a second snapshot before application and does not mark a
-failed read/application as accepted, so correction can be retried. Each tick
+`watchAppConfig` never writes the file. Only `geminiModel` and `grokModel` may be
+absent. Every other known key must be present, even a blank `webSearchBackend`.
+An incomplete save does not restore defaults. The watcher verifies a second
+snapshot before application and does not mark a failed read/application as
+accepted, so correction can be retried. Each tick
 retries, but a failure is logged once per pair of file snapshot and reason
 (`isSameFailure`). A successful reload, or a clean read of the applied file,
 clears that record. A save that lands while the file is read or verified is not
@@ -411,31 +412,22 @@ maintenance cost with no test covering it.
 ## Model routing
 
 `src/lib/models.ts` decides which Copilot models clients see and where a Claude
-request goes. There are two slots, `gptModel` and `opusModel`; `start` stores them in
-the runtime routing state on start and on every reload. There is no model list and no
-other route: every Claude request reaches one of the two slots.
+request goes. At startup and on reload, `start` stores the required GPT and Opus slots and any enabled Gemini and Grok slots in the runtime routing state.
 
-- `routeModelSlot(model)` makes one decision per request. It strips every `[1m]` and
-  compares case-insensitively: the `opusModel` ID wins first, then the `gptModel` ID;
-  any other name containing `opus` goes to `opusModel`, and the rest to `gptModel`, so
-  Claude Code's picker aliases (`opus`, `sonnet`, `haiku`) keep a predictable route.
+- `routeModelSlot(model)` selects the slot once per request. It matches normalized full IDs before keywords, as described in [Models](EN-Models.md).
   `handleClaudeMessageRequest` in `src/routes/claude.ts` chooses the slot once, before catalog
   discovery, and after discovery reads the same slot's ID again with
   `slotModelId(slot)`: a refreshed catalog can change the slot's spelling, never its
   route. `routeModelId`, which `translateModelName` in `src/claude/translate.ts` calls,
   is the two steps together. Codex's route resolves models separately
   (`resolveCodexModel`, below).
-- `getSlotModelIds()` gives the IDs clients are offered: `gptModel`, then `opusModel`
-  unless it is the same model, each through `normalizeClaudeModelId`. `GET /v1/models`
-  and the startup `Models: <gpt> (gptModel), <opus> (opusModel)` line use it.
-  `getUpstreamModelIds()` gives the two slots' wire IDs for preflight and the tokenizer
-  preload.
+- `getSlotModelIds()` lists enabled slots in GPT, Opus, Gemini, Grok order for `GET /v1/models`. Each ID appears once, with its display spelling from `normalizeClaudeModelId`. The startup log names each slot, even when two share an ID. `getUpstreamModelIds()` returns only the GPT and Opus wire IDs for preflight and tokenizer preload.
 - The slots are prepared once per routing generation and catalog, not once per request.
   `snapshotRuntimeState` in `src/lib/state.ts` copies the routing for every request, so
   the copy cannot be a cache key; instead `routingGeneration` keeps one identity, in a
   `WeakMap` beside the routing object, that the published routing and all its copies
   share, and a reload publishes a new one. `preparedSlots` maps a generation, then a
-  catalog's `models` Map, to the prepared slots: both wire IDs, their lowercase forms,
+  catalog's `models` Map, to the prepared slots: enabled wire IDs, their lowercase keys,
   and pins for the slots' configured spelling, wire spelling and `[1m]` forms. Both
   keys are weak, so a retired generation's pins go with its last request.
   `slotPreparations()` and `modelNormalizations()` are the test hooks that pin this.
@@ -452,9 +444,7 @@ other route: every Claude request reaches one of the two slots.
   any ID, Claude or not, whose own catalog window is at least 1,000,000 gets `[1m]`
   (the model's 1M version; the catalog has no separate `-1m` IDs), a smaller known
   window gives the plain ID, and an unknown window leaves the ID as given.
-  `applyClaudeConfig` in `src/lib/claude-settings.ts` applies it to each saved model
-  with that model's own window (`contextWindowOf`). Without a catalog, as when
-  standalone setup cannot fetch one, an ID therefore stays as configured.
+  CLI setup uses this rule for new picker rows. With no optional slots, `applyClaudeConfig` also applies it to saved model overrides. Without known limits an ID stays as configured.
 - `loadCopilotModelCatalog` sends `x-github-api-version: 2026-06-01`
   (`catalogApiVersion`) on the `/models` request only, because that version reports
   `billing.token_prices`; inference keeps the client's default version. `parseBilling`

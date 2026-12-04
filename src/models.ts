@@ -22,7 +22,7 @@ import {
   type ModelKey,
   type ModelSearch,
 } from "~/lib/model-listing"
-import { isReasoningEffort, normalizeCopilotModelId } from "~/lib/models"
+import { canonicalModelId, configuredSlots, isReasoningEffort } from "~/lib/models"
 import { homeRelative, paths } from "~/lib/paths"
 import { registerSensitiveOrigin, scrubSensitiveUrls } from "~/lib/redact"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
@@ -49,15 +49,18 @@ const displayName = (name: string | undefined): string | undefined => {
 // Every advertised ID, with the reason request admission would refuse it as gptModel or opusModel.
 // The config key whose value names this ID, matched the way routing matches a slot: by its
 // canonical spelling, ignoring case and [1m].
-const slotFor = (id: string, appConfig: AppConfig): ModelKey | undefined =>
-  (["opusModel", "gptModel"] as const).find((key) => normalizeCopilotModelId(appConfig[key]).toLowerCase() === id.toLowerCase())
+const slotFor = (id: string, appConfig: AppConfig, catalog: CopilotModelCatalog): ModelKey | undefined =>
+  (["opusModel", "gptModel", "geminiModel", "grokModel"] as const).find((key) => {
+    const value = appConfig[key]
+    return value !== undefined && canonicalModelId(value, catalog.models) === id
+  })
 
 const listedModels = (config: ProxyConfig, catalog: CopilotModelCatalog, appConfig: AppConfig): ListedModel[] =>
   [...catalog.models.keys()].sort().map((id) => {
     const selection = selectCopilotEndpoint(config, id)
     const model = catalog.models.get(id)
     const name = displayName(model?.name)
-    const slot = slotFor(id, appConfig)
+    const slot = slotFor(id, appConfig, catalog)
 
     return {
       // The table scrubs the ID it prints in the same way, so a search never sees a hidden URL tail.
@@ -80,13 +83,13 @@ const configuredModels = (
   config: ProxyConfig,
   catalog: CopilotModelCatalog,
 ): ConfiguredModel[] =>
-  (["gptModel", "opusModel"] as const).map((key) => {
-    const id = normalizeCopilotModelId(appConfig[key])
+  configuredSlots(appConfig).map(([key, configured]) => {
+    const id = canonicalModelId(configured, catalog.models)
     const selection = selectCopilotEndpoint(config, id)
 
     return {
       key,
-      value: printable(appConfig[key]),
+      value: printable(configured),
       advertised: catalog.models.has(id),
       ...(!selection.endpoint && { unusable: probeReason(selection.reason) }),
     }

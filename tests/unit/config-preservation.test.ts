@@ -33,14 +33,16 @@ const completeValues: Record<keyof AppConfig, string> = {
   webSearchBackend: "search-fixture",
   gptModel: "gpt-fixture",
   opusModel: "opus-fixture",
+  geminiModel: "",
+  grokModel: "",
   claudeUpstreamApi: "chat-completions",
 }
 
 const completeDocument = (
   changes: Partial<Record<keyof AppConfig, string>> = {},
-  omit?: keyof AppConfig,
+  ...omit: Array<keyof AppConfig>
 ): string => Object.entries({ ...completeValues, ...changes })
-  .filter(([key]) => key !== omit)
+  .filter(([key]) => !omit.includes(key as keyof AppConfig))
   .map(([key, value]) => `${key}: ${value}\n`)
   .join("")
 
@@ -350,6 +352,29 @@ test("hot reload applies a complete valid edit without rewriting the document", 
   assert.deepEqual(watcher.errors, [])
 })
 
+for (const removed of ["geminiModel", "grokModel"] as const) {
+  test(`hot reload disables only ${removed} when its key is removed`, async (t) => {
+    const slots = { geminiModel: "gemini-fixture", grokModel: "grok-fixture" }
+    await writeConfigFile(completeDocument(slots))
+    const initial = await readAppConfig()
+    let active = initial
+    const watcher = await startWatcher(t, (next) => {
+      active = next
+    })
+
+    await writeConfigFile(completeDocument(slots, removed))
+    await watcher.poll()
+    assert.deepEqual(active, { ...initial, ...slots, [removed]: undefined })
+
+    const withoutSlots = completeDocument({}, "geminiModel", "grokModel")
+    await writeConfigFile(withoutSlots)
+    await watcher.poll()
+    assert.deepEqual(active, { ...initial, geminiModel: undefined, grokModel: undefined })
+    assert.equal(await readConfigFile(), withoutSlots)
+    assert.deepEqual(watcher.errors, [])
+  })
+}
+
 // Admission reads the live key on every request, so a valid edit must reach it at once. A
 // rejected edit keeps the previous key: dropping it would leave the relay open.
 test("hot reload applies a changed or cleared apiKey and keeps the previous key through a rejected edit", async (t) => {
@@ -580,10 +605,12 @@ const badReloads: Array<[string, string | null]> = [
   ["missing file", null],
   ["empty file", ""],
   ["comment-only file", "# editor is still saving\n"],
-  ...Object.keys(completeValues).map((key): [string, string] => [
-    `missing ${key}`,
-    completeDocument({}, key as keyof AppConfig),
-  ]),
+  ...Object.keys(completeValues)
+    .filter((key) => key !== "geminiModel" && key !== "grokModel")
+    .map((key): [string, string] => [
+      `missing ${key}`,
+      completeDocument({}, key as keyof AppConfig),
+    ]),
   ["invalid explicit boolean", completeDocument({ claudeSetup: "no" })],
   ["invalid explicit port", completeDocument({ port: "0" })],
   ["invalid explicit retention", completeDocument({ logRetentionDays: "0" })],

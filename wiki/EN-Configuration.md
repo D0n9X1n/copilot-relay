@@ -6,12 +6,12 @@ Most installs change nothing: the first start writes `~/.copilot-relay/config.ya
 with working defaults. The keys people change are these three:
 
 ```yaml
-gptModel: gpt-6.2-astra     # every request whose model name lacks "opus"
-opusModel: claude-opus-5.5  # every request whose model name contains "opus"
+gptModel: gpt-6.2-astra     # default for unmatched requests
+opusModel: claude-opus-5.5  # the opus keyword
 apiKey:                     # set a key before binding beyond 127.0.0.1
 ```
 
-They apply to new requests without a restart. To choose the two models, see
+They apply to new requests without a restart. To enable the optional `geminiModel` and `grokModel` slots or select a model by ID or keyword, see
 [Models](EN-Models.md). A `models:` line an earlier release wrote has no effect;
 you can delete it.
 
@@ -33,10 +33,11 @@ Upgrades do not migrate saved values to new defaults.
 Only flat scalar YAML is supported. Invalid known values, duplicate keys (including
 aliases), and unsupported syntax fail before write-back; the file is left for you
 to correct. Empty `webSearchBackend` is valid, not an instruction to erase other
-settings. Hot reload is **read-only** and accepts only a stable, valid document
-containing every materialized key; a partial or empty editor save keeps the last
-valid runtime settings. Restore the missing keys rather than deleting one to
-request its default. See [Internals](EN-Internals.md) for the writer's guarantees.
+settings. Hot reload is **read-only** and applies only stable, valid edits.
+Remove `geminiModel` or `grokModel`, or leave its value blank, to disable that slot.
+You can omit both. Keep every other key in the table below, even when its value is blank.
+If any of those keys is missing, the relay keeps the last valid settings rather
+than restoring defaults. See [Internals](EN-Internals.md) for the writer's guarantees.
 
 To see every key after defaults are resolved, and which of them need a restart,
 run `copilot-relay status`. These are the values *on disk*, not proof the daemon
@@ -62,6 +63,8 @@ webSearchBackend:
 claudeUpstreamApi: chat-completions
 gptModel: gpt-6.2-astra
 opusModel: claude-opus-5.5
+geminiModel:
+grokModel:
 ```
 
 ## Keys
@@ -81,12 +84,16 @@ opusModel: claude-opus-5.5
 | `upstreamTimeoutSeconds` | Max seconds one Claude request can wait for upstream Copilot calls. Default: `180`; `0` disables the relay deadline. |
 | `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses `gptModel`. |
 | `claudeUpstreamApi` | Claude upstream protocol: `chat-completions` (default), `auto`, or `messages`. Does not change non-Claude routing. |
-| `gptModel` | Upstream model for a Claude request whose model name is this slot's own or contains no `opus`, and for a Codex request whose model the catalog does not list. Default `gpt-6.2-astra`. A configured ID whose catalog window is at least 1M is shown to Claude Code as `<id>[1m]`. See [Models](EN-Models.md). |
-| `opusModel` | Upstream model for a Claude request whose model name is this slot's own, or any other name containing `opus`. |
+| `gptModel` | Default upstream ID for unmatched Claude requests and unlisted Codex models. Defaults to `gpt-6.2-astra`. See [Models](EN-Models.md) for exact matching and the `[1m]` suffix. |
+| `opusModel` | Upstream ID for the `opus` keyword. |
+| `geminiModel` | Optional upstream ID for the `gemini` keyword. Blank by default. |
+| `grokModel` | Optional upstream ID for the `grok` keyword. Blank by default. |
+
+An exact enabled ID takes precedence over keywords. Without an exact match the relay checks `opus`, then enabled `gemini` and `grok`, before using `gptModel`.
 
 ## Choose Claude's upstream protocol
 
-Model selection still happens first (`opusModel` or `gptModel`). For a selected
+Model selection happens before protocol selection. For a selected
 upstream ID starting with `claude-`, `claudeUpstreamApi` then chooses:
 
 | Value | Behavior |
@@ -150,17 +157,15 @@ The command makes a fresh authenticated `GET /models` at the configured
 `upstreamTimeoutSeconds`. Without usable cached credentials, the existing device
 login flow may ask you to authenticate. All valid upstream IDs are printed in
 sorted order, with duplicates removed; relay aliases such as `[1m]` are not added.
-Models outside the configured `gptModel` and `opusModel` mappings are included.
+The catalog includes IDs outside the configured slots.
 
-Each row starts with the exact ID that `gptModel` or `opusModel` takes, followed by
+Each row starts with the exact upstream ID a slot takes, followed by
 the catalog's display name. An ID that request admission would refuse is marked
-`cannot be gptModel or opusModel` with the reason, such as `not a chat model`; the
+`cannot serve chat requests` with the reason, such as `not a chat model`; the
 decision is the same `selectCopilotEndpoint` that real requests use. Terminal
 control characters are stripped and sensitive gateway URL tails are redacted for
 safe display; ordinary model IDs are unchanged. After the list, the command prints
-the config file path and the current `gptModel` and `opusModel` lines with the
-requests each serves. It warns when a configured ID is not advertised or cannot be
-used, because the startup check rejects it.
+the config file path, enabled slots and their keywords. It warns when a configured ID is not advertised or cannot be used. Only the required GPT and Opus slots can fail startup.
 
 To find the value for a model, search by ID or display name. The search ignores
 case, spaces and punctuation:
@@ -170,14 +175,13 @@ copilot-relay models sol fast
 ```
 
 When the search names one routable model, or one ID exactly, the command prints
-the line to put in `config.yaml`, such as `gptModel: gpt-5.6-sol-fast`; an ID
-containing `opus` is offered as `opusModel`, matching the routing rule. When
+the line to put in `config.yaml`, such as `gptModel: gpt-5.6-sol-fast`. An ID already in a slot keeps that slot. For a new ID, a name containing `opus`, `gemini` or `grok` suggests the corresponding slot, in that order. The suggestion does not enable it. When
 nothing matches, it lists the IDs sharing the search's longest start or end and
 exits `1`. In the catalog checked on 2026-10-02, `gpt6-fast` matched nothing and
 suggested `gpt-5.6-sol-fast` and the `gpt-6` models. A search cannot be combined
 with `--deep`; check one model with `--deep --model <id>`.
 
-A running relay applies a `gptModel` or `opusModel` change to new requests;
+A running relay applies slot changes to new requests;
 restarting reruns the startup check (see "Hot reload vs restart" below). An empty
 catalog is reported explicitly with exit code `0`. A search that matches nothing,
 and configuration, authentication, network, HTTP, timeout, and malformed-catalog
@@ -192,7 +196,7 @@ authentication may update its token cache, just as with other commands.
 
 **Advertised does not mean verified.** A catalog entry is not proof of successful
 inference or compatibility with relay requests, tools, or a particular effort.
-After choosing models, startup checks the configured IDs and probes them;
+Startup checks and probes the GPT and Opus slots only;
 `copilot-relay status --deep` checks a real request through the running relay.
 In contrast, `copilot-relay status` shows configured relay IDs, and local
 `GET /v1/models` also includes cached `context_window`, `max_input_tokens`, and
@@ -836,6 +840,8 @@ Hot-reloaded, applying to work that starts after the change:
 - `claudeUpstreamApi`
 - `gptModel`
 - `opusModel`
+- `geminiModel`
+- `grokModel`
 - `apiKey`
 
 Requires restart:
@@ -870,9 +876,7 @@ exception: each attempt reads the live refreshed token.
 
 Changing `gptModel` reroutes new upstream requests, but does not rewrite the model
 or token settings already saved in `~/.claude/settings.json`. Check those settings
-when switching models; managed setup only seeds absent budgets. Changing
-`gptModel` or `opusModel` changes `GET /v1/models` at once, but the Codex model list
-is written at start, so it needs a restart.
+when switching models; managed setup only seeds absent budgets. Changing any slot updates `GET /v1/models`. The Codex list uses only GPT and Opus and is written at startup.
 
 ## Claude Code settings
 
@@ -929,13 +933,7 @@ beyond it; see [Require a client key](#require-a-client-key) and
 
 ### Choose models in the picker
 
-`claudeSetup` sets `model` to `gptModel`'s Claude Code ID only when neither `model`
-nor `ANTHROPIC_MODEL` is set. It keeps the model settings you have, changing only
-their `[1m]` to match each model's own window, and it never writes `availableModels`
-or `modelPicker`. To show both slots by their own names in `/model`, add a
-`modelPicker` to your user `~/.claude/settings.json` as [Models](EN-Models.md)
-shows; it also explains why Claude Code's gateway model discovery does not list a
-non-Claude model.
+`claudeSetup` sets `model` to the GPT slot's Claude Code ID only if both `model` and `ANTHROPIC_MODEL` are unset. When an optional slot is enabled, CLI setup appends its ID to `modelPicker.options` if missing and leaves your saved default, aliases and subagent settings unchanged. It neither edits nor removes existing picker rows. With both slots disabled, setup leaves the picker alone and normalizes saved model IDs by their known windows as before. It never writes `availableModels`. See [Models](EN-Models.md) for a hand-edited picker example.
 
 ## Runtime files
 

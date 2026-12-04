@@ -572,6 +572,62 @@ test("provider reload cannot change an admitted Responses search final pass", as
   assert.equal(config.copilotBaseUrl, "https://new-provider.invalid")
 })
 
+for (const stream of [false, true]) {
+  test(`an unavailable optional model is named in its ${stream ? "stream" : "response"} without retrying GPT`, async () => {
+    runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: "xai-tool-model" }
+    const config = configFor("xai-tool-model", { supportedEndpoints: ["/chat/completions"] })
+    config.modelCatalog = { baseUrl, models: new Map([...config.modelCatalog!.models, ["main", { supportedEndpoints: ["/chat/completions"] }]]) }
+    const sent: string[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        const { model } = JSON.parse(request.body!)
+        sent.push(model)
+        return model === "main" ? reply(request) : Response.json({ error: { code: "model_not_found", message: "Not available" } }, { status: 404 })
+      },
+      refresh: async () => {},
+    }, async () => {
+      const rejected = await post(config, { model: "grok", stream })
+      const text = await rejected.text()
+      assert.equal(rejected.status, stream ? 200 : 404)
+      assert.match(text, /xai-tool-model/)
+      if (stream) {
+        assert.match(text, /event: error/)
+      } else {
+        assert.match(text, /model_not_found/)
+      }
+
+      assert.deepEqual(sent, ["xai-tool-model"])
+      await assertReply(await post(config), "main", false)
+      assert.deepEqual(sent, ["xai-tool-model", "main"])
+    })
+  })
+}
+
+test("an admitted optional alias keeps its ID during discovery; the next request uses the new ID", async () => {
+  const pair = { gptModel: "main", opusModel: "other" }
+  runtimeState.modelRouting = { ...pair, geminiModel: "first-tool" }
+  runtimeState.upstreamBaseUrl = baseUrl
+  const config = configFor("main", {})
+  const sent: string[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      if (request.path === "/models") {
+        runtimeState.modelRouting = { ...pair, geminiModel: "next-tool" }
+        return Response.json({ data: ["first-tool", "next-tool"].map((id) => ({ id, supported_endpoints: ["/responses"] })) })
+      }
+
+      assert.equal(request.path, "/responses")
+      sent.push(JSON.parse(request.body!).model)
+      return reply(request)
+    },
+    refresh: async () => {},
+  }, async () => {
+    await assertReply(await post(config, { model: "gemini" }), "first-tool", false)
+    await assertReply(await post(config, { model: "gemini" }), "next-tool", false)
+    assert.deepEqual(sent, ["first-tool", "next-tool"])
+  })
+})
+
 const fallbackEndpointCases = [
   undefined,
   ["/chat/completions"],

@@ -343,11 +343,10 @@ those between amber and orange, and a free one (`$0/$0`) green; a multiplier, or
 listing with nothing to compare, is not colored. Orange needs a 256-color terminal;
 on 16 colors the scale is three bands, green, yellow and red. The ID a config key
 names is bold. A window of at least 1M is marked `[1m]`, the ID
-suffix Claude Code reads as a 1M model. The last column, SLOT, marks the model
-`gptModel` or `opusModel` names. Models that are not chat models, such as
+suffix Claude Code reads as a 1M model. The last column, SLOT, names the configured slot that selects the model. Models that are not chat models, such as
 embeddings, are left out and counted under the table; `--all` lists them too, marked
 `!` in that same column, headed NOTE once it holds a mark, and a line under the
-table says the mark means a model that cannot be `gptModel` or `opusModel`. Sharing
+table says the mark means a model that cannot serve chat requests. Sharing
 one column keeps the table within 80 columns while IDs are under about 50 columns
 (an ID is never cut): the column gets the room the others leave, and a note wider than that is never cut but printed whole on its own
 indented line under its row, so a slot and its `!` always show. NAME is left out
@@ -373,8 +372,7 @@ never cut, so it can be copied. Unquoted words form one search,
 and a search prints the matching models and the `config.yaml` line that selects one.
 A search that matches nothing prints the closest IDs, or, when none is close, points
 to `copilot-relay models --all`. Under every listing, the config guide shows the
-current `gptModel` and `opusModel` lines and warns about a value the startup check
-would reject.
+enabled slots and warns about unadvertised or unusable IDs. Startup checks only `gptModel` and `opusModel`.
 `--deep` checks the `--model` ID, or every entry in the catalog. It sends a real
 request only to an entry it can probe before the total timeout; the other entries
 get a status without a request. The requests go through a relay pipeline built

@@ -86,6 +86,7 @@ const catalogModel = (id: string) => ({
 // Stands in for Copilot: the catalog, and an "ok" completion for any other request.
 async function fakeCopilot(t: TestContext) {
   const requests: Array<{ method?: string; url?: string; headers: IncomingHttpHeaders }> = []
+  const models: string[] = []
   const server = createServer(async (request, response) => {
     requests.push({ method: request.method, url: request.url, headers: request.headers })
     let body = ""
@@ -100,6 +101,7 @@ async function fakeCopilot(t: TestContext) {
     }
 
     const sent = JSON.parse(body) as { model: string }
+    models.push(sent.model)
     response.end(JSON.stringify({
       id: "chat_inbound_fixture",
       created: 1,
@@ -116,7 +118,7 @@ async function fakeCopilot(t: TestContext) {
   })
 
   const address = server.address() as AddressInfo
-  return { baseUrl: `http://127.0.0.1:${address.port}`, requests }
+  return { baseUrl: `http://127.0.0.1:${address.port}`, requests, models }
 }
 
 const freePort = async (): Promise<number> => {
@@ -399,6 +401,59 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
     const headers = JSON.stringify(request.headers)
     assert.ok(!headers.includes(firstKey) && !headers.includes(secondKey), `${request.method} ${request.url}`)
   }
+})
+
+test("startup probes only the required pair and publishes the enabled optional slots", { timeout: 240_000 }, async (t) => {
+  const upstream = await fakeCopilot(t)
+  const port = await freePort()
+  const home = await relayHome({ tokens: true })
+  await fs.writeFile(home.configPath, [
+    `port: ${port}`, `copilotBaseUrl: ${upstream.baseUrl}`, "codexSetup: false",
+    "gptModel: gpt-fixture-chat", "opusModel: claude-opus-5.5",
+    "geminiModel: Gemini-Test[1m]", "grokModel: grok-test", "",
+  ].join("\n"))
+  const relay = spawnRelay(home)
+  t.after(async () => {
+    await stopRelay(relay)
+    await removeHome(home.home)
+  })
+  await waitFor(relay, async () => (await readLogs(home.appDir)).includes("Config reloaded:"))
+
+  const base = `http://127.0.0.1:${port}/v1`
+  assert.deepEqual(upstream.models, ["gpt-fixture-chat", "claude-opus-5.5"])
+  const list = async (): Promise<string[]> => {
+    const response = await fetch(`${base}/models`)
+    const { data } = await response.json() as { data: Array<{ id: string }> }
+    return data.map(({ id }) => id)
+  }
+
+  assert.deepEqual(await list(), ["gpt-fixture-chat", "claude-opus-5.5", "Gemini-Test[1m]", "grok-test"])
+
+  const settings = JSON.parse(await fs.readFile(home.settingsPath, "utf8"))
+  assert.deepEqual(settings.modelPicker.options, [{ model: "Gemini-Test[1m]" }, { model: "grok-test" }])
+  const listing = await runCli(home, ["models"])
+  assert.equal(listing.code, 0, listing.output)
+  assert.match(listing.stdout, /^  geminiModel: Gemini-Test\[1m\] +#/m)
+  assert.match(listing.stdout, /^  grokModel: grok-test +#/m)
+  assert.match(listing.stdout, /Warning: grokModel grok-test is not advertised/)
+  assert.doesNotMatch(listing.stdout, /startup check rejects/i)
+
+  const complete = await fs.readFile(home.configPath, "utf8")
+  const grokOnly = complete.replace("geminiModel: Gemini-Test[1m]\n", "")
+  await fs.writeFile(home.configPath, grokOnly)
+  await waitFor(relay, async () => (await list()).length === 3)
+  assert.deepEqual(await list(), ["gpt-fixture-chat", "claude-opus-5.5", "grok-test"])
+
+  const requiredOnly = grokOnly.replace("grokModel: grok-test\n", "")
+  await fs.writeFile(home.configPath, requiredOnly)
+  await waitFor(relay, async () => (await list()).length === 2)
+  assert.deepEqual(await list(), ["gpt-fixture-chat", "claude-opus-5.5"])
+  assert.equal(await fs.readFile(home.configPath, "utf8"), requiredOnly)
+
+  await fs.writeFile(home.configPath, complete.replace("grokModel: grok-test", "grokModel: GPT-fixture-chat[1M]"))
+  await waitFor(relay, async () => (await list()).length === 3)
+  assert.deepEqual(await list(), ["gpt-fixture-chat", "claude-opus-5.5", "Gemini-Test[1m]"])
+  assert.deepEqual(upstream.models, ["gpt-fixture-chat", "claude-opus-5.5"])
 })
 
 // Why: startup must never wait for input. With an open stdin that nothing writes to, it reaches

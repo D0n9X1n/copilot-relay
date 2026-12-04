@@ -125,8 +125,8 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 使用发布默认值。无效重载只记录一次原因并保留当前设置。校验信息只指出键、行或规则，
 从不回显值，因为写错键的值可能是凭据。
 
-`watchAppConfig` 只读：全部已知落盘键都必须存在，包括可选但留空的搜索后端。
-空文件/部分保存不会恢复默认值。应用前还会校验第二次快照，读取或应用失败不会被标为
+`watchAppConfig` 不写文件。只有 `geminiModel` 和 `grokModel` 可以省略，其他已知键均须保留，即使 `webSearchBackend` 的值为空。保存的文件不完整时，中继不会恢复默认值。
+应用前还会校验第二次快照，读取或应用失败不会被标为
 已接受，因此修正后可以重试。每个周期都会重试，但同一文件快照与原因的组合只记录一次
 （`isSameFailure`）。重载成功，或再次干净读到已应用的文件，都会清除该记录。读取或
 校验期间落盘的新保存不算失败（`readConfigSnapshot`），下一个周期会读取更新后的文件。
@@ -350,26 +350,17 @@ WebSearch 检索使用这个当前值，翻译路径的最终回答 payload 直�
 
 ## 模型路由
 
-`src/lib/models.ts` 决定客户端能看到哪些 Copilot 模型，以及 Claude 请求发往哪里。只有两个
-槽位：`gptModel` 和 `opusModel`；`start` 在启动和每次重载时把它们存入运行时路由状态。没有模型
-列表，也没有其他路由：每个 Claude 请求都落到这两个槽位之一。
+`src/lib/models.ts` 决定客户端能看到哪些 Copilot 模型，以及 Claude 请求发往哪里。`start` 在启动和每次重载时把必需的 GPT、Opus 槽位及已启用的 Gemini、Grok 槽位存入运行时路由状态。
 
-- `routeModelSlot(model)` 对每个请求只做一次决定。它去掉所有 `[1m]` 并不区分大小写地比较：
-  先匹配 `opusModel` 的 ID，再匹配 `gptModel` 的 ID；其他包含 `opus` 的名称发往
-  `opusModel`，其余发往 `gptModel`，因此 Claude Code 选择器的别名（`opus`、`sonnet`、
-  `haiku`）始终有可预期的路由。`src/routes/claude.ts` 中的 `handleClaudeMessageRequest` 在目录发现之前
+- `routeModelSlot(model)` 为每个请求选定一次槽位。先精确匹配规范化的 ID，再匹配关键词，见[为每个客户端选择模型](ZH-Models.md)。`src/routes/claude.ts` 中的 `handleClaudeMessageRequest` 在目录发现之前
   选定槽位一次，发现之后再用 `slotModelId(slot)` 读取同一槽位的 ID：刷新后的目录可能改变槽位的
   写法，但不会改变路由。`src/claude/translate.ts` 的 `translateModelName` 调用的
   `routeModelId` 就是这两步的组合。Codex 路由单独解析模型（`resolveCodexModel`，见下文）。
-- `getSlotModelIds()` 给出提供给客户端的 ID：先是 `gptModel`，再是 `opusModel`（两者相同时
-  只出现一次），每个都经过 `normalizeClaudeModelId`。`GET /v1/models` 和启动时的
-  `Models: <gpt> (gptModel), <opus> (opusModel)` 行使用它。`getUpstreamModelIds()` 给出两个
-  槽位的上游 ID，供预检和 tokenizer 预加载使用。
+- `getSlotModelIds()` 按 GPT、Opus、Gemini、Grok 的顺序向 `GET /v1/models` 提供已启用的模型 ID。每个 ID 只列一次，显示形式由 `normalizeClaudeModelId` 决定。启动日志会列出每个槽位，即使两个槽位使用同一个 ID。`getUpstreamModelIds()` 只返回 GPT 和 Opus 的上游 ID，供预检和 tokenizer 预加载使用。
 - 槽位按"路由代次 + 目录"准备一次，而不是每个请求一次。`src/lib/state.ts` 中的
   `snapshotRuntimeState` 为每个请求复制路由，所以副本不能作为缓存键；`routingGeneration`
   在路由对象旁边的 `WeakMap` 中保存一个身份，已发布的路由和它的所有副本共享这个身份，重载时
-  发布新的身份。`preparedSlots` 先按代次、再按目录的 `models` Map 映射到准备好的槽位：两个
-  上游 ID、它们的小写形式，以及槽位配置写法、上游写法和 `[1m]` 形式的固定映射（pin）。两层键
+  发布新的身份。`preparedSlots` 先按代次、再按目录的 `models` Map 映射到准备好的槽位：已启用的上游 ID、它们的小写键，以及槽位配置写法、上游写法和 `[1m]` 形式的固定映射（pin）。两层键
   都是弱引用，因此退役代次的 pin 随它的最后一个请求一起释放。`slotPreparations()` 和
   `modelNormalizations()` 是固定这一行为的测试钩子。
 - `canonicalModelId(id, catalog)` 去掉所有 `[1m]`，取不区分大小写匹配的目录键，否则取小写 ID。
@@ -381,9 +372,7 @@ WebSearch 检索使用这个当前值，翻译路径的最终回答 payload 直�
 - `normalizeClaudeModelId(model, contextWindowTokens?)` 给出 Claude Code 看到的 ID：任何 ID
   （无论是否为 Claude）自己的目录窗口至少为 1,000,000 时加 `[1m]`（即该模型的 1M 版本，目录中
   没有单独的 `-1m` ID）；已知窗口更小时为不带后缀的 ID；窗口未知时保留传入的 ID。
-  `src/lib/claude-settings.ts` 中的 `applyClaudeConfig` 用每个已保存模型自己的窗口
-  （`contextWindowOf`）对它使用。因此没有目录时（例如独立 setup 取不到目录），ID 保持配置中的
-  写法。
+  CLI 设置采用这条规则生成新选项。未启用可选槽位时，`applyClaudeConfig` 也按各模型窗口调整已保存的模型覆盖值。窗口未知时保留配置中的 ID。
 - `loadCopilotModelCatalog` 只在 `/models` 请求上发送 `x-github-api-version: 2026-06-01`
   （`catalogApiVersion`），因为这个版本会报告 `billing.token_prices`；推理请求仍使用客户端的
   默认版本。`parseBilling` 把以"每 `batch_size` 个 token 的百分之一美元"为单位的价格换算成

@@ -6,12 +6,12 @@
 常改的是这三个键：
 
 ```yaml
-gptModel: gpt-6.2-astra     # 模型名不含 "opus" 的每个请求
-opusModel: claude-opus-5.5  # 模型名含 "opus" 的每个请求
+gptModel: gpt-6.2-astra     # 未匹配请求的默认模型
+opusModel: claude-opus-5.5  # opus 关键词使用的模型
 apiKey:                     # 绑定到 127.0.0.1 以外的地址前先设置一个 key
 ```
 
-它们对新请求立即生效，无需重启。选择这两个模型见[为每个客户端选择模型](ZH-Models.md)。
+这些设置对新请求生效，无需重启。启用可选的 `geminiModel` 和 `grokModel` 槽位或按 ID、关键词选用模型，见[为每个客户端选择模型](ZH-Models.md)。
 旧版本写入的 `models:` 行不起任何作用，可以删除。
 
 ## 配置文件
@@ -29,9 +29,7 @@ apiKey:                     # 绑定到 127.0.0.1 以外的地址前先设置一
 
 仅支持扁平标量 YAML。已知键的无效值、重复键（包括别名）及不受支持的语法会在写回前
 报错，文件保留原样供你修正。`webSearchBackend` 留空合法，不代表应清空其他设置。
-热重载是**只读（read-only）**的，只接受稳定、有效且包含全部已落盘键的文档；编辑器
-保存中的片段或空文件不会替换上一次有效的运行时设置。请补回缺失键，不要靠删除键来
-恢复默认值。写入机制的保证见[内部实现](ZH-Internals.md)。
+热重载只读配置文件，只应用稳定、有效的修改。删除 `geminiModel` 或 `grokModel`，或将其值留空，即可停用对应槽位；两个键都可以省略。下表中的其他键即使值为空也必须保留。缺少其中任何一个键，中继都会继续使用上一次有效的设置，不会恢复默认值。写入机制见[内部实现](ZH-Internals.md)。
 
 要看补齐默认值后的全部配置项及哪些需要重启，运行 `copilot-relay status`。这些是
 **磁盘上**的值，不能证明 daemon 已经加载。配置损坏时，`status` 输出不回显敏感内容的
@@ -56,6 +54,8 @@ webSearchBackend:
 claudeUpstreamApi: chat-completions
 gptModel: gpt-6.2-astra
 opusModel: claude-opus-5.5
+geminiModel:
+grokModel:
 ```
 
 ## 字段说明
@@ -75,12 +75,16 @@ opusModel: claude-opus-5.5
 | `upstreamTimeoutSeconds` | 单个 Claude 请求等待上游 Copilot 调用的最长秒数，默认 `180`；`0` 禁用 relay 的总超时。 |
 | `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；留空使用 `gptModel`。 |
 | `claudeUpstreamApi` | Claude 上游协议：`chat-completions`（默认）、`auto` 或 `messages`。不改变非 Claude 模型的路由。 |
-| `gptModel` | Claude 请求的模型名是这个槽位自己的名称、或不含 `opus` 时使用的上游模型；Codex 请求的模型不在目录中时也使用它。默认 `gpt-6.2-astra`。目录窗口至少为 1M 的 ID 在 Claude Code 中显示为 `<id>[1m]`。见[为每个客户端选择模型](ZH-Models.md)。 |
-| `opusModel` | Claude 请求的模型名是这个槽位自己的名称、或其他包含 `opus` 的名称时使用的上游模型。 |
+| `gptModel` | Claude 请求未匹配任何规则或 Codex 请求的模型不在目录中时使用的上游 ID。默认 `gpt-6.2-astra`。精确匹配及 `[1m]` 后缀见[为每个客户端选择模型](ZH-Models.md)。 |
+| `opusModel` | `opus` 关键词对应的上游 ID。 |
+| `geminiModel` | `gemini` 关键词对应的可选上游 ID，默认为空。 |
+| `grokModel` | `grok` 关键词对应的可选上游 ID，默认为空。 |
+
+请求名称与已启用的 ID 完全匹配时优先使用该 ID。否则，中继先检查 `opus`，再依次检查已启用的 `gemini` 和 `grok` 关键词；均未匹配时使用 `gptModel`。
 
 ## 选择 Claude 的上游协议
 
-先按原规则选择模型（`opusModel` 或 `gptModel`）。如果选中的上游 ID 以 `claude-`
+先选择槽位，再选择协议。如果选中的上游 ID 以 `claude-`
 开头，再由 `claudeUpstreamApi` 决定协议：
 
 | 值 | 行为 |
@@ -130,14 +134,13 @@ copilot-relay models
 该命令每次都会向配置的 `copilotBaseUrl` 发起认证的 `GET /models`，复用 relay 的
 缓存凭据、token 刷新逻辑及 `upstreamTimeoutSeconds`。没有可用缓存凭据时，现有的
 设备登录流程可能要求你完成认证。输出保留上游原始 ID，排序并去重，不会添加
-`[1m]` 等 relay 别名，也不会只列出 `gptModel` 和 `opusModel` 配置中的模型。
+`[1m]` 等 relay 别名。目录也包含未配置的模型。
 
-每行先列出 `gptModel` 或 `opusModel` 可直接使用的准确 ID，再列出目录中的显示名称。
-请求准入会拒绝的 ID 标为 `cannot be gptModel or opusModel` 并附原因，例如
+每行先列出可填入槽位的准确上游 ID，再列出目录中的显示名称。
+请求准入会拒绝的 ID 标为 `cannot serve chat requests` 并附原因，例如
 `not a chat model`；判断与真实请求使用的 `selectCopilotEndpoint` 相同。为确保显示
 安全，终端控制字符会被移除，敏感网关 URL 的尾部会被脱敏；普通模型 ID 保持不变。
-列表之后，命令会打印配置文件路径、当前的 `gptModel` 和 `opusModel` 行及各自处理的
-请求。配置的 ID 未被上游公布或无法使用时会给出警告，因为启动检查会拒绝它。
+列表后显示配置文件路径、已启用的槽位及其关键词。配置的 ID 未公布或不可用时命令会给出警告，但只有必需的 GPT 和 Opus 槽位会导致启动检查失败。
 
 要查找某个模型应填写的值，可按 ID 或显示名称搜索，搜索忽略大小写、空格和标点：
 
@@ -146,12 +149,11 @@ copilot-relay models sol fast
 ```
 
 搜索只对应一个可路由的模型，或与某个 ID 完全一致时，命令会打印应写入 `config.yaml`
-的行，例如 `gptModel: gpt-5.6-sol-fast`；包含 `opus` 的 ID 按路由规则给出
-`opusModel`。没有匹配时，会列出与搜索词开头或结尾最长相同部分的 ID，并以退出码 `1`
+的行，例如 `gptModel: gpt-5.6-sol-fast`。若槽位已使用该 ID，则保持原槽位。对于新 ID，命令会依次检查 `opus`、`gemini`、`grok` 关键词并建议相应槽位，不会自行启用。没有匹配时，会列出与搜索词开头或结尾最长相同部分的 ID，并以退出码 `1`
 结束。在 2026-10-02 检查的目录中，`gpt6-fast` 没有匹配，建议了 `gpt-5.6-sol-fast` 及
 `gpt-6` 系列模型。搜索不能与 `--deep` 同时使用；检查单个模型请用 `--deep --model <id>`。
 
-正在运行的 relay 会把 `gptModel` 或 `opusModel` 的修改应用到新请求；重启会重新执行
+正在运行的中继会把槽位修改应用到新请求；重启会重新执行
 启动检查（见下文“热重载与重启”）。空目录会明确提示，退出码为 `0`；搜索无匹配，以及
 配置、认证、网络、HTTP、超时及目录格式错误时退出码为 `1`。本地超时与上游真正返回的
 HTTP 504 会使用不同提示。
@@ -162,8 +164,7 @@ Relay 未运行或配置的模型 ID 已不在上游目录中时，仍可使用�
 token 缓存。
 
 **公布在目录中不等于已验证可用。** 目录条目不能证明推理请求一定成功，也不能保证
-兼容 relay 请求、工具或某个 effort 档位。选好模型后，启动流程会检查配置的 ID 并
-发送探测请求；`copilot-relay status --deep` 则通过正在运行的 relay 检查真实请求。
+兼容 relay 请求、工具或某个 effort 档位。启动流程只检查 GPT 和 Opus 槽位，并向这两个模型发送探测请求；`copilot-relay status --deep` 则通过正在运行的 relay 检查真实请求。
 相比之下，`copilot-relay status` 显示配置的 relay ID；本地 `GET /v1/models` 还会在
 目录提供数据时返回缓存的 `context_window`、`max_input_tokens` 和 `max_tokens`。
 这两者都不会拉取上游目录。
@@ -707,6 +708,8 @@ Upstream request failed without a response. HTTPS_PROXY or HTTP_PROXY is set, bu
 - `claudeUpstreamApi`
 - `gptModel`
 - `opusModel`
+- `geminiModel`
+- `grokModel`
 - `apiKey`
 
 需要重启：
@@ -736,8 +739,7 @@ relay 仍会每秒重试，但不会重复这一行。再次保存文件或原�
 每次尝试都会读取实时刷新的 token。
 
 改 `gptModel` 会改变新请求的上游路由，但不会重写 `~/.claude/settings.json` 中已有的模型或
-token 设置。切换模型时应检查这些设置；自动设置只补充缺失的预算值。改 `gptModel` 或
-`opusModel` 会立即改变 `GET /v1/models`，但 Codex 的模型列表在启动时写入，需要重启中继。
+token 设置。切换模型时应检查这些设置；自动设置只补充缺失的预算值。修改任一槽位会更新 `GET /v1/models`。Codex 模型列表只包含 GPT 和 Opus 槽位，在启动时写入。
 
 ## Claude Code 配置
 
@@ -786,12 +788,7 @@ CLAUDE_CODE_AUTO_MODE_SERVER=0
 
 ### 在模型选择器中选择模型
 
-只有在 `model` 和 `ANTHROPIC_MODEL` 都未设置时，`claudeSetup` 才把 `model` 设为 `gptModel` 的
-Claude Code ID。它保留你已有的模型设置，只按各模型自己的窗口调整其中的 `[1m]`，并且从不写入
-`availableModels` 或 `modelPicker`。要在
-`/model` 中按各自的名称显示两个槽位，请按[为每个客户端选择模型](ZH-Models.md)的说明，
-在用户级 `~/.claude/settings.json` 中添加 `modelPicker`；该页也解释了为什么 Claude Code 的
-网关模型发现不会列出非 Claude 模型。
+只有 `model` 和 `ANTHROPIC_MODEL` 均未设置时，`claudeSetup` 才会把 `model` 设为 GPT 槽位的 Claude Code ID。启用可选槽位后，CLI 设置仅向 `modelPicker.options` 追加缺少的 ID，保留已有的默认选择、别名和子代理设置，不修改或删除已有选项。两个可选槽位均禁用时，选择器保持原样，已保存模型的 ID 仍按已知窗口大小调整。设置不会写入 `availableModels`。手动配置选择器的示例见[为每个客户端选择模型](ZH-Models.md)。
 
 ## 运行时文件
 

@@ -10,7 +10,11 @@ export type ReasoningEffort = "none" | ConfiguredReasoningEffort
 export interface ModelRoutingConfig {
   gptModel: string
   opusModel: string
+  geminiModel?: string
+  grokModel?: string
 }
+
+export type ModelSlot = keyof ModelRoutingConfig
 
 export interface ModelTokenLimits {
   max_context_window_tokens: number
@@ -99,8 +103,7 @@ export const isClaudeModelId = (model: string): boolean => model.startsWith("cla
  * version, `<id>[1m]`, Claude models included; a smaller known window shows the plain ID, and an
  * unknown window leaves the ID as given. [1m] overrides Claude Code's numeric context setting.
  */
-export const normalizeClaudeModelId = (model: string, contextWindowTokens?: number): string => {
-  const catalog = currentCopilotCatalog()
+export const normalizeClaudeModelId = (model: string, contextWindowTokens?: number, catalog = currentCopilotCatalog()): string => {
   const canonical = canonicalModelId(model, catalog)
   const contextWindow = contextWindowTokens ?? catalog?.get(canonical)?.limits?.max_context_window_tokens
   if (contextWindow === undefined) {
@@ -113,12 +116,9 @@ export const normalizeClaudeModelId = (model: string, contextWindowTokens?: numb
 const getConfiguredModelRouting = (): ModelRoutingConfig =>
   getRuntimeState().modelRouting ?? defaultModelRouting
 
-// The two slots in wire spelling, with their lowercase forms for matching a requested name.
 interface PreparedSlots {
-  gptModel: string
-  opusModel: string
-  gptKey: string
-  opusKey: string
+  wire: ModelRoutingConfig
+  exact: Map<string, ModelSlot>
   // The slots' configured and wire spellings, with their [1m] forms, each mapped to its canonical ID.
   pins: Map<string, string>
 }
@@ -140,9 +140,29 @@ export const slotPreparations = (): number => preparations
 const prepareSlots = (routing: ModelRoutingConfig, catalog: ReadonlyMap<string, CopilotModel> | undefined): PreparedSlots => {
   preparations++
   const pins = new Map<string, string>()
-  const gptModel = pinSlotSpelling(pins, routing.gptModel, catalog)
-  const opusModel = pinSlotSpelling(pins, routing.opusModel, catalog)
-  return { gptModel, opusModel, gptKey: gptModel.toLowerCase(), opusKey: opusModel.toLowerCase(), pins }
+  const exact = new Map<string, ModelSlot>()
+  const prepare = (key: ModelSlot, configured: string): string => {
+    const id = pinSlotSpelling(pins, configured, catalog)
+    const lower = id.toLowerCase()
+    if (!exact.has(lower)) {
+      exact.set(lower, key)
+    }
+
+    return id
+  }
+
+  const wire: ModelRoutingConfig = {
+    opusModel: prepare("opusModel", routing.opusModel),
+    gptModel: prepare("gptModel", routing.gptModel),
+  }
+  for (const key of ["geminiModel", "grokModel"] as const) {
+    const id = routing[key]
+    if (id) {
+      wire[key] = prepare(key, id)
+    }
+  }
+
+  return { wire, exact, pins }
 }
 
 // The prepared slots of the current routing generation for this catalog, when they exist; nothing is
@@ -178,48 +198,63 @@ const getPreparedSlots = (): PreparedSlots => {
 
 export const getModelRouting = (): ModelRoutingConfig => {
   const slots = getPreparedSlots()
-  return { gptModel: slots.gptModel, opusModel: slots.opusModel }
+  return { ...slots.wire }
 }
 
-/**
- * The models clients are offered: gptModel, then opusModel unless it is the same model, each as
- * Claude Code sees it. A slot keeps its configured spelling, so a configured [1m] survives while the
- * window is unknown.
- */
+export const configuredSlots = (routing: ModelRoutingConfig): Array<[ModelSlot, string]> => {
+  const slots: Array<[ModelSlot, string]> = [["gptModel", routing.gptModel], ["opusModel", routing.opusModel]]
+  for (const key of ["geminiModel", "grokModel"] as const) {
+    const id = routing[key]
+    if (id) {
+      slots.push([key, id])
+    }
+  }
+
+  return slots
+}
+
 export const getSlotModelIds = (): Array<string> => {
-  const routing = getConfiguredModelRouting()
-  const slots = getPreparedSlots()
-  const gpt = normalizeClaudeModelId(routing.gptModel)
-  return slots.opusKey === slots.gptKey ? [gpt] : [gpt, normalizeClaudeModelId(routing.opusModel)]
+  const seen = new Set<string>()
+  return configuredSlots(getConfiguredModelRouting()).flatMap(([slot, configured]) => {
+    const id = slotModelId(slot)
+    if (seen.has(id)) {
+      return []
+    }
+
+    seen.add(id)
+    return [normalizeClaudeModelId(configured)]
+  })
 }
 
-// Preflight and the tokenizer preload cover the two slots.
+// Optional slots must not introduce startup probes or block startup.
 export const getUpstreamModelIds = (): Array<string> => {
   const slots = getPreparedSlots()
-  return [slots.gptModel, slots.opusModel]
+  return [slots.wire.gptModel, slots.wire.opusModel]
 }
 
-export type ModelSlot = "gptModel" | "opusModel"
-
-// A slot's own name reaches that slot, opusModel checked first; any other name with "opus" goes to
-// opusModel and the rest to gptModel, so Claude Code's picker aliases keep a predictable route.
+// Explicit IDs keep their meaning even when they contain another slot's keyword.
 export const routeModelSlot = (model: string): ModelSlot => {
   const slots = getPreparedSlots()
   const requested = model.trim().replace(/\[1m\]/gi, "").toLowerCase()
-  if (requested === slots.opusKey) {
+  const exact = slots.exact.get(requested)
+  if (exact !== undefined) {
+    return exact
+  }
+
+  if (requested.includes("opus")) {
     return "opusModel"
   }
 
-  if (requested === slots.gptKey) {
-    return "gptModel"
+  if (slots.wire.geminiModel && requested.includes("gemini")) {
+    return "geminiModel"
   }
 
-  return requested.includes("opus") ? "opusModel" : "gptModel"
+  return slots.wire.grokModel && requested.includes("grok") ? "grokModel" : "gptModel"
 }
 
 // A slot's ID in the current catalog's spelling. After discovery replaces the catalog it reads the
 // same slot again, so a chosen slot keeps its route and takes the refreshed spelling.
-export const slotModelId = (slot: ModelSlot): string => getPreparedSlots()[slot]
+export const slotModelId = (slot: ModelSlot): string => getPreparedSlots().wire[slot]!
 
 export const routeModelId = (model: string): string => slotModelId(routeModelSlot(model))
 

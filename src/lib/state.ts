@@ -20,7 +20,7 @@ export const getRuntimeState = (): RuntimeState => requestState.getStore() ?? ru
 
 // Each routing object's generation: one identity shared by the routing a reload publishes and every
 // request's copy of it, so work prepared for one generation is reused by all of its copies. It is kept
-// beside the object rather than on it, so the routing keeps its two fields in captures and replays.
+// beside the object rather than on it, so captures and replays contain only the configured slots.
 const routingGenerations = new WeakMap<ModelRoutingConfig, object>()
 
 export const routingGeneration = (routing: ModelRoutingConfig): object => {

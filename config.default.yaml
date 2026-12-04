@@ -83,11 +83,17 @@ webSearchBackend:
 # Explicit alternatives: auto, messages.
 claudeUpstreamApi: chat-completions
 
-# Model routing for Claude requests: a model name equal to gptModel or opusModel uses that model;
-# any other name containing "opus" uses opusModel, and the rest use gptModel.
+# A configured ID selects its slot. Otherwise check opus, then enabled gemini and grok
+# keywords in order; unmatched names use gptModel.
 #
-# Upstream Copilot model used for non-Opus requests.
+# Default upstream Copilot model.
 gptModel: gpt-6.2-astra
 
 # Upstream Copilot model used for Opus requests.
 opusModel: claude-opus-5.5
+
+# Upstream ID for the gemini keyword. Empty disables this slot.
+geminiModel:
+
+# Upstream ID for the grok keyword. Empty disables this slot.
+grokModel:

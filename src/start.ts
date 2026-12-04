@@ -9,13 +9,13 @@ import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
 import { applyClaudeConfig } from "~/lib/claude-settings"
 import { readProxyConfig } from "~/lib/config"
-import { startupCodexSetup } from "~/lib/client-setup"
+import { optionalPickerModels, startupCodexSetup } from "~/lib/client-setup"
 import { getClaudeConfigPath } from "~/lib/defaults"
 import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
-import { defaultReasoningEffort, getSlotModelIds, getUpstreamModelIds } from "~/lib/models"
+import { configuredSlots, defaultReasoningEffort, normalizeClaudeModelId, getUpstreamModelIds } from "~/lib/models"
 import { getCachedCopilotModel } from "~/copilot/models"
 import { validateUpstream } from "~/lib/preflight"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
@@ -156,6 +156,8 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
     runtimeState.modelRouting = {
       gptModel: nextConfig.gptModel,
       opusModel: nextConfig.opusModel,
+      ...(nextConfig.geminiModel && { geminiModel: nextConfig.geminiModel }),
+      ...(nextConfig.grokModel && { grokModel: nextConfig.grokModel }),
     }
   }
 
@@ -190,8 +192,8 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
     process.exit(1)
   }
 
-  const [gptSlot, opusSlot = gptSlot] = getSlotModelIds()
-  log.info(`Models: ${gptSlot} (gptModel), ${opusSlot} (opusModel)`)
+  const slots = configuredSlots(appConfig).map(([key, id]) => `${normalizeClaudeModelId(id)} (${key})`)
+  log.info(`Models: ${slots.join(", ")}`)
 
   // Preflight has read each model's tokenizer from the catalog. Loading them before listening keeps
   // the first count_tokens request from waiting for one.
@@ -230,6 +232,7 @@ export async function startRelay(appConfig?: AppConfig): Promise<void> {
         baseUrl,
         configPath: claudeConfigPath,
         gptModel: appConfig.gptModel,
+        optionalModels: optionalPickerModels(appConfig, config.modelCatalog),
         gptLimits,
         contextWindowOf: (model) => getCachedCopilotModel(config, model)?.limits?.max_context_window_tokens,
         maxOutputTokens: gptLimits && opusLimits ?

@@ -71,7 +71,9 @@ interface ProbeResult {
  * `upstreamProxy` is the display form too: a proxy URL can carry a user name
  * and password, so only its origin is shown.
  */
-export type StatusConfig = Omit<AppConfig, "upstreamProxy" | "webSearchBackend"> & {
+export type StatusConfig = Omit<AppConfig, "geminiModel" | "grokModel" | "upstreamProxy" | "webSearchBackend"> & {
+  geminiModel: string | null
+  grokModel: string | null
   upstreamProxy: string | null
   webSearchBackend: string | null
 }
@@ -82,6 +84,8 @@ export const toStatusConfig = (config: AppConfig): StatusConfig => ({
   copilotBaseUrl: formatUrlForDisplay(config.copilotBaseUrl),
   upstreamProxy: config.upstreamProxy === undefined ? null : formatUpstreamProxyForDisplay(config.upstreamProxy),
   webSearchBackend: config.webSearchBackend ?? null,
+  geminiModel: config.geminiModel ?? null,
+  grokModel: config.grokModel ?? null,
   claudeUpstreamApi: config.claudeUpstreamApi ?? "chat-completions",
 })
 
@@ -206,7 +210,9 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   webSearchBackend: 11,
   gptModel: 12,
   opusModel: 13,
-  claudeUpstreamApi: 14,
+  geminiModel: 14,
+  grokModel: 15,
+  claudeUpstreamApi: 16,
 }
 
 const configRowKeys = (
@@ -217,6 +223,8 @@ const configRowKeys = (
 // from a bug that dropped it.
 const unsetConfigText: Partial<Record<keyof StatusConfig, string>> = {
   apiKey: "(unset — clients need no key)",
+  geminiModel: "(disabled)",
+  grokModel: "(disabled)",
   upstreamProxy: "(unset — connects directly)",
   webSearchBackend: "(unset — uses gptModel)",
 }

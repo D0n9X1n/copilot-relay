@@ -716,7 +716,12 @@ test("keeps the --json config key set stable when optional keys are unset", () =
     config: Record<string, unknown>
   }
 
-  assert.equal(Object.keys(parsed.config).length, 15)
+  assert.equal(Object.keys(parsed.config).length, 17)
+  assert.equal(parsed.config.geminiModel, null)
+  assert.equal(parsed.config.grokModel, null)
+  const out = render({ ...baseStatus, config: { ...baseConfig, geminiModel: "custom-id" } })
+  assert.match(out, /^\s+geminiModel\s+custom-id$/m)
+  assert.match(out, /^\s+grokModel\s+\(disabled\)$/m)
   assert.ok("webSearchBackend" in parsed.config)
   assert.equal(parsed.config.webSearchBackend, null)
   assert.ok("upstreamProxy" in parsed.config)
@@ -824,7 +829,7 @@ test("hides copilot base url path, query and fragment in --json output", () => {
 
   const parsed = JSON.parse(serialized) as { config: Record<string, unknown> }
   // Key set and count must not shift just because one value is now redacted.
-  assert.equal(Object.keys(parsed.config).length, 15)
+  assert.equal(Object.keys(parsed.config).length, 17)
   assert.ok(String(parsed.config.copilotBaseUrl).includes("https://gateway.example"))
 })
 

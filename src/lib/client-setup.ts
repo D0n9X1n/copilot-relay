@@ -12,7 +12,7 @@ import { applyClaudeAppSetup } from "~/lib/claude-app"
 import { applyClaudeConfig } from "~/lib/claude-settings"
 import { getClaudeConfigPath, getCodexHome } from "~/lib/defaults"
 import { log } from "~/lib/log"
-import { canonicalModelId } from "~/lib/models"
+import { canonicalModelId, normalizeClaudeModelId } from "~/lib/models"
 import { paths } from "~/lib/paths"
 
 export const setupTargets = ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app"] as const
@@ -38,6 +38,9 @@ interface SetupContext {
 
 const capabilities = (context: SetupContext, id: string) => context.catalog?.models.get(id)
 
+export const optionalPickerModels = (config: AppConfig, catalog?: CopilotModelCatalog): string[] =>
+  [config.geminiModel, config.grokModel].flatMap((id) => id ? [normalizeClaudeModelId(id, undefined, catalog?.models)] : [])
+
 export const setupClaudeCodeCli = async (context: SetupContext): Promise<SetupOutcome> => {
   const { appConfig } = context
   const configPath = getClaudeConfigPath()
@@ -53,6 +56,7 @@ export const setupClaudeCodeCli = async (context: SetupContext): Promise<SetupOu
     baseUrl: context.baseUrl,
     configPath,
     gptModel: appConfig.gptModel,
+    optionalModels: optionalPickerModels(appConfig, context.catalog),
     gptLimits,
     contextWindowOf: (model) => capabilities(context, model)?.limits?.max_context_window_tokens,
     maxOutputTokens: gptLimits && opusLimits ?

@@ -332,7 +332,7 @@ test("models never prints the relay apiKey from gptModel, a catalog ID, a displa
   const unadvertised = await harness.run()
 
   assert.equal(unadvertised.code, 0, unadvertised.output)
-  assert.match(unadvertised.stdout, /^ {2}gptModel: \[redacted\] +# requests without "opus" in the model name$/m)
+  assert.match(unadvertised.stdout, /^ {2}gptModel: \[redacted\] +# fallback for unmatched requests$/m)
   assert.match(unadvertised.stdout, /Warning: gptModel \[redacted\] is not advertised by upstream\./)
 
   // The key as a catalog ID, inside a display name, and ending a name too long to show whole.
@@ -372,7 +372,7 @@ for (const [name, mark] of [["U+200B", "\u200b"], ["U+0085", "\u0085"]] as const
 
     assert.equal(listed.code, 0, listed.output)
     assert.match(listed.stdout, /^ {2}named-model {2}Leaked \[redacted\] name +– +–$/m)
-    assert.match(listed.stdout, /^ {2}gptModel: \[redacted\] +# requests without "opus" in the model name$/m)
+    assert.match(listed.stdout, /^ {2}gptModel: \[redacted\] +# fallback for unmatched requests$/m)
 
     // In a search.
     const searched = await harness.run(["models", split])
@@ -394,12 +394,12 @@ test("models shows display names, marks IDs that cannot be configured, and expla
   assert.equal(result.code, 0, result.output)
   assert.match(result.stdout, /^Copilot chat models · 2 of 3\n\n {2}MODEL +NAME +COST +CONTEXT\n {2}gpt-6-astra +GPT-6 Astra +– +–\n {2}unnamed-chat +– +–\n\n1 model that is not a chat model is hidden: copilot-relay models --all$/m)
   assert.ok(result.stdout.includes(`Config file: ${path.join("~", ".copilot-relay", "config.yaml")}`), result.stdout)
-  assert.match(result.stdout, /^ {2}gptModel: missing-gpt-model {4}# requests without "opus" in the model name$/m)
-  assert.match(result.stdout, /^ {2}opusModel: missing-opus-model {2}# requests with "opus" in the model name$/m)
+  assert.match(result.stdout, /^ {2}gptModel: missing-gpt-model {4}# fallback for unmatched requests$/m)
+  assert.match(result.stdout, /^ {2}opusModel: missing-opus-model {2}# keyword: opus$/m)
   assert.match(result.stdout, /Warning: gptModel missing-gpt-model is not advertised by upstream\./)
   assert.match(result.stdout, /Warning: opusModel missing-opus-model is not advertised by upstream\./)
-  assert.match(result.stdout, /Set gptModel or opusModel to a chat model ID exactly as listed\./)
-  assert.match(result.stdout, /A running relay uses the change for new requests; a restart rechecks it\./)
+  assert.match(result.stdout, /Use exact chat model IDs\. Leave geminiModel or grokModel blank to disable it\./)
+  assert.match(result.stdout, /Changes apply to new requests\. Startup probes only gptModel and opusModel\./)
   assert.equal(harness.requests.length, 1)
 })
 
@@ -428,7 +428,7 @@ test("models hides non-chat models from the plain listing, shows them with --all
   assert.equal(all.code, 0, all.output)
   assert.match(all.stdout, /^Copilot models · 2$/m)
   assert.match(all.stdout, /^ {2}text-embedding-ada-002 +Embedding V2 Ada +– +– {2}! not a chat model$/m)
-  assert.match(all.stdout, /^! marks a model that cannot be gptModel or opusModel\.$/m)
+  assert.match(all.stdout, /^! marks a model that cannot serve chat requests\.$/m)
   // The test's home is a long temporary path; under a real home the config line reads from ~.
   for (const line of all.stdout.split("\n").filter((text) => !text.startsWith("Config file:"))) {
     assert.ok(displayWidth(line) <= 80, `${displayWidth(line)}: ${line}`)
@@ -442,7 +442,7 @@ test("models hides non-chat models from the plain listing, shows them with --all
   assert.equal(searched.code, 0, searched.output)
   assert.match(searched.stdout, /^Upstream models matching "ada" \(1\):$/m)
   assert.match(searched.stdout, /text-embedding-ada-002 .*! not a chat model/)
-  assert.match(searched.stdout, /^! marks a model that cannot be gptModel or opusModel\.$/m)
+  assert.match(searched.stdout, /^! marks a model that cannot serve chat requests\.$/m)
 
   // Forced color reaches stdout, NO_COLOR removes it.
   const colored = await harness.run(["models", "--all"], { NO_COLOR: undefined, FORCE_COLOR: "1" })
@@ -542,7 +542,7 @@ test("models search prints the config line for one match and suggests the closes
 
   assert.equal(none.code, 1)
   assert.match(none.stdout, /^No upstream model matches "gpt6-fast"\. Closest IDs \(3\):\n\n {2}MODEL +NAME +COST +CONTEXT\n {2}gpt-5\.6-sol-fast {2}GPT-5\.6 Sol Fast \(Internal only\) +– +–\n {2}gpt-6-astra +GPT-6 Astra +– +–\n {2}gpt-6\.1-sol +GPT-6\.1 Sol +– +–$/m)
-  assert.match(none.stdout, /Set gptModel or opusModel to a chat model ID exactly as listed\./)
+  assert.match(none.stdout, /Use exact chat model IDs\. Leave geminiModel or grokModel blank to disable it\./)
 
   // With nothing close, the hint names --all, since the plain listing hides non-chat models.
   const nothing = await harness.run(["models", "unrelated-word"])

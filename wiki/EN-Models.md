@@ -1,39 +1,36 @@
 # Choose models for each agent
 
-The relay serves two Copilot models: `gptModel` and `opusModel`. Every Claude
-request reaches one of them, so Claude Code always works with one predictable pair;
-Codex and the Copilot apps are offered the same two and can also ask for another
-model the catalog lists. This page covers the rule, how to pick the two models, the 1M
-context window, cost, and what to set in each client. Every other key is in
-[Configuration](EN-Configuration.md).
+Claude Code uses `gptModel` and `opusModel` by default. To add another choice, set `geminiModel`, `grokModel`, or both to a Copilot model ID. These optional slots do not change Codex or desktop setup. See [Configuration](EN-Configuration.md) for the other keys.
 
-## The two-model rule
+## How Claude requests select a slot
 
 ```yaml
 gptModel: gpt-6.2-astra
 opusModel: claude-opus-5.5
+geminiModel:
+grokModel:
 ```
 
-| Requested model name | Reaches |
-| --- | --- |
-| exactly `opusModel`, in any case, with or without `[1m]` | `opusModel` |
-| exactly `gptModel`, in any case, with or without `[1m]` | `gptModel` |
-| any other name containing `opus`, such as `opus` or `claude-opus-4-5-20251101` | `opusModel` |
-| any other name, such as `sonnet`, `haiku`, `claude-haiku-4-5-20251001` or `grok-4.7` | `gptModel` |
+The relay ignores surrounding whitespace, case and `[1m]` markers when matching the request. The first matching rule wins:
 
-- A slot's own name wins over the `opus` rule, so `gptModel: gpt-opus-lab` and
-  `opusModel: claude-sonnet-5` each reach their own slot.
-- Clients are offered exactly these two models: `GET /v1/models` lists `gptModel`,
-  then `opusModel`, and lists one entry when both name the same model.
+| Requested model name | Slot |
+| --- | --- |
+| Exact configured ID | First match in `opusModel`, `gptModel`, `geminiModel`, `grokModel` order |
+| Contains `opus` | `opusModel` |
+| Contains `gemini` and the slot is enabled | `geminiModel` |
+| Contains `grok` and the slot is enabled | `grokModel` |
+| Anything else, including `sonnet` and `haiku` | `gptModel` |
+
+- With `gptModel: grok-4.6` and `grokModel: grok-4.7`, `grok-4.6` keeps its exact match and `grok` selects `grok-4.7`. With `grokModel` blank, the Grok keyword has no effect, even if the catalog lists Grok models.
+- `GET /v1/models` lists GPT, Opus, then enabled Gemini and Grok slots. If slots share an ID, only the first entry appears.
 - The rule applies to Claude Code's routes (`POST /v1/messages` and
   `/v1/messages/count_tokens`). Codex's route, `POST /v1/responses`, keeps its own
   rule; see [Codex](EN-Codex.md).
-- Both keys hot-reload for Claude Code routing and `GET /v1/models`. Restart the relay
-  to change what Codex lists.
+- Slot changes apply to new requests and `GET /v1/models`. An in-flight request keeps its model. Restart the relay to update the Codex list, which uses only GPT and Opus.
 - A fresh install starts with `gptModel: gpt-6.2-astra`. An existing `config.yaml`
   keeps its own value.
 
-## Pick the two models
+## Set the upstream IDs
 
 `copilot-relay models` lists every model your Copilot account can use, with its cost
 and context window:
@@ -42,8 +39,7 @@ and context window:
 copilot-relay models
 ```
 
-Set `gptModel` and `opusModel` to IDs exactly as listed. Startup probes both and
-stops if Copilot's catalog lacks either.
+Set each enabled slot to the exact upstream ID you want. Startup checks and probes only `gptModel` and `opusModel` and stops if either is missing. A missing or blank optional value disables its slot. If Copilot rejects an enabled optional model, the request reports the model ID; it does not retry on GPT or stop the relay.
 
 A config written by an earlier release may still have a `models:` line. It has no
 effect and its value is not checked; you can delete it.
@@ -91,7 +87,9 @@ Claude Code sees it when no model is chosen yet. Claude Code's own picker aliase
 then follow the rule above: Opus reaches `opusModel`, Sonnet and Haiku reach
 `gptModel`.
 
-To show both slots by their own names in `/model`, add a `modelPicker` to your user
+When you enable an optional slot, CLI setup appends its full ID to `modelPicker.options` unless that ID is already present. It keeps existing labels, order, the default selection and model overrides, including Sonnet, Haiku and subagents. Setup never removes old rows. With no optional slots it leaves the picker untouched.
+
+To show the GPT and Opus slots by their own names in `/model`, add a `modelPicker` to your user
 `~/.claude/settings.json` (Claude Code 2.1.242 or newer), keeping the relay connection
 and every other setting:
 

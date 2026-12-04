@@ -10,6 +10,7 @@ interface ApplyClaudeConfigInput {
   configPath: string
   gptModel: string
   gptLimits?: ModelTokenLimits
+  optionalModels?: string[]
   // A model's catalog window; unknown leaves its ID as written.
   contextWindowOf?: (model: string) => number | undefined
   maxOutputTokens?: number
@@ -110,21 +111,42 @@ export async function applyClaudeConfig(
       ? (env.ANTHROPIC_BASE_URL as string)
       : undefined
 
+  const optionalModels = input.optionalModels ?? []
+  if (optionalModels.length > 0) {
+    const picker = parsed.modelPicker === undefined ? {} : parsed.modelPicker
+    if (!isRecord(picker) || (picker.options !== undefined && !Array.isArray(picker.options))) {
+      return { configPath, changed: false, created, skippedReason: "the model picker has an unexpected type" }
+    }
+
+    const options: unknown[] = picker.options ?? []
+    const keyOf = (id: string) => normalizeCopilotModelId(id.trim()).toLowerCase()
+    const seen = new Set(options.flatMap((row) => isRecord(row) && typeof row.model === "string" ? [keyOf(row.model)] : []))
+    for (const model of optionalModels) {
+      const key = keyOf(model)
+      if (!seen.has(key)) {
+        options.push({ model })
+        seen.add(key)
+      }
+    }
+
+    parsed.modelPicker = { ...picker, options }
+  }
+
   const hadPrimaryModelOverride = hasPrimaryModelOverride(parsed, env)
   const contextWindow = input.gptLimits?.max_context_window_tokens
   const windowOf = (model: string): number | undefined => input.contextWindowOf?.(normalizeCopilotModelId(model))
   const claudeGptModel = normalizeClaudeModelId(gptModel, windowOf(gptModel) ?? contextWindow)
   const shouldSeedTopLevelModel = !hadPrimaryModelOverride
-  const nextModel =
-    typeof parsed.model === "string"
-      ? normalizeClaudeModelId(parsed.model, windowOf(parsed.model))
-      : undefined
+  // Adding picker rows must not edit a saved default or redirect an alias or subagent.
+  if (optionalModels.length === 0) {
+    if (typeof parsed.model === "string") {
+      parsed.model = normalizeClaudeModelId(parsed.model, windowOf(parsed.model))
+    }
 
-  // ANTHROPIC_MODEL outranks the saved model setting, so only normalize it
-  // when the user already set it; managed defaults belong in `model`.
-  for (const key of knownModelEnvKeys) {
-    if (typeof env[key] === "string") {
-      env[key] = normalizeClaudeModelId(env[key], windowOf(env[key]))
+    for (const key of knownModelEnvKeys) {
+      if (typeof env[key] === "string") {
+        env[key] = normalizeClaudeModelId(env[key], windowOf(env[key]))
+      }
     }
   }
 
@@ -160,7 +182,6 @@ export async function applyClaudeConfig(
 
   const next: Record<string, unknown> = {
     ...parsed,
-    ...(nextModel !== undefined && { model: nextModel }),
     ...(shouldSeedTopLevelModel && { model: claudeGptModel }),
     env,
   }

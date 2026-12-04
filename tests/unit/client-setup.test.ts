@@ -138,6 +138,40 @@ test("app setup makes a key-bearing entry owner-only again even when its content
   assert.equal((await fs.stat(entryPath)).mode & 0o777, 0o600)
 })
 
+test("CLI setup appends missing optional choices once and leaves the user's selections alone", async (t) => {
+  const { setupClaudeCodeCli } = await import("../../src/lib/client-setup")
+  const dir = process.env.CLAUDE_CONFIG_DIR!
+  await fs.mkdir(dir, { recursive: true })
+  const settings = path.join(dir, "settings.json")
+  t.after(() => fs.rm(settings, { force: true }))
+  const options = [{ model: "custom", label: "My default" }, { model: "GROK-test[1m]", label: "My tools" }]
+  const env = {
+    ANTHROPIC_DEFAULT_SONNET_MODEL: "custom",
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: "grok-test[1m]",
+    CLAUDE_CODE_SUBAGENT_MODEL: "custom",
+  }
+  await fs.writeFile(settings, JSON.stringify({ model: "custom", modelPicker: { replaceBuiltInOptions: true, options }, env }))
+  const limits = { max_context_window_tokens: 1_000_000, max_prompt_tokens: 999_000, max_output_tokens: 1_000 }
+  const catalog = new Map([["gemini-Test", { limits }], ["custom", { limits }]])
+  const context = {
+    appConfig: { apiKey: "", gptModel: "main", opusModel: "other", geminiModel: "GEMINI-TEST", grokModel: "grok-test" } as never,
+    baseUrl: "http://127.0.0.1:4142",
+    catalog: { baseUrl: "https://fixture.invalid", models: catalog },
+    force: false,
+  }
+  assert.equal((await setupClaudeCodeCli(context)).status, "updated")
+  const written = await fs.readFile(settings, "utf8")
+  const saved = JSON.parse(written)
+  assert.deepEqual(saved.modelPicker, { replaceBuiltInOptions: true, options: [...options, { model: "gemini-Test[1m]" }] })
+  assert.equal(saved.model, "custom")
+  for (const [key, value] of Object.entries(env)) {
+    assert.equal(saved.env[key], value)
+  }
+
+  assert.equal((await setupClaudeCodeCli(context)).status, "already up to date")
+  assert.equal(await fs.readFile(settings, "utf8"), written)
+})
+
 test("Claude Code CLI setup reports a settings file it will not touch as a failure", async (t) => {
   const { setupClaudeCodeCli } = await import("../../src/lib/client-setup")
   const dir = process.env.CLAUDE_CONFIG_DIR!

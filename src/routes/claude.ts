@@ -39,6 +39,7 @@ import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
 import type { ProxyEnv } from "~/lib/config"
 import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
+import { printableCell } from "~/lib/terminal"
 import { getRequestReasoningEffort, getSlotModelIds, normalizeCopilotModelId, routeModelSlot, slotModelId } from "~/lib/models"
 import { getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
 import { getTokenCount, isSupportedTokenizer, type TokenizerModel } from "~/lib/tokenizer"
@@ -66,6 +67,21 @@ const createTokenCountModel = (modelId: string, tokenizer = "o200k_base"): Token
   capabilities: { tokenizer },
   id: modelId,
 })
+
+const modelErrorResponse = (model: string, text: string, status: number, headers?: Headers): Response => {
+  const label = `model=${printableCell(model)}`
+  try {
+    const body = JSON.parse(text)
+    if (typeof body?.error?.message === "string") {
+      body.error.message += ` (${label})`
+      return Response.json(body, { status, headers })
+    }
+  } catch {
+    // Copilot can reject a model with a plain-text response.
+  }
+
+  return Response.json({ type: "error", error: { type: "api_error", message: `Upstream request failed (${label}, HTTP ${status}).` } }, { status, headers })
+}
 
 const isNonStreamingResponse = (
   response: Awaited<ReturnType<typeof createChatCompletions>>,
@@ -596,12 +612,14 @@ claudeRoutes.post("/messages", async (c) => {
   const claudePayload = removeBillingLine(receivedPayload)
   const requestSignal = createCopilotRequestSignal(c.req.raw.signal)
   let upstreamModel = ""
+  let optionalSlot = false
   try {
     // Rejects a malformed effort control with HTTP 400 before any other work.
     getRequestReasoningEffort(claudePayload)
 
     // One routing decision per request: the slot is chosen here and never again.
     const slot = routeModelSlot(claudePayload.model)
+    optionalSlot = slot === "geminiModel" || slot === "grokModel"
     upstreamModel = slotModelId(slot)
     const validate = () => {
       if (shouldUseNativeMessages(config, upstreamModel)) {
@@ -656,6 +674,11 @@ claudeRoutes.post("/messages", async (c) => {
       }
     }
 
+    if (optionalSlot) {
+      headers.set("content-type", "application/json")
+      return modelErrorResponse(upstreamModel, await error.response.text(), error.response.status, headers)
+    }
+
     return new Response(await error.response.arrayBuffer(), {
       status: error.response.status,
       statusText: error.response.statusText,
@@ -694,6 +717,10 @@ claudeRoutes.post("/messages", async (c) => {
 
         const errorEvent = translateErrorToClaudeErrorEvent(error)
         if (errorEvent.type === "error") {
+          if (optionalSlot) {
+            errorEvent.error.message += ` (model=${printableCell(upstreamModel)})`
+          }
+
           errorEvent.error.message += ` (request_id=${requestId})`
         }
 
@@ -734,6 +761,10 @@ claudeRoutes.post("/messages", async (c) => {
 
       const text = await error.response.text().catch(() => "")
       c.set("requestErrorMessage", error.detail ?? text.slice(0, 240))
+      if (optionalSlot) {
+        return modelErrorResponse(upstreamModel, text, error.response.status)
+      }
+
       return new Response(text, {
         status: error.response.status,
         headers: {

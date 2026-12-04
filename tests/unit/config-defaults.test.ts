@@ -88,6 +88,19 @@ test("uses shipped defaults for a fresh install", async () => {
   assert.doesNotMatch(await readConfigFile(), /^models:/m)
 })
 
+test("optional slots use only explicit nonblank IDs", async () => {
+  for (const [yaml, gemini, grok] of [
+    ["port: 5000\n", undefined, undefined],
+    ["geminiModel:\ngrokModel: '   '\n", undefined, undefined],
+    ["geminiModel: '  Gemini-Test[1m]  '\ngrokModel: Grok-Test\n", "Gemini-Test[1m]", "Grok-Test"],
+  ] as const) {
+    await writeConfigFile(yaml)
+    const config = await readAppConfig()
+    assert.deepEqual([config.geminiModel, config.grokModel], [gemini, grok])
+    assert.deepEqual([config.gptModel, config.opusModel], ["gpt-6.2-astra", "claude-opus-5.5"])
+  }
+})
+
 test("preserves an existing Opus 5 selection after the default changes", async () => {
   await writeConfigFile("opusModel: claude-opus-5\n")
 

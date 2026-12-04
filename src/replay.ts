@@ -275,11 +275,12 @@ const validateManifest = (value: unknown): CaptureManifest => {
   )
   requireValid(runtime.thinkEffort === undefined || isConfiguredReasoningEffort(runtime.thinkEffort))
   if (runtime.modelRouting !== undefined) {
-    // A capture from a release with a models selection may carry it; replay routes by the two slots.
     requireValid(
       record(runtime.modelRouting)
       && text(runtime.modelRouting.gptModel)
-      && text(runtime.modelRouting.opusModel),
+      && text(runtime.modelRouting.opusModel)
+      && (runtime.modelRouting.geminiModel === undefined || text(runtime.modelRouting.geminiModel))
+      && (runtime.modelRouting.grokModel === undefined || text(runtime.modelRouting.grokModel)),
     )
   }
 
@@ -835,6 +836,8 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
       modelRouting: manifest.runtime.modelRouting && {
         gptModel: manifest.runtime.modelRouting.gptModel,
         opusModel: manifest.runtime.modelRouting.opusModel,
+        geminiModel: manifest.runtime.modelRouting.geminiModel,
+        grokModel: manifest.runtime.modelRouting.grokModel,
       },
       thinkEffort: manifest.runtime.thinkEffort,
       debug: false,
