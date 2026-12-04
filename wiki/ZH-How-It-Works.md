@@ -56,20 +56,16 @@ chat/Responses。WebSearch 可能增加检索和最终模型调用。重载影�
 flowchart TD
     A[copilot-relay start] --> B[校验配置，只补充缺失默认值]
     B --> C[读取或刷新认证]
-    C --> D[校验配置模型和 effort]
+    C --> D[检查 GPT 和 Opus 槽位及 effort]
     D --> E[监听 host 和 port]
     E --> F[写入 PID 记录]
     F --> G[可选更新 Claude Code 设置]
     G --> H[监听配置热重载]
 ```
 
-`src/start.ts`（`startRelay`）负责这个顺序。`src/lib/preflight.ts`
-（`validateUpstream`）检查模型目录，并对每个配置模型发出一次小型真实请求。
-PID 记录在监听器就绪之后写入。
+`src/start.ts` 中的 `startRelay` 在开始监听前调用 `src/lib/preflight.ts` 中的 `validateUpstream`。它检查模型目录，并分别为两个必需槽位 `gptModel` 和 `opusModel` 发送一次简短的真实请求。它不探测可选槽位。
 
-Preflight 在 socket 绑定之前运行，所以一个连配置模型都够不着的中继会直接启动失败，
-而不是先接下它根本处理不了的流量。解析后的配置已经写入磁盘，因此可以直接修改不可用的
-模型。
+任一必需槽位检查失败，中继就会停止启动。此时解析后的配置已写入磁盘，可以直接修改不可用的模型。只有监听器就绪后，中继才会写入 PID 记录。
 
 ## 停止
 

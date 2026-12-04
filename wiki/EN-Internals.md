@@ -111,7 +111,8 @@ No default migration is added. A user's pin belongs to the user; the old
 Hot-reloaded — applies to work that starts after the change:
 
 `logLevel`, `logRetentionDays`, `thinkEffort`, `upstreamTimeoutSeconds`,
-`copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`, `gptModel`, `opusModel`
+`copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`, `gptModel`, `opusModel`,
+`geminiModel`, `grokModel`
 
 Requires restart:
 
@@ -948,10 +949,10 @@ Claude-family 15% padding in that case, so a reported tokenizer does not still
 force premature compaction through a model-name heuristic. Local model discovery
 returns cached limits and makes no upstream call.
 
-After preflight, `start` loads `o200k_base`, the fallback, and each supported
-tokenizer the configured models report before it listens, so the first
-`count_tokens` request does not wait for an encoder to be built. A model swapped
-in by hot reload loads its tokenizer on first use.
+Before listening, `start` loads the fallback tokenizer `o200k_base` and any
+supported tokenizer the catalog reports for `gptModel` or `opusModel`.
+If an optional slot or a model selected by hot reload needs a different encoder,
+`count_tokens` loads it on first use.
 
 `src/lib/tokenizer.ts` assigns **4096 advisory tokens per image** before any
 text encoder call. It never tokenizes base64/URL text, decodes an image or fetches

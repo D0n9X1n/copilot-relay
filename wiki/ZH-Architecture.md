@@ -176,7 +176,7 @@ opusModel: claude-opus-5.5
 | `src/lib/client-setup.ts` | 把 Claude Code CLI、Claude Code app（`src/lib/claude-app.ts`）和 Codex 指向中继，供 `copilot-relay setup` 和 `start` 使用。 |
 | `src/lib/auth.ts` | GitHub device login、token 存储、到期前刷新 Copilot bearer token，以及 `copilot-relay usage` 背后的 `copilot_internal/user` 请求。 |
 | `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 调用共用的那个 undici dispatcher，按 `upstreamProxy` 构建：直连、代理变量或单个代理 URL。 |
-| `src/lib/preflight.ts` | 在绑定端口之前运行：验证配置的模型存在、配置的 effort 可用。 |
+| `src/lib/preflight.ts` | 在中继开始监听前检查 GPT 和 Opus 槽位及其实际使用的 effort。 |
 
 ## 启动流程
 
@@ -196,18 +196,13 @@ flowchart TD
 源码：`src/start.ts`（`startRelay`）依次编排 `readAppConfig`、
 `configureUpstreamDispatcher`、`setupProxyAuth`、`validateUpstream`、`preloadTokenizers`、
 `startServer`、`writeRelayPidFile`、`applyClaudeConfig` 和
-`watchAppConfig`。`src/lib/preflight.ts`（`validateUpstream`）检查模型目录，并对每个
-配置模型发出一次小型真实请求。`startServer` 只在监听器就绪后才完成；自动管理设置失败
+`watchAppConfig`。`validateUpstream` 检查模型目录，并分别为两个必需槽位 `gptModel` 和 `opusModel` 发送一次简短的真实请求。`startServer` 只在监听器就绪后才完成；自动管理设置失败
 会记录日志，不会让服务停止。`setupProxyAuth` 发起的 GitHub 用户查询与 preflight 并行
 进行，且没有任何步骤等待它：`GitHub user:` 日志行在查询返回时记录，可能出现在监听日志行之后。
 
-Preflight 在 socket 绑定**之前**运行。一个连配置模型都够不着的中继会直接启动失败，
-而不是先接下它根本处理不了的流量。此时解析后的配置已经写入磁盘，因此可以直接修改
-账号不支持的模型。
+任一必需槽位预检失败，中继都会在绑定端口前退出。此时解析后的配置已写入磁盘，可以直接修改模型 ID。预检不探测可选槽位。
 
-Preflight 还会保留模型的 token 限制和 tokenizer 元数据。Claude 自动设置据此补充缺失
-的客户端预算；本地 `/v1/models` 返回缓存的容量，不会调用上游。启动时会在监听前加载
-这些 tokenizer。完整 context 的使用
+预检还会缓存目录中的 token 限制和 tokenizer 元数据。Claude 自动设置据此补充缺失的客户端预算；本地 `/v1/models` 返回缓存的容量，不会调用上游。开始监听前，中继会加载回退用的 tokenizer，以及两个必需槽位所用且中继支持的 tokenizer。完整 context 的使用
 方法见[配置说明](ZH-Configuration.md)，输出缓冲和 token 计数的不变量见
 [内部实现](ZH-Internals.md)。
 

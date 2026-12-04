@@ -267,8 +267,8 @@ The scope is **isolated relay pipeline; not running-daemon health**. The CLI
 passes a synthetic request through the normal in-process Messages handler,
 translation, upstream client, token refresh, and response translation. It
 selects the exact upstream ID in process-local routing for each sequential probe,
-then restores state. Simply sending every ID to the running daemon would instead
-remap them to `gptModel`/`opusModel` and falsely report per-model coverage. No port
+then restores state. The running daemon routes requests to its enabled slots,
+so sending it every catalog ID does not guarantee per-model coverage. No port
 is bound, no daemon is restarted, and model config/Claude settings are unchanged.
 Use `status --deep` to check the running daemon's configured route.
 
@@ -376,16 +376,16 @@ interpret. See [Internals](EN-Internals.md).
 The selected effort is used for translated JSON/SSE and all WebSearch passes;
 config reload cannot change it within an admitted request. Native follow-ups
 retain control history, so a pending marker can activate when a later user/tool-result
-turn is appended. Startup preflight checks the configured default for models that
-accept effort and sends no effort for explicitly non-reasoning models, logging
-`think_effort=omitted` rather than claiming an effort was tested.
+turn is appended. Startup preflight probes only `gptModel` and `opusModel`. For a
+slot that accepts effort it uses the configured default. When the model explicitly
+advertises no effort support, it sends no effort and logs `think_effort=omitted`.
 Preserving translated message prefixes avoids unnecessary history changes, but
 request-level effort changes may still invalidate upstream caches. Native
 per-message effort is the protocol mechanism for preserving that cache; see the
 [official effort guide](https://platform.claude.com/docs/en/build-with-claude/effort).
 
-Choose a default supported by every effort-capable target among `gptModel`,
-`opusModel` and `webSearchBackend` when set. Search retrieval still requires the
+Choose a default that each enabled slot supports if it accepts effort. Also check
+`webSearchBackend` if you set it. Search retrieval still requires the
 Responses built-in search operation; selecting an ordinary chat model does not
 establish search-tool support. Configured defaults accept only `low`, `medium`,
 `high`, `xhigh`, and `max`.

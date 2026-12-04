@@ -60,20 +60,20 @@ request, not an active turn's policy; token refresh remains live.
 flowchart TD
     A[copilot-relay start] --> B[Validate config and append absent defaults]
     B --> C[Load or refresh authentication]
-    C --> D[Validate configured models and effort]
+    C --> D[Check GPT and Opus slots and effort]
     D --> E[Listen on host and port]
     E --> F[Write PID record]
     F --> G[Optionally update Claude Code settings]
     G --> H[Watch config for hot reload]
 ```
 
-`src/start.ts` (`startRelay`) owns this order. `src/lib/preflight.ts`
-(`validateUpstream`) checks the model catalog and sends a small real request for
-each configured model. The PID record is written after the listener is ready.
+`src/start.ts` (`startRelay`) runs `validateUpstream` from `src/lib/preflight.ts`
+before listening. It checks the catalog and sends a small real request for each
+required slot, `gptModel` and `opusModel`. It does not probe optional slots.
 
-Preflight runs before the socket binds, so a relay that cannot reach its
-configured models fails to start rather than accepting traffic it cannot serve.
-The resolved config is already on disk so an unavailable model can be edited.
+If a required slot fails, startup stops. The resolved config is already on disk
+so you can change the unavailable model. The relay writes its PID record only
+after the listener is ready.
 
 ## Stopping
 

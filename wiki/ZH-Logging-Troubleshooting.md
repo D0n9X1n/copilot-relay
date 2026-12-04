@@ -586,9 +586,7 @@ Relay 从不缩短 prompt。压缩对话（Claude Code 中的 `/compact`）、�
 grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
-对比 `requested_model`（Claude Code 发来的）和 `upstream_model`（copilot-relay 发给
-Copilot 的）。路由刻意保持简单：名字包含 `opus` 的请求用 `opusModel`，其他都用
-`gptModel`。
+对照 `requested_model`（Claude Code 发送的名称）和 `upstream_model`（中继为这次请求选择的上游 ID）。先检查名称是否与已启用槽位的 ID 完全匹配，再检查关键词。`gemini` 和 `grok` 关键词只在对应槽位启用时生效。匹配顺序和未匹配时使用的模型见[为每个客户端选择模型](ZH-Models.md)。
 
 ## think effort 不对
 
@@ -598,8 +596,7 @@ grep -n "effective_think_effort" ~/.copilot-relay/logs/copilot-relay.*.log
 
 把 `effective_think_effort` 与 `requested_think_effort`，以及配置里的 `thinkEffort`
 做对比。请求 effort 优先；只有请求未指定且模型未明确排除 effort 时才使用配置值。
-启动 preflight 验证默认值；明确不支持 effort 的模型日志显示 `omitted`，不会测试每一种
-请求覆盖值。优先级及 effort 与 thinking-token 预算的
+启动预检只检查 GPT 和 Opus 槽位。它使用默认值；模型明确不支持 effort 时，日志显示 `omitted`。预检不测试请求指定的覆盖值。优先级及 effort 与 thinking-token 预算的
 区别见[配置说明](ZH-Configuration.md)。
 `thinkEffort: none` 和格式错误的默认值现在会阻止启动，并提示有效选项；
 无效的热重载会记录错误，之前的运行时设置继续生效。

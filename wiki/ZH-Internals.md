@@ -102,7 +102,7 @@ src/
 热重载 —— 对改动之后开始的工作生效：
 
 `logLevel`、`logRetentionDays`、`thinkEffort`、`upstreamTimeoutSeconds`、
-`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、`gptModel`、`opusModel`
+`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、`gptModel`、`opusModel`、`geminiModel`、`grokModel`
 
 需要重启：
 
@@ -776,9 +776,7 @@ Claude 的上限。返回时，usage 把 Claude 的缓存读取和写入计入 `
 跳过旧的 Claude 系列 15% 余量，避免已有 tokenizer 数据时仍因模型名称启发式而过早
 压缩。本地模型发现返回缓存的限制，不会调用上游。
 
-Preflight 之后、开始监听之前，`start` 会加载回退用的 `o200k_base`，以及配置模型报告的
-每个受支持 tokenizer，因此第一个 `count_tokens` 请求不必等待构建编码器。热重载换入的
-模型在首次使用时加载它的 tokenizer。
+开始监听前，`start` 会加载回退用的 tokenizer `o200k_base`，以及目录中 `gptModel` 或 `opusModel` 所用且中继支持的 tokenizer。如果可选槽位或热重载换入的模型需要其他编码器，`count_tokens` 会在首次使用时加载。
 
 `src/lib/tokenizer.ts` 在任何文本编码调用之前，为**每张图片分配 4096 个估算 token**。
 不会把 base64/URL 文本送入 tokenizer，不解码图片，也不拉取 URL。文本继续使用所选

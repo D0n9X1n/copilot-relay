@@ -3,7 +3,7 @@
 The relay serves the OpenAI Responses API at `POST /v1/responses`, the only wire
 API Codex speaks. Codex CLI, the Codex app, and the IDE extension read the same
 `~/.codex/config.toml` and run the same `codex app-server`, so one setup covers all
-three. Codex offers the same two models Claude Code does, `gptModel` and
+three. Codex offers Claude Code's two default slots, `gptModel` and
 `opusModel` (see [Models](EN-Models.md)), and needs no ChatGPT sign-in.
 
 This was checked with Codex CLI 0.164.0 against a live relay: `codex exec` turns on

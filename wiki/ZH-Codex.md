@@ -2,8 +2,7 @@
 
 中继在 `POST /v1/responses` 提供 OpenAI Responses API，这是 Codex 唯一使用的接口。
 Codex CLI、Codex app 和 IDE 扩展读取同一个 `~/.codex/config.toml`，运行同一个
-`codex app-server`，所以一次配置就覆盖这三者。Codex 提供的两个模型与 Claude Code 相同，
-即 `gptModel` 和 `opusModel`（见[为每个客户端选择模型](ZH-Models.md)），并且不需要登录 ChatGPT。
+`codex app-server`，所以一次配置就覆盖这三者。Codex 提供 Claude Code 的两个默认槽位，即 `gptModel` 和 `opusModel`（见[为每个客户端选择模型](ZH-Models.md)），并且不需要登录 ChatGPT。
 
 这已用 Codex CLI 0.164.0 对一个真实运行的中继验证：在 GPT-6 Astra 和 Claude Opus 5.5 上的
 `codex exec` 对话，各自用 `apply_patch` 创建了文件、执行了 shell 命令并正常结束；app server

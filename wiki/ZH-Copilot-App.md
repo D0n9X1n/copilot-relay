@@ -1,8 +1,7 @@
 # GitHub Copilot app 与 Copilot CLI
 
 GitHub Copilot app 和 Copilot CLI 可以使用自定义模型提供方，GitHub 称之为 bring your own
-key，目前是预览功能。把它指向中继后，它们使用的就是 Claude Code 和 Codex 所用的两个模型，
-即 `gptModel` 和 `opusModel`（见[为每个客户端选择模型](ZH-Models.md)），其用量也会出现在中继的日志和 `copilot-relay cache` 中。
+key，目前是预览功能。下文的配置使用中继的两个默认槽位，即 `gptModel` 和 `opusModel`（见[为每个客户端选择模型](ZH-Models.md)），其用量也会出现在中继的日志和 `copilot-relay cache` 中。
 
 app 本身已经直接连接 GitHub Copilot，模型也相同。如果你想在一个地方查看所有客户端的日志和
 prompt 缓存命中率，就让它经过中继；否则内置提供方也能完成同样的工作，还少一跳。经过中继的

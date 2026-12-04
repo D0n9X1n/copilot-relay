@@ -675,9 +675,10 @@ With `logLevel: info` or `debug`:
 grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
-Check `requested_model` (what Claude Code sent) against `upstream_model` (what
-copilot-relay sent to Copilot). Routing is intentionally simple: requests
-containing `opus` use `opusModel`; everything else uses `gptModel`.
+Compare `requested_model`, the name Claude Code sent, with `upstream_model`, the ID
+the relay selected for Copilot. Check for an exact match with an enabled slot before looking at
+keywords. The `gemini` and `grok` keywords apply only when their slots are enabled.
+See [Models](EN-Models.md) for the matching order and fallback.
 
 ## Wrong think effort used
 
@@ -688,8 +689,8 @@ grep -n "effective_think_effort" ~/.copilot-relay/logs/copilot-relay.*.log
 Compare `effective_think_effort` with `requested_think_effort` and with
 `thinkEffort` in config. Request effort takes precedence; the configured value is
 used only when no request effort is supplied and the model does not explicitly
-exclude effort. Startup preflight checks that default, or logs `omitted` for a
-no-effort model; it does not test every possible request override. The precedence rules and distinction
+exclude effort. Startup preflight checks only the GPT and Opus slots. It uses the
+default or logs `omitted` for a no-effort model; it does not test request overrides. The precedence rules and distinction
 from a thinking-token budget are in [Configuration](EN-Configuration.md).
 `thinkEffort: none` and malformed defaults now fail startup with valid choices;
 an invalid hot reload logs an error and leaves the previous runtime settings active.

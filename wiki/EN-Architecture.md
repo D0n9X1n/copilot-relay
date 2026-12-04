@@ -194,7 +194,7 @@ for selection and [Internals](EN-Internals.md) for history and cache boundaries.
 | `src/lib/client-setup.ts` | Points Claude Code CLI, the Claude Code app (`src/lib/claude-app.ts`) and Codex at the relay, for `copilot-relay setup` and `start`. |
 | `src/lib/auth.ts` | GitHub device login, token storage, Copilot bearer refresh before expiry, and the `copilot_internal/user` request behind `copilot-relay usage`. |
 | `src/lib/upstream-dispatcher.ts` | The one undici dispatcher for Copilot and GitHub calls, built from `upstreamProxy`: direct, the proxy variables, or one proxy URL. |
-| `src/lib/preflight.ts` | Runs at startup before binding: verifies configured models exist and the configured effort is usable. |
+| `src/lib/preflight.ts` | Checks the GPT and Opus slots and their effective effort before the relay listens. |
 
 ## Startup flow
 
@@ -214,22 +214,22 @@ flowchart TD
 Source: `src/start.ts` (`startRelay`) orders `readAppConfig`,
 `configureUpstreamDispatcher`, `setupProxyAuth`, `validateUpstream`,
 `preloadTokenizers`, `startServer`, `writeRelayPidFile`, `applyClaudeConfig`, and
-`watchAppConfig`. `src/lib/preflight.ts` (`validateUpstream`) checks the model
-catalog and makes a small real request for each configured model. `startServer`
+`watchAppConfig`. `validateUpstream` checks the catalog and sends a small real
+request for each required slot, `gptModel` and `opusModel`. `startServer`
 resolves only once the listener is ready; managed-settings failures are logged
 without stopping the server. The GitHub user lookup that `setupProxyAuth` starts
 runs alongside preflight, and nothing waits for it: the `GitHub user:` line is
 logged whenever it answers, possibly after the listening line.
 
-Preflight runs *before* the socket binds. A relay that cannot reach its
-configured models fails to start rather than accepting traffic it cannot serve.
-The resolved config is already on disk, so a missing account-specific model can
-be corrected directly.
+If either required slot fails preflight, the relay exits before binding the
+socket. The resolved config is already on disk, so you can change the model ID.
+Preflight does not probe optional slots.
 
-Preflight also retains token limits and tokenizer metadata for configured models.
+Preflight also caches the catalog's token limits and tokenizer metadata.
 Managed Claude setup uses those limits to seed absent client budget settings;
 local `/v1/models` reports the cached capacities without contacting upstream.
-Startup loads the reported tokenizers before it listens.
+Before listening, startup loads the fallback tokenizer and the supported
+tokenizers for the two required slots.
 See [Configuration](EN-Configuration.md) for full-context use and
 [Internals](EN-Internals.md) for output buffering and token-counting invariants.
 

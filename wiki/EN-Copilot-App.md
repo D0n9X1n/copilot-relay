@@ -1,8 +1,8 @@
 # GitHub Copilot app and Copilot CLI
 
 The GitHub Copilot app and Copilot CLI can use a custom model provider, a preview
-feature GitHub calls bring your own key. Pointed at the relay, they reach the same
-two models Claude Code and Codex use, `gptModel` and `opusModel` (see
+feature GitHub calls bring your own key. The setup below uses the relay's two
+default slots, `gptModel` and `opusModel` (see
 [Models](EN-Models.md)), and their usage
 shows up in the relay's logs and in `copilot-relay cache`.
 

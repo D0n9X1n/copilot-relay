@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="670" height="501" viewBox="0 0 670 501">
-  <rect width="670" height="501" rx="10" fill="#0d1117"/>
-  <path d="M0 10a10 10 0 0 1 10-10h650a10 10 0 0 1 10 10v24h-670z" fill="#161b22"/>
-  <rect x="0.5" y="0.5" width="669" height="500" rx="10" fill="none" stroke="#30363d"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="687" height="501" viewBox="0 0 687 501">
+  <rect width="687" height="501" rx="10" fill="#0d1117"/>
+  <path d="M0 10a10 10 0 0 1 10-10h667a10 10 0 0 1 10 10v24h-687z" fill="#161b22"/>
+  <rect x="0.5" y="0.5" width="686" height="500" rx="10" fill="none" stroke="#30363d"/>
   <circle cx="20" cy="17" r="6" fill="#ff5f57"/><circle cx="40" cy="17" r="6" fill="#febc2e"/><circle cx="60" cy="17" r="6" fill="#28c840"/>
-  <text x="335" y="21" text-anchor="middle" fill="#8b949e" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">copilot-relay models</text>
+  <text x="343.5" y="21" text-anchor="middle" fill="#8b949e" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">copilot-relay models</text>
   <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="#e6edf3" xml:space="preserve">
     <text x="20" y="54"><tspan font-weight="bold">$</tspan> copilot-relay models</text>
     <text x="20" y="73"><tspan font-weight="bold">Copilot chat models</tspan> · 9 of 9</text>
@@ -23,10 +23,10 @@
     <text x="20" y="339"><tspan fill="#6e7681">Test one with copilot-relay models --deep --model &lt;id&gt;</tspan></text>
     <text x="20" y="358"><tspan fill="#6e7681">(a real request, so it consumes Copilot usage).</tspan></text>
     <text x="20" y="377"></text>
-    <text x="20" y="396">Config file: ~/.copilot-relay/config.yaml</text>
-    <text x="20" y="415">  gptModel: gpt-6.2-astra     # requests without &quot;opus&quot; in the model name</text>
-    <text x="20" y="434">  opusModel: claude-opus-5.5  # requests with &quot;opus&quot; in the model name</text>
-    <text x="20" y="453">Set gptModel or opusModel to a chat model ID exactly as listed.</text>
-    <text x="20" y="472">A running relay uses the change for new requests; a restart rechecks it.</text>
+    <text x="20" y="396">Config file: ~\.copilot-relay\config.yaml</text>
+    <text x="20" y="415">  gptModel: gpt-6.2-astra     # fallback for unmatched requests</text>
+    <text x="20" y="434">  opusModel: claude-opus-5.5  # keyword: opus</text>
+    <text x="20" y="453">Use exact chat model IDs. Leave geminiModel or grokModel blank to disable it.</text>
+    <text x="20" y="472">Changes apply to new requests. Startup probes only gptModel and opusModel.</text>
   </g>
 </svg>

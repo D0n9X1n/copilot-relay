@@ -244,8 +244,8 @@ copilot-relay setup claude-code-app codex-app
 copilot-relay setup codex-cli --force   # even before Codex has run here
 ```
 
-Points clients at the relay at `host` and `port` from `config.yaml`, with
-`gptModel` and `opusModel`, and no sign-in to claude.ai or ChatGPT. The targets are
+Points clients at the relay at `host` and `port` from `config.yaml` without a
+claude.ai or ChatGPT sign-in. The targets are
 `claude-code-cli`, `claude-code-app`, `codex-cli` and `codex-app`; with none, it
 sets up all four. Each target changes only the keys it manages and keeps every
 other setting.
@@ -265,6 +265,7 @@ Codex one, as they do for those clients.
 | `--force` | Also set up a client that has not run on this machine yet. |
 
 - `claude-code-cli` writes the same `env` block `claudeSetup` writes at `start`.
+  It adds enabled optional models to the CLI picker if missing. See [Models](EN-Models.md).
 - `claude-code-app` sets the Claude app's third-party mode: the applied
   configuration in `configLibrary/` gets `inferenceProvider: gateway`, the relay URL,
   the apiKey and an `inferenceModels` list of `opusModel` (the default, tier `opus`)
@@ -273,8 +274,8 @@ Codex one, as they do for those clients.
   its 1M-context option instead of a standard-window option beside it. Without that list the app shows only Claude models. The app also
   drops a gateway model whose name is not Anthropic-looking, such as `gpt-6-astra`,
   so such a model, or one the relay would send to the other slot, is listed as a
-  Claude-style route for its tier, `claude-sonnet-relay`, labelled with its real name; the relay sends every model name without "opus" to
-  `gptModel`. Setup also sets `modelDiscoveryEnabled: false`: the list already names
+  Claude-style route for its tier, such as `claude-sonnet-relay` for `gptModel`,
+  with its real name as the label. Setup also sets `modelDiscoveryEnabled: false`: the list already names
   every model, and discovery would flag the route name, which `/v1/models` does not
   list. The route names no real Claude model, so the app takes the context
   window from `supports1m` and `prefer1m`, which setup sets from Copilot's catalog.

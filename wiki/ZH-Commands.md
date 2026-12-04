@@ -201,8 +201,7 @@ copilot-relay setup claude-code-app codex-app
 copilot-relay setup codex-cli --force   # Codex 尚未在本机运行过也配置
 ```
 
-把客户端指向 `config.yaml` 中 `host` 和 `port` 上的中继，使用 `gptModel` 和 `opusModel`，并且
-无需登录 claude.ai 或 ChatGPT。目标为 `claude-code-cli`、`claude-code-app`、`codex-cli` 和
+把客户端指向 `config.yaml` 中 `host` 和 `port` 指定的中继，无需登录 claude.ai 或 ChatGPT。目标为 `claude-code-cli`、`claude-code-app`、`codex-cli` 和
 `codex-app`；不指定时配置全部四个。每个目标只修改它管理的键，保留其他所有设置。
 
 | 目标 | macOS | Linux | Windows |
@@ -219,14 +218,13 @@ copilot-relay setup codex-cli --force   # Codex 尚未在本机运行过也配�
 | `[TARGETS]` | 要配置的客户端：`claude-code-cli`、`claude-code-app`、`codex-cli`、`codex-app`。默认全部。 |
 | `--force` | 客户端尚未在本机运行过也配置。 |
 
-- `claude-code-cli` 写入与 `start` 时 `claudeSetup` 相同的 `env` 块。
+- `claude-code-cli` 写入与 `start` 时 `claudeSetup` 相同的 `env` 块，并将已启用但尚未列出的可选模型追加到 CLI 的模型选择器。见[为每个客户端选择模型](ZH-Models.md)。
 - `claude-code-app` 设置 Claude app 的第三方模式：`configLibrary/` 中已应用的配置得到
   `inferenceProvider: gateway`、中继地址、apiKey，以及由 `opusModel`（默认，tier `opus`）和
   `gptModel`（tier `sonnet`）组成的 `inferenceModels` 列表，带 Copilot 的名称。Copilot 报告输入
   上限达到 1M 的模型得到 `supports1m` 和 `prefer1m`，所以模型选择器只显示它的 1M 上下文选项，而不是
   在旁边再列一个标准窗口选项。没有这个列表时，app 只显示 Claude 模型。app 还会丢弃名称看起来不是 Anthropic 模型的
-  gateway 模型（例如 `gpt-6-astra`），所以这样的模型，以及中继会发往另一个槽位的模型，以其 tier 的 Claude 风格路由名列出，即
-  `claude-sonnet-relay`，并以真实名称作为标签；中继把所有不含 "opus" 的模型名发往 `gptModel`。setup 还设置
+  gateway 模型（例如 `gpt-6-astra`），所以这样的模型，以及中继会发往另一个槽位的模型，以其 tier 的 Claude 风格路由名列出，例如 `gptModel` 对应的 `claude-sonnet-relay`，标签仍显示模型的真实名称。setup 还设置
   `modelDiscoveryEnabled: false`：列表已列出每个模型，开启发现时 app 会标记 `/v1/models` 中没有的路由名。该路由名不对应任何真实的 Claude 模型，所以 app
   按 `supports1m` 和 `prefer1m` 确定上下文窗口，setup 根据 Copilot 的模型目录设置它。`claude_desktop_config.json` 得到
   `deploymentMode: "3p"`，所以 app 直接打开中继，而不是 claude.ai 登录。运行 setup 前请退出

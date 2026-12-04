@@ -224,8 +224,7 @@ copilot-relay models --deep --model claude-opus-5.5 --details
 测试范围为 **isolated relay pipeline; not running-daemon health**，即隔离 relay
 处理流程，而非正在运行的守护进程健康检查。CLI 使用合成请求经过正常的进程内
 Messages handler、翻译、上游客户端、token 刷新和响应翻译。每次串行探测仅在本进程
-路由中选择准确上游 ID，结束后恢复状态。如果直接把每个 ID 发给运行中的 daemon，
-它们仍会被映射到 `gptModel`/`opusModel`，造成虚假的逐模型验证。此命令不会绑定端口、
+路由中选择准确上游 ID，结束后恢复状态。运行中的 daemon 会把请求发往已启用的槽位，因此把目录中的每个 ID 发给它，并不能验证每个上游模型。此命令不会绑定端口、
 重启 daemon 或修改模型配置/Claude 设置。检查运行中 daemon 的配置路由请用
 `status --deep`。
 
@@ -309,15 +308,12 @@ effort 返回 `400`，不会静默改用默认值。若
 
 翻译路径的 JSON/SSE 及 WebSearch 各阶段均使用选定档位；请求接入后的配置热重载
 不会改变它。原生后续调用保留控制历史，因此追加 user/工具结果回合时，待生效标记
-可能开始生效。启动 preflight 为接受 effort 的模型验证配置默认值；明确不支持
-推理档位的模型则不发送 effort，日志显示 `think_effort=omitted`，不会声称已验证
-一个实际未发送的档位。
+可能开始生效。启动预检只探测 `gptModel` 和 `opusModel`。槽位的模型接受 effort 时，预检使用配置的默认值；模型明确不支持 effort 时，预检不发送该字段，并记录 `think_effort=omitted`。
 保持翻译后的消息前缀不变可避免不必要的历史变动，但请求级 effort 变化仍可能使上游
 缓存失效。原生逐消息 effort 才是协议提供的缓存保持机制，见
 [官方 effort 指南](https://platform.claude.com/docs/en/build-with-claude/effort)。
 
-在 `gptModel`、`opusModel` 和已设置的 `webSearchBackend` 中，所有支持 effort 的
-目标都应接受配置默认值。搜索检索仍需要 Responses 内置搜索操作；普通聊天模型
+选择默认 effort 时，确认所有已启用且支持 effort 的槽位都接受该档位。如果设置了 `webSearchBackend`，也要检查它支持的档位。搜索检索仍需要 Responses 内置搜索操作；普通聊天模型
 可用不代表支持搜索工具。配置默认值只接受 `low`、`medium`、`high`、`xhigh`、`max`。
 旧配置值 `minimal`
 会被规范化为 `low`，不是独立档位。缺少 effort 元数据表示“未公布”，不是“支持所有档位”。
