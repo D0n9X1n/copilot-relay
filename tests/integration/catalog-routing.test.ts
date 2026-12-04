@@ -15,6 +15,7 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
+const { readLogs } = await import("../fixtures/logs")
 const { createServer } = await import("../../src/server")
 const { createChatCompletions } = await import("../../src/copilot/chat")
 const { validateUpstream } = await import("../../src/lib/preflight")
@@ -156,7 +157,7 @@ for (const id of skippedModels) {
   for (const endpoint of ["/chat/completions", "/responses"] as const) {
     for (const stream of [false, true]) {
       test(`${id} uses its advertised ${endpoint} for ${stream ? "SSE" : "JSON"}`, async () => {
-        runtimeState.modelRouting = { gptModel: id, opusModel: "claude-unused" }
+        runtimeState.modelRouting = { models: [id, "claude-unused"] }
 
         const config = configFor(id, {
           type: "chat",
@@ -196,7 +197,7 @@ for (const id of skippedModels) {
     }
 
     test(`${id} preflight agrees with advertised ${endpoint}`, async () => {
-      runtimeState.modelRouting = { gptModel: id, opusModel: "claude-fixture" }
+      runtimeState.modelRouting = { models: [id, "claude-fixture"] }
 
       // The preflight argument, not the process-wide default, is the effort under test.
       runtimeState.thinkEffort = "max"
@@ -235,7 +236,6 @@ for (const id of skippedModels) {
 
       assert.deepEqual(sentSummary, [
         [endpoint, id, "low"],
-        ["/chat/completions", "claude-fixture", "low"],
       ])
     })
   }
@@ -250,7 +250,7 @@ for (const endpoint of ["/chat/completions", "/responses", "/v1/messages"] as co
     }
     let requestCount = 0
 
-    runtimeState.modelRouting = { gptModel: id, opusModel: id }
+    runtimeState.modelRouting = { models: [id] }
     runtimeState.thinkEffort = "max"
 
     await withRecordedTransport(
@@ -286,7 +286,7 @@ for (const endpoint of ["/chat/completions", "/responses", "/v1/messages"] as co
         }
         let requestCount = 0
 
-        runtimeState.modelRouting = { gptModel: id, opusModel: id }
+        runtimeState.modelRouting = { models: [id] }
 
         await withRecordedTransport(
           {
@@ -326,7 +326,7 @@ for (const { id, endpoint, claudeUpstreamApi, supports } of noEffortPreflightCas
     const infoLines: string[] = []
     let rejectTarget = false
 
-    runtimeState.modelRouting = { gptModel: id, opusModel: "claude-fixture" }
+    runtimeState.modelRouting = { models: [id, "claude-fixture"] }
     runtimeState.thinkEffort = "max"
     t.mock.method(log, "info", (message: unknown) => {
       infoLines.push(String(message))
@@ -390,7 +390,7 @@ test("an admitted missing-model snapshot is not rediscovered after SSE opens", a
   const config = configFor("previous-model", {})
   const paths: string[] = []
 
-  runtimeState.modelRouting = { gptModel: id, opusModel: id }
+  runtimeState.modelRouting = { models: [id] }
 
   await withRecordedTransport(
     {
@@ -420,7 +420,7 @@ for (const endpoint of ["/chat/completions", "/responses"] as const) {
   for (const stream of [false, true]) {
     test(`token refresh replays the catalog-selected ${endpoint} request for ${stream ? "SSE" : "JSON"}`, async () => {
       const id = "grok-4.6"
-      runtimeState.modelRouting = { gptModel: id, opusModel: "claude-unused" }
+      runtimeState.modelRouting = { models: [id, "claude-unused"] }
 
       // Recovery only runs when a refresher is configured; the recorded transport
       // then performs the refresh in its place, so this one must never be called.
@@ -477,7 +477,7 @@ test("provider reload cannot change an admitted Responses search final pass", as
   })
   config.webSearchBackend = id
 
-  runtimeState.modelRouting = { gptModel: id, opusModel: id }
+  runtimeState.modelRouting = { models: [id] }
   runtimeState.thinkEffort = "low"
 
   const app = createServer(config)
@@ -500,7 +500,7 @@ test("provider reload cannot change an admitted Responses search final pass", as
             }]]),
           }
           runtimeState.thinkEffort = "high"
-          runtimeState.modelRouting = { gptModel: "other-model", opusModel: "other-model" }
+          runtimeState.modelRouting = { models: ["other-model"] }
 
           return sse([
             { type: "response.created", response: { id: "resp_search_decision", model: id, output: [] } },
@@ -525,7 +525,7 @@ test("provider reload cannot change an admitted Responses search final pass", as
         if (body.tools?.some((tool: { type: string }) => tool.type === "web_search_preview")) {
           return Response.json({
             id: "resp_retrieval",
-            model: id,
+            model: "reported-search-snapshot",
             status: "completed",
             output: [
               { type: "web_search_call", status: "completed", action: { query: "fixture" } },
@@ -567,6 +567,10 @@ test("provider reload cannot change an admitted Responses search final pass", as
     assert.equal(request.body.reasoning.effort, "low")
   }
 
+  await flushLogs()
+  const retrieval = (await readLogs()).split("\n").find((line) => line.includes(" completion path=/responses") && line.includes("reported-search-snapshot"))
+  assert.ok(retrieval?.includes(`wire_model=${id}`), retrieval)
+
   assert.equal(sent[0].body.max_output_tokens, 64)
   assert.equal(sent[2].body.max_output_tokens, 64)
   assert.equal(config.copilotBaseUrl, "https://new-provider.invalid")
@@ -593,7 +597,7 @@ for (const mode of [undefined, "chat-completions", "auto"] as const) {
         }))
         let cancelled = false
 
-        runtimeState.modelRouting = { gptModel: id, opusModel: id }
+        runtimeState.modelRouting = { models: [id] }
 
         await withRecordedTransport(
           {
@@ -663,7 +667,7 @@ for (const outcome of ["http-400", "refusal", "partial-stream"]) {
     const config = configFor(id, { supportedEndpoints: ["/responses", "/chat/completions"] })
     const paths: string[] = []
 
-    runtimeState.modelRouting = { gptModel: id, opusModel: id }
+    runtimeState.modelRouting = { models: [id] }
 
     await withRecordedTransport(
       {
@@ -746,7 +750,7 @@ for (const position of ["active", "pending", "clear-at"] as const) {
       const rejection = expectedControlRejection(native, position)
       let requestCount = 0
 
-      runtimeState.modelRouting = { gptModel: id, opusModel: id }
+      runtimeState.modelRouting = { models: [id] }
 
       await withRecordedTransport(
         {
@@ -789,7 +793,7 @@ test("catalog Responses preserves cache key and prefix across appended turns and
     { role: "user" as const, content: "Next turn" },
   ]
 
-  runtimeState.modelRouting = { gptModel: id, opusModel: id }
+  runtimeState.modelRouting = { models: [id] }
 
   await withRecordedTransport(
     {
@@ -826,7 +830,7 @@ for (const stream of [false, true]) {
     const config = configFor(id, { supportedEndpoints: ["/responses"] })
     let requestCount = 0
 
-    runtimeState.modelRouting = { gptModel: id, opusModel: id }
+    runtimeState.modelRouting = { models: [id] }
 
     await withRecordedTransport(
       {
@@ -869,7 +873,7 @@ for (const [capabilities, reason] of incompatibleModels) {
       })
       let requestCount = 0
 
-      runtimeState.modelRouting = { gptModel: id, opusModel: id }
+      runtimeState.modelRouting = { models: [id] }
 
       await withRecordedTransport(
         {
@@ -890,4 +894,84 @@ for (const [capabilities, reason] of incompatibleModels) {
       assert.equal(requestCount, 0)
     })
   }
+}
+
+test("retired desktop names return a setup error on both APIs and local counting", async () => {
+  const config = configFor("gpt-6-astra", { supportedEndpoints: ["/responses"] })
+  const app = createServer(config)
+  let upstreamCalls = 0
+  await withRecordedTransport({
+    fetch: async (request) => {
+      upstreamCalls++
+      return reply(request)
+    },
+    refresh: async () => {},
+  }, async () => {
+    for (const route of ["messages", "messages/count_tokens", "responses"]) {
+      const model = "claude-sonnet-relay[1m]"
+      const body = route === "responses" ? { model, input: "hi" } : { model, messages: [{ role: "user", content: "hi" }], max_tokens: 16 }
+      const response = await app.request(`http://localhost/v1/${route}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      })
+      assert.equal(response.status, 400)
+      assert.match((await response.json() as { error: { message: string } }).error.message, /setup/i)
+    }
+
+    assert.equal(upstreamCalls, 0)
+  })
+})
+
+for (const [incoming, endpoint, model, alias] of [
+  ["messages", "/chat/completions", "claude-sonnet-wire", "sonnet"],
+  ["messages", "/v1/messages", "claude-sonnet-wire", "sonnet"],
+  ["messages", "/responses", "gpt-wire", "default"],
+  ["responses", "/responses", "gpt-wire", "codex-auto-review"],
+  ["responses", "/v1/messages", "claude-sonnet-wire", "sonnet"],
+]) {
+  test(`${incoming} to ${endpoint}: model aliases preserve the exact upstream body and local count`, async () => {
+    const config = configFor(model, { supportedEndpoints: [endpoint], name: "Fixture Display Label" })
+    config.claudeUpstreamApi = "auto"
+    config.modelCatalog!.fetchedAt = Date.now()
+    runtimeState.modelRouting = { models: [model, "unused-model"] }
+    const app = createServer(config)
+    const bodies: string[] = []
+    const counts: number[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        assert.equal(request.path, endpoint)
+        bodies.push(request.body!)
+        return reply(request)
+      },
+      refresh: async () => {},
+    }, async () => {
+      for (const requested of [model, alias]) {
+        const claude = {
+          model: requested, max_tokens: 16, metadata: { user_id: "stable-session" },
+          system: [{ type: "text", text: "Stable prefix", cache_control: { type: "ephemeral" } }],
+          messages: [{ role: "user", content: "Hi" }],
+        }
+        const codex = { model: requested, instructions: "Stable prefix", input: "Hi", prompt_cache_key: "stable-thread" }
+        const send = (route: string, payload: unknown) => app.request(`http://localhost/v1/${route}`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+        })
+        if (incoming === "messages") {
+          const count = await send("messages/count_tokens", claude)
+          assert.equal(count.status, 200)
+          counts.push((await count.json() as { input_tokens: number }).input_tokens)
+        }
+
+        const response = await send(incoming, incoming === "messages" ? claude : codex)
+        assert.equal(response.status, 200, await response.text())
+      }
+    })
+
+    assert.equal(bodies.length, 2)
+    assert.equal(JSON.parse(bodies[0]).model, model)
+    assert.doesNotMatch(bodies[0], /unused-model|Fixture Display Label/)
+    assert.equal(bodies[0], bodies[1])
+    if (incoming === "messages") {
+      assert.ok(counts[0] > 0)
+      assert.equal(counts[0], counts[1])
+    }
+  })
 }

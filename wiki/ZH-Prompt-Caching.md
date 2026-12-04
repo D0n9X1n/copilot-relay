@@ -107,8 +107,8 @@ Claude Code 以 Messages API 的形式接收用量：`input_tokens` 表示未缓
 
 ## 测量命中率
 
-`copilot-relay cache` 按上游路由报告每个模型的输入中有多少由 prompt 缓存提供。它只读中继的日志
-文件：既不联系中继，也不联系 Copilot，也不写入任何东西。它的选项与退出码见
+`copilot-relay cache` 按上游路由报告每个模型的输入中有多少由 prompt 缓存提供。它读取保留的日志，汇总时也读取本地配置。
+它不联系中继或 Copilot，不刷新凭据，也不写入任何文件。它的选项与退出码见
 [命令](ZH-Commands.md)中的 `cache`。要找到命中率变化的那个小时，或在大量请求中反复出现的同一个
 缓存读取大小，见[日志与问题排查](ZH-Logging-Troubleshooting.md)中的“定位退化”。
 
@@ -122,27 +122,34 @@ copilot-relay cache --goal 97.5          # 低于 97.5% 的命中率标记为 �
 copilot-relay cache --json               # 行数组，供脚本使用
 ```
 
+汇总先按配置顺序列出 `models` 中选定的模型，再列出窗口内实际出现的其他 ID，包括已不再选用的模型。
+`--model` 对两组都生效。没有配置文件时使用出厂选择，不创建文件。文件无效或含已移除的键时，
+警告写到 stderr，汇总只显示观测行。按小时和按天的趋势只列出实际观测，不补空白时间段。
+
+下例的计数仅用于说明读法，不代表实测性能：
+
 ```text
 Prompt-cache hit rate · last 24 h · goal 95%
 
-  MODEL               ROUTE              REQUESTS  TOKENS  HIT RATE
-  claude-opus-5-5     /v1/messages              1   31.7K  ✓ 98.36%
-  claude-opus-5.5     /chat/completions         2   31.4K  ✓ 98.38%
-  gpt-5.5-2026-04-23  /responses                1   19.3K  ✗ 92.86%
+  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE
+  gpt-unused          –                        0/0       –         –
+  claude-opus-5.5     /chat/completions        1/2   31.4K  ✓ 98.38%
+  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%
+  gpt-5.5-2026-04-23  /responses               1/1   19.3K  ✗ 92.86%
 
 1 of 3 rows with a known rate is below the goal.
+0/0: no eligible completion observed in retained logs for this window.
 HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 ```
 
 | 列 | 含义 |
 | --- | --- |
-| `MODEL`、`ROUTE` | 上游报告的模型（条目中没有时为 `unknown`）和上游路径。同一模型在不同路由上可能以不同名称报告，例如 `claude-opus-5.5` 与 `claude-opus-5-5`。 |
-| `REQUESTS` | 返回 HTTP 200 并记录了 `input_tokens` 的上游调用，包括用量到达后才被中断的调用，以及缓存情况未知的调用。 |
+| `MODEL`、`ROUTE` | 上游模型 ID 和路径。若 Copilot 回报的 ID 不同或缺失，日志保留已有的 `model`，另以 `wire_model` 记录实际发出的 ID。报表优先用 `wire_model`，没有时用 `model`（两者都没有则为 `unknown`）。对于已选 ID，汇总视图会合并仅大小写或末尾 `[1m]` 后缀不同的日志记录；按小时或按天查看趋势时，各种拼写仍按日志原样分列。不会猜测带点、带连字符的 ID 或显示名称是否指同一模型。 |
+| `KNOWN/ALL` | 该行报告缓存读取计数的调用数 / 符合条件的上游调用数，即 JSON 中的 `(requests - unknownCacheRequests) / requests`。`1/2` 表示两次调用中只有一次计入 token；`0/0` 表示窗口内没有符合条件的调用。 |
 | `TOKENS` | 缓存情况已知的调用的总输入，缩写为 K、M 或 B。它说明命中率依据的流量有多大：12K token 的 0% 小时，远不如 300M 的那么重要。 |
-| `HIT RATE` | 由 prompt 缓存提供的输入 token 除以总输入，截断到两位小数，前面带一个标记：达到 `--goal` 时为 `✓`，低于时为 `✗`。在彩色终端中，标记与命中率同时显示为绿色或红色。该行没有调用报告缓存情况时为灰色的 `–`。终端无法显示这些标记时（Windows Terminal 之外的 Windows 控制台主机，或非 UTF-8 的 locale），它们显示为 `ok`、`x` 和 `-`。 |
+| `HIT RATE` | 由 prompt 缓存提供的输入 token 除以总输入，截断到两位小数，前面带一个标记：达到 `--goal` 时为 `✓`，低于时为 `✗`。在彩色终端中，标记与命中率同时显示为绿色或红色。输入总量为正、实测读取为零时显示 `0.00%`；实测输入总量为零时显示 `n/a`；`–` 表示没有测量值。终端无法显示这些标记时（Windows Terminal 之外的 Windows 控制台主机，或非 UTF-8 的 locale），它们显示为 `ok`、`x` 和 `-`。 |
 
-条目中没有 `cache_read_input_tokens` 的调用，缓存情况是未知，不是零。它计入 `REQUESTS`，
-但不计入 `HIT RATE`；表格下方一行说明这样的调用有多少，没有时不显示这一行。
+条目中没有 `cache_read_input_tokens` 的调用，缓存情况是未知，不是零。它计入 `ALL`，但其 token 均不计入命中率，写入量也不例外；表格下方一行说明这样的调用有多少，没有时不显示这一行。
 命中率所依据的 token 计数（总输入、缓存读取、未缓存与缓存写入），
 以及缓存情况未知和缓存读取为 0 的调用数，都在 `--json` 中。
 
@@ -159,10 +166,10 @@ HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 ```text
 Prompt-cache hit rate by hour · last 24 h · goal 95%
 
-  HOUR         MODEL               REQUESTS  TOKENS  HIT RATE
-  10-03 12:00  claude-opus-5-5            1   31.7K  ✓ 98.36%
-               claude-opus-5.5            2   31.4K  ✓ 98.38%
-               gpt-5.5-2026-04-23         1   19.3K  ✗ 92.86%
+  HOUR         MODEL               KNOWN/ALL  TOKENS  HIT RATE
+  10-03 12:00  claude-opus-5-5           1/1   31.7K  ✓ 98.36%
+               claude-opus-5.5           1/2   31.4K  ✓ 98.38%
+               gpt-5.5-2026-04-23        1/1   19.3K  ✗ 92.86%
 ```
 
 时钟回拨时，重复出现的本地小时按每个真实小时各占一行，表格里带简短的 UTC 偏移量，例如
@@ -175,7 +182,9 @@ Prompt-cache hit rate by hour · last 24 h · goal 95%
 `unknownCacheRequests`、`zeroCacheReadRequests`、`totalInputTokens`、
 `cacheReadTokens`、`uncachedInputTokens`、`cacheWriteTokens`、`hitRate` 和
 `belowGoal`。`hitRate` 是 0 到 1 之间的小数，或 `null`；汇总中 `bucket` 为 `null`，
-该行没有调用报告缓存写入时 `cacheWriteTokens` 为 `null`。没有数据时打印 `[]`。
+该行的已测量调用均没有报告缓存写入时 `cacheWriteTokens` 为 `null`。选定模型没有符合条件的调用时，
+其行包含 `route: null`、`requests: 0`、`hitRate: null` 和 `belowGoal: false`：不推测路由，也不算作未命中。
+既没有匹配的观测也没有匹配的选定模型时数组为空。
 
 ### 统计口径
 
@@ -185,7 +194,7 @@ Prompt-cache hit rate by hour · last 24 h · goal 95%
 `body` 和 `terminal` 取值不影响计入，所以用量到达后才被中断的调用，仍会显示它从缓存读取了
 多少。`request outcome` 条目会为客户端请求再次报告用量（两种条目见[日志与问题排查](ZH-Logging-Troubleshooting.md)中的“HTTP 请求”），
 因此从不读取它：计入它会把调用算两次。格式错误的行，以及中继仍在写入的最后一行，都会被
-跳过。
+跳过。JSON 和 SSE 使用同一种逐次上游调用记录，涵盖翻译和直通的 Responses 流量、WebSearch 各轮及重试；失败的尝试不计入。
 
 `input_tokens` 在不同路由上含义不同，因此 `HIT RATE` 所除的总输入（`--json` 中的
 `totalInputTokens`）需要归一化：
@@ -199,5 +208,4 @@ Prompt-cache hit rate by hour · last 24 h · goal 95%
 本地时间。
 
 命令能回看多远取决于 `logRetentionDays`（默认 `3`）。`completion` 条目在 `info` 级别
-写入，所以以 `logLevel: error` 运行的中继不会留下可读的数据，此时命令会说明没有找到
-数据，而不是打印一张空表。
+写入。如果整个窗口内中继都以 `logLevel: error` 运行，就没有可供测量的数据。没有观测不等于缓存未命中。

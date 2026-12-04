@@ -194,7 +194,7 @@ const normalizedTurnLines = (logText: string, requestId: string): Array<string> 
 
 test("a capture-off WebSearch turn logs and counts what v0.7.1 did", async () => {
   runtimeState.thinkEffort = "xhigh"
-  runtimeState.modelRouting = { gptModel: "gpt-5.5", opusModel: "claude-opus-4.8" }
+  runtimeState.modelRouting = { models: ["gpt-5.5", "claude-opus-4.8"] }
   const mock = await startMockCopilot()
   const started = Date.now()
   let trace: RequestTrace | undefined

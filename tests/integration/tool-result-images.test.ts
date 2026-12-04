@@ -147,8 +147,8 @@ const relay = async (
   assert(address && typeof address === "object")
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  // Both routing slots name the model under test, so the requested alias reaches it.
-  runtimeState.modelRouting = { gptModel: model, opusModel: model }
+  // Only the model under test is selected, so the requested alias reaches it.
+  runtimeState.modelRouting = { models: [model] }
   const app = createServer({
     copilotBaseUrl: baseUrl,
     copilotToken: "fake-token",

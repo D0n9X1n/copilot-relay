@@ -7,13 +7,14 @@ import { createServer as createHttpServer } from "node:http"
 import os from "node:os"
 import path from "node:path"
 
+import { testHomeEnv } from "./test-home.mjs"
+
 import type { ProxyConfig } from "../../src/lib/config"
 import { redirectGitHubTo, refuseExternalConnections, replyJson, startFakeGitHub, waitForNoConnections } from "./network"
 
 // src/lib/paths reads the home directory on import, so redirect HOME and USERPROFILE (Windows) first.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-refresh-trace-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { setupProxyAuth } = await import("../../src/lib/auth")
@@ -94,7 +95,7 @@ const config: ProxyConfig = {
   modelCatalog: { baseUrl: copilotBaseUrl, models: new Map([[model, { type: "chat", supportedEndpoints: ["/responses"] }]]) },
 }
 await setupProxyAuth(config)
-runtimeState.modelRouting = { gptModel: model, opusModel: model }
+runtimeState.modelRouting = { models: [model] }
 runtimeState.upstreamBaseUrl = copilotBaseUrl
 const app = createServer(config)
 

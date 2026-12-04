@@ -29,6 +29,7 @@ const completionHints: CompletionHints = {
   "setup <>": { kind: "words", words: [...setupTargets] },
   "completion <>": { kind: "words", words: [...completionShells] },
   "replay <>": { kind: "directories" },
+  "models <>": { kind: "words", words: ["select"] },
   "models --model": { kind: "models" },
   "cache --model": { kind: "models" },
   "cache --since": { kind: "words", words: ["6h", "24h", "2d", "7d"] },
@@ -47,7 +48,7 @@ export const completion = defineCommand({
     },
     models: {
       type: "boolean",
-      description: "Print gptModel and opusModel from config.yaml, one per line, for a completion script.",
+      description: "Print selected models from config.yaml in order, one per line, for a completion script.",
     },
   },
   async run({ args }) {

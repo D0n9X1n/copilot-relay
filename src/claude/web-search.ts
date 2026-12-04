@@ -28,13 +28,13 @@ import type {
 } from "~/copilot/types"
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
-import { getCachedCopilotModel, resolveModelReasoningEffort } from "~/copilot/models"
+import { cachedCatalogModels, getCachedCopilotModel, resolveModelReasoningEffort } from "~/copilot/models"
 import { log } from "~/lib/log"
 import { sanitizeTerminalString, scrubSensitiveUrls } from "~/lib/redact"
 import {
-  getModelRouting,
+  canonicalModelId,
+  selectedSearchBackend,
   normalizeClaudeModelId,
-  normalizeCopilotModelId,
 } from "~/lib/models"
 
 const anthropicWebSearchToolPattern = /^web_search_\d{8}$/
@@ -141,10 +141,12 @@ export const createWebSearchResolver = (
   return { resolve, isSearch: (name) => resolve(name) !== undefined }
 }
 
-// Without an explicit backend, the GPT slot, which routing has already normalized.
-export const getWebSearchBackendModel = (config: ProxyConfig): string => {
+// An explicit backend wins. Otherwise only the ordered selection is considered, not every
+// Responses-capable model in the catalog. No backend is needed until a tool actually searches.
+export const getWebSearchBackendModel = (config: ProxyConfig): string | undefined => {
   const backend = config.webSearchBackend?.trim()
-  return backend ? normalizeCopilotModelId(backend) : getModelRouting().gptModel
+  const catalog = cachedCatalogModels(config)
+  return backend ? canonicalModelId(backend, catalog) : selectedSearchBackend(catalog)
 }
 
 export const prepareClaudeWebSearchDecisionPayload = (
@@ -733,17 +735,17 @@ export const createClaudeWebSearchExecution = async (
 ): Promise<WebSearchExecutionResult> => {
   const backendModel = getWebSearchBackendModel(config)
   const signal = createCopilotRequestSignal(options.signal)
-  const backend = getCachedCopilotModel(config, backendModel)
+  const backend = backendModel ? getCachedCopilotModel(config, backendModel) : undefined
   const hasIncompatibleType = backend?.type !== undefined && backend.type !== "chat"
   const excludesResponses = backend?.supportedEndpoints !== undefined
     && !backend.supportedEndpoints.includes("/responses")
 
   // Ordinary chat is not a substitute for the Responses built-in search operation.
-  if (hasIncompatibleType || excludesResponses) {
+  if (!backendModel || hasIncompatibleType || excludesResponses) {
     return createFailedSearchExecution(
       payload,
       requestedQuery,
-      backendModel,
+      backendModel ?? payload.model,
       "Copilot web search requires a compatible chat model with a Responses endpoint; check webSearchBackend.",
     )
   }
@@ -774,6 +776,7 @@ export const createClaudeWebSearchExecution = async (
     },
     {
       initiator: "agent",
+      outboundModel: backendModel,
       requestId: options.requestId,
       signal,
       timeoutMs: options.timeoutMs,
@@ -877,7 +880,7 @@ export const runClaudeWebSearches = async (
 
   return await Promise.all(plans.map(async ({ query, skippedAt }) => {
     if (skippedAt !== undefined) {
-      return createSkippedSearchExecution(query, getWebSearchBackendModel(config), skippedAt)
+      return createSkippedSearchExecution(query, getWebSearchBackendModel(config) ?? payload.model, skippedAt)
     }
 
     return await createClaudeWebSearchExecution(config, payload, query, options)

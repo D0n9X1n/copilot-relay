@@ -4,9 +4,10 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 
+import { testHomeEnv } from "../fixtures/test-home.mjs"
+
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-atomic-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 
 const { readFileSnapshot, writeFileSnapshot, FileConflictError, NotRegularFileError } =
   await import("../../src/lib/atomic-file")

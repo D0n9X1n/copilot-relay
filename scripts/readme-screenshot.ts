@@ -1,14 +1,10 @@
-// Draws the README's terminal screenshot from real `copilot-relay models` output.
-//
-// Run it with `npm run screenshot`. It starts a stand-in Copilot catalog and GitHub on loopback,
-// runs the CLI from src/ in a throwaway home with color forced to 24-bit, and writes the output as an
-// SVG terminal window to .github/assets/models.svg. Nothing reaches the network or the real home.
-import { execFile } from "node:child_process"
+// Render the README example with a fixed catalog and the same table as the CLI. This script
+// needs no credentials, client settings, catalog requests, or running relay.
 import fs from "node:fs/promises"
-import { createServer } from "node:http"
-import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+
+import { renderModelRows, renderSelectionGuide, type ListedModel } from "../src/lib/model-listing"
 
 // GitHub's dark theme, so the window reads as a terminal on a light page or a dark one.
 const theme = {
@@ -130,89 +126,29 @@ export const terminalSvg = (lines: Array<string>, title: string): string => {
   ].join("\n")
 }
 
-// A catalog shaped like Copilot's, with real prices: hundredths of a dollar per million tokens.
-const catalogModel = (id: string, name: string, input: number, output: number, context: number) => ({
-  id,
-  name,
-  supported_endpoints: ["/chat/completions"],
-  billing: { token_prices: { batch_size: input === 0 ? 0 : 1_000_000, default: { input_price: input, output_price: output } } },
-  capabilities: { type: "chat", limits: { max_context_window_tokens: context, max_prompt_tokens: context - 64_000, max_output_tokens: 64_000 } },
-})
+// Synthetic catalog, prices in example USD per million tokens; not a current pricing quote.
+const selected = ["gpt-6.2-astra", "claude-opus-5.5"]
+const model = (id: string, name: string, input: number, output: number, contextWindow: number): ListedModel => {
+  const position = selected.indexOf(id)
+  return { id, name, chat: true, contextWindow, price: { input, output }, selected: position < 0 ? undefined : position + 1 }
+}
 
 const catalog = [
-  catalogModel("claude-haiku-5.5", "Claude Haiku 5.5", 10, 50, 200_000),
-  catalogModel("claude-opus-5.5", "Claude Opus 5.5", 400, 2000, 1_000_000),
-  catalogModel("claude-sonnet-5.5", "Claude Sonnet 5.5", 200, 1000, 1_000_000),
-  catalogModel("gpt-4.1", "GPT-4.1", 0, 0, 128_000),
-  catalogModel("gpt-5.3-codex", "GPT-5.3 Codex", 175, 1400, 400_000),
-  catalogModel("gpt-6-luna", "GPT-6 Luna", 10, 50, 400_000),
-  catalogModel("gpt-6.1-terra", "GPT-6.1 Terra", 100, 500, 400_000),
-  catalogModel("gpt-6.2-astra", "GPT-6.2 Astra", 800, 4000, 1_050_000),
-  catalogModel("grok-4.7", "Grok 4.7", 200, 600, 500_000),
+  model("claude-haiku-5.5", "Claude Haiku 5.5", 0.1, 0.5, 200_000),
+  model("claude-opus-5.5", "Claude Opus 5.5", 4, 20, 1_000_000),
+  model("claude-sonnet-5.5", "Claude Sonnet 5.5", 2, 10, 1_000_000),
+  model("gpt-4.1", "GPT-4.1", 0, 0, 128_000),
+  model("gpt-5.3-codex", "GPT-5.3 Codex", 1.75, 14, 400_000),
+  model("gpt-6-luna", "GPT-6 Luna", 0.1, 0.5, 400_000),
+  model("gpt-6.1-terra", "GPT-6.1 Terra", 1, 5, 400_000),
+  model("gpt-6.2-astra", "GPT-6.2 Astra", 8, 40, 1_050_000),
+  model("grok-4.7", "Grok 4.7", 2, 6, 500_000),
 ]
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url))
 
-// The CLI's stdout for `models`, run against the stand-in catalog in a throwaway home.
-const modelsOutput = async (): Promise<string> => {
-  const network = await import(pathToFileURL(path.join(repoRoot, "tests/fixtures/network.ts")).href)
-  const upstream = createServer((_request, response) => {
-    response.setHeader("content-type", "application/json")
-    response.end(JSON.stringify({ data: catalog }))
-  })
-  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
-  const address = upstream.address()
-  const port = typeof address === "object" && address !== null ? address.port : 0
-  const github = await network.startFakeGitHub((url: URL, _request: unknown, response: unknown) =>
-    network.replyJson(response, url.pathname.endsWith("/v2/token") ? { token: "screenshot-fixture-token-000000", refresh_in: 86_400 } : { login: "you" }))
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-screenshot-"))
-
-  try {
-    const appDir = path.join(home, ".copilot-relay")
-    await fs.mkdir(appDir, { recursive: true })
-    await fs.writeFile(path.join(appDir, "config.yaml"), [
-      `copilotBaseUrl: http://127.0.0.1:${port}`,
-      "gptModel: gpt-6.2-astra",
-      "opusModel: claude-opus-5.5",
-      "claudeSetup: false",
-      "codexSetup: false",
-      "",
-    ].join("\n"))
-    await fs.writeFile(path.join(appDir, "github_token"), "screenshot-github-fixture-token-0000\n")
-    await fs.writeFile(path.join(appDir, "copilot_token.json"), JSON.stringify({ token: "screenshot-fixture-token-000000", refreshedAt: Date.now(), refreshIn: 86_400 }))
-
-    const entry = path.join(repoRoot, "src/main.ts")
-    const script = [
-      `const network = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "tests/fixtures/network.ts")).href)})`,
-      `network.redirectGitHubTo(${JSON.stringify(github.origin)})`,
-      "network.refuseExternalConnections()",
-      `process.argv = [process.execPath, ${JSON.stringify(entry)}, "models"]`,
-      `await import(${JSON.stringify(pathToFileURL(entry).href)})`,
-    ].join("\n")
-    const env = { ...network.withoutProxyVariables(process.env), HOME: home, USERPROFILE: home, FORCE_COLOR: "3", CONSOLA_LEVEL: "0", LANG: "en_US.UTF-8" }
-    delete env.NO_COLOR
-
-    return await new Promise<string>((resolve, reject) => {
-      execFile(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], { cwd: repoRoot, env }, (error, stdout) => {
-        if (error !== null) {
-          reject(error)
-          return
-        }
-
-        resolve(stdout)
-      })
-    })
-  } finally {
-    upstream.close()
-    await github.close()
-    await fs.rm(home, { recursive: true, force: true })
-  }
-}
-
 const main = async (): Promise<void> => {
-  const output = await modelsOutput()
-  // The listing and its config guide, without the trailing blank line.
-  const lines = ["\u001b[1m$\u001b[22m copilot-relay models", ...output.trimEnd().split("\n")]
+  const lines = ["\u001b[1m$\u001b[22m copilot-relay models", "", ...renderModelRows(catalog, 24, true), "", ...renderSelectionGuide(selected, catalog)]
   const target = path.join(repoRoot, ".github/assets/models.svg")
 
   await fs.mkdir(path.dirname(target), { recursive: true })

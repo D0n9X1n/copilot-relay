@@ -205,7 +205,8 @@ checksums, package name/version, then runs only packed JavaScript in an isolated
 home with production dependencies from that leg's lockfile install. It exercises
 help, the running version, the dynamically loaded tokenizer (which `start` loads
 before its server listens) and both translated model routes against a guarded
-local mock. It cannot call real Copilot or the installed relay, and it cleans up
+local mock. It checks the ordered defaults in the packed template, asserts startup
+probes only the first model and compares isolated client profiles before and after serving. It cannot call real Copilot or the installed relay, and it cleans up
 only its own child, sockets and temporary files.
 
 Publish jobs verify and publish the already-gated tarball bytes with scripts
@@ -302,12 +303,7 @@ review. Treat a user-visible path, flag, or command change as incomplete until
 
 ### The README screenshot
 
-The README shows `.github/assets/models.svg`, a terminal window drawn from real
-`copilot-relay models` output. `npm run screenshot` regenerates it: it runs the
-CLI from `src/` against a stand-in catalog with Copilot's prices, in a throwaway
-home with 24-bit color forced and every outside connection refused, and draws the
-colored output as SVG. Regenerate it in the same change as any change to what
-`models` prints, so the picture stays true.
+`npm run screenshot` regenerates `.github/assets/models.svg` with a fixed synthetic catalog and the same table and selection-guide renderers as `copilot-relay models`. It does not launch a CLI, read credentials, or contact the network. The prices and windows are examples, not current quotes. Regenerate the asset with changes to the listing.
 
 ### Verifying a wiki change
 

@@ -134,7 +134,7 @@ export const renderProbeHeader = (width: number, color = false): string =>
 export const renderProbeRow = (row: ProbeRow, width: number, color: boolean, unicode = unicodeEnabled()): string[] =>
   [renderTable(probeColumns, [{ row, unicode }], color, [width, statusWidth, timeWidth])[1]]
 
-export const renderProbeSummary = (rows: ProbeRow[], color = false): string => {
+export const renderProbeSummary = (rows: ProbeRow[], color = false, unicode = unicodeEnabled()): string => {
   const label = boldText("Summary:", color)
 
   if (!rows.length) {
@@ -156,7 +156,7 @@ export const renderProbeSummary = (rows: ProbeRow[], color = false): string => {
         const count = rows.filter((row) => row.status === status).length
         return count ? [`${count} ${labels[status]}`] : []
       })
-      .join(" · ")
+      .join(unicode ? " · " : " - ")
 }
 
 export const renderProbeDetails = (row: ProbeRow, diagnostic?: RequestDiagnostic): string[] => {

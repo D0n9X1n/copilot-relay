@@ -3,11 +3,11 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 // lifecycle imports the logger and paths; never resolve either against the real home.
 const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-lifecycle-"))
-process.env.HOME = tempHome
-process.env.USERPROFILE = tempHome
+Object.assign(process.env, testHomeEnv(tempHome))
 
 const { isRelayStartProcess } = await import("../../src/lib/lifecycle")
 

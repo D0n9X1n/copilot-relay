@@ -337,6 +337,7 @@ export const createChatCompletions = async (
       body: JSON.stringify(requestPayload),
     },
     {
+      outboundModel: requestPayload.model,
       vision: enableVision,
       initiator,
       requestId: options.requestId,
@@ -412,6 +413,7 @@ async function createResponses(
       body: JSON.stringify(requestPayload),
     },
     {
+      outboundModel: requestPayload.model,
       vision: options.vision,
       initiator: options.initiator,
       requestId: options.requestId,

@@ -5,9 +5,11 @@ import type { Agent, RequestInit } from "undici"
 
 import type { AppConfig } from "~/lib/app-config"
 
-import { readAppConfig } from "~/lib/app-config"
+import { readSelectionDocument } from "~/lib/app-config"
 import { statusProbeMaxTokens, statusProbePrompt } from "~/claude/initiator"
 import { getRelayBaseUrl } from "~/lib/address"
+import { setupTargets } from "~/lib/client-setup"
+import { readSetupSelection, type SetupSelectionState } from "~/lib/setup-receipt"
 import { readProxyConfig } from "~/lib/config"
 import { findRelayOnPort, RelayInspectionError } from "~/lib/lifecycle"
 import { registerLogSecret, scrubLogSecrets, setLogLevel } from "~/lib/log"
@@ -108,6 +110,7 @@ export interface RelayStatus {
   pid?: number
   port?: number
   running: boolean
+  setup: Record<string, SetupSelectionState>
   startedAt?: string
   thinkEffort: string
   /** The CLI binary being invoked. Says nothing about what is serving. */
@@ -197,16 +200,13 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   apiKey: 2,
   copilotBaseUrl: 3,
   upstreamProxy: 4,
-  claudeSetup: 5,
-  codexSetup: 6,
-  logLevel: 7,
-  logRetentionDays: 8,
-  thinkEffort: 9,
-  upstreamTimeoutSeconds: 10,
-  webSearchBackend: 11,
-  gptModel: 12,
-  opusModel: 13,
-  claudeUpstreamApi: 14,
+  logLevel: 5,
+  logRetentionDays: 6,
+  thinkEffort: 7,
+  upstreamTimeoutSeconds: 8,
+  webSearchBackend: 9,
+  models: 10,
+  claudeUpstreamApi: 11,
 }
 
 const configRowKeys = (
@@ -218,7 +218,7 @@ const configRowKeys = (
 const unsetConfigText: Partial<Record<keyof StatusConfig, string>> = {
   apiKey: "(unset — clients need no key)",
   upstreamProxy: "(unset — connects directly)",
-  webSearchBackend: "(unset — uses gptModel)",
+  webSearchBackend: "(unset — first eligible selected Responses model)",
 }
 
 /**
@@ -226,8 +226,7 @@ const unsetConfigText: Partial<Record<keyof StatusConfig, string>> = {
  *
  * These are the values on disk. That is not the same question as "what is the
  * running daemon honouring", and the footnote says so rather than leaving it
- * implied: applyRuntimeConfig() in start.ts never reads claudeSetup or codexSetup, and
- * deliberately neither rebinds the listening socket when host or port changes
+ * implied: applyRuntimeConfig() in start.ts neither rebinds the listening socket when host or port changes
  * nor rebuilds the upstream dispatcher when upstreamProxy changes; it
  * hot-reloads the rest. Printing every key without that line would imply a
  * live daemon had read values it has not.
@@ -248,14 +247,15 @@ const renderConfig = (
     // control bytes could clear the line and paint status rows the relay never
     // produced, so no config value is trusted to be printable. An unset key's
     // fixed text is the relay's own and muted, so set values stand out.
-    const rendered = unset === undefined ? sanitizeTerminalString(String(value)) : colorText(unset, "muted", color)
+    const text = Array.isArray(value) ? value.join(", ") : String(value)
+    const rendered = unset === undefined ? sanitizeTerminalString(text) : colorText(unset, "muted", color)
     return `    ${key.padEnd(24)}${rendered}`
   })
 
   // A footnote, muted so the values above it stay what the eye lands on.
   if (running) {
     lines.push(
-      `    ${colorText("host, port, claudeSetup, codexSetup and upstreamProxy take effect", "muted", color)}`,
+      `    ${colorText("host, port and upstreamProxy take effect", "muted", color)}`,
       `    ${colorText("on restart; the rest hot-reload.", "muted", color)}`,
     )
   }
@@ -289,6 +289,13 @@ const filesBlock = (status: RelayStatus, color: boolean): Array<string> => [
   `    ${"config".padEnd(10)}${printableCell(homeRelative(status.configPath))}`,
 ]
 
+// A receipt says what setup last verified on disk, not whether a client has reloaded it.
+const setupBlock = (status: RelayStatus, color: boolean): string[] => [
+  boldText("Last verified setup (advisory)", color),
+  ...Object.entries(status.setup).map(([target, state]) => `    ${target.padEnd(18)}${state}`),
+  ...(Object.values(status.setup).includes("stale") ? ["    Selection changed; run copilot-relay setup for the stale targets."] : []),
+]
+
 /**
  * Pure state-to-lines mapping, kept free of IO so it can be tested directly
  * without spawning a relay or opening a socket.
@@ -300,7 +307,7 @@ const filesBlock = (status: RelayStatus, color: boolean): Array<string> => [
 export const renderStatus = (status: RelayStatus, color = false, unicode = unicodeEnabled()): Array<string> => {
   if (!status.running) {
     return [
-      heading(`copilot-relay ${status.version}`, undefined, color),
+      heading(`copilot-relay ${status.version}`, undefined, color, unicode),
       "",
       stateRow("off", "process", "not running", "", "warning", color, unicode),
       "",
@@ -309,12 +316,14 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
       boldText("Config", color),
       ...renderConfig(status.config, false, color),
       "",
+      ...setupBlock(status, color),
+      "",
       `Start it with: ${boldText("copilot-relay start", color)}`,
     ]
   }
 
   const lines = [
-    heading(`copilot-relay ${status.version}`, status.baseUrl, color),
+    heading(`copilot-relay ${status.version}`, status.baseUrl, color, unicode),
     "",
     stateRow("ok", "process", "running", ` (pid ${status.pid}, up ${formatUptime(status.startedAt)})`, "good", color, unicode),
   ]
@@ -352,7 +361,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
     : stateRow("warn", "models", "unavailable", "", "warning", color, unicode),
   )
 
-  lines.push("", ...filesBlock(status, color), "", boldText("Config", color), ...renderConfig(status.config, true, color))
+  lines.push("", ...filesBlock(status, color), "", boldText("Config", color), ...renderConfig(status.config, true, color), "", ...setupBlock(status, color))
 
   if (status.health?.ok && status.deep && !status.deep.ok) {
     lines.push(
@@ -552,7 +561,7 @@ class StatusConfigError extends Error {}
 export const collectStatus = async (options: {
   deep: boolean
 }): Promise<RelayStatus> => {
-  const appConfig = await readAppConfig().catch(() => {
+  const { config: appConfig } = await readSelectionDocument().catch(() => {
     // Do not claim "not running" or probe a guessed port when config is invalid.
     throw new StatusConfigError(`Could not read config at ${paths.configPath}; fix it before checking status.`)
   })
@@ -571,6 +580,9 @@ export const collectStatus = async (options: {
     // so they cannot drift from it. They predate the config block and something
     // may parse them out of `status --json`, so they stay.
     config: toStatusConfig(appConfig),
+    setup: Object.fromEntries(await Promise.all(setupTargets.map(async (target) =>
+      [target, await readSetupSelection(target, appConfig.models)] as const
+    ))),
     configPath: paths.configPath,
     logLevel: appConfig.logLevel,
     logPath: getLogPath(),
@@ -596,7 +608,7 @@ export const collectStatus = async (options: {
   const models = health.result.ok ? await readModels(baseUrl, appConfig.apiKey) : []
   const deep =
     options.deep && health.result.ok ?
-      await checkDeep(baseUrl, models[0] ?? appConfig.gptModel, appConfig.apiKey)
+      await checkDeep(baseUrl, models[0] ?? appConfig.models[0], appConfig.apiKey)
     : undefined
 
   // /healthz first: it is answered by the process itself, so it cannot be

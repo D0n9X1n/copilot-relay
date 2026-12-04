@@ -1,5 +1,4 @@
-// What `copilot-relay models` prints: each advertised ID next to the config lines that use it,
-// so a reader can tell what to put in gptModel or opusModel.
+// Human-readable catalog rows and selection guidance; no inference requests.
 import {
   colorText,
   columnWidths,
@@ -16,7 +15,7 @@ import {
 import { redactedMarker } from "./redact"
 
 export interface ListedModel {
-  // The exact upstream ID, which is the value gptModel or opusModel takes.
+  // The exact upstream ID, as it may be displayed.
   id: string
   // The catalog's display name, when it has one.
   name?: string
@@ -30,18 +29,16 @@ export interface ListedModel {
   price?: { input: number; output: number }
   // Premium requests per call, when the catalog reports only a multiplier.
   multiplier?: number
-  // The config key that routes to this ID, when one does.
-  slot?: ModelKey
+  // One-based position in the selection; the first model is the default.
+  selected?: number
 }
-
-export type ModelKey = "gptModel" | "opusModel"
 
 // A price keeps the digits the catalog sent: whole dollars as "$8", cents as "$0.4".
 const dollars = (value: number): string => `$${value}`
 
 // What a call costs, from what the catalog reports: token prices first, then a multiplier, else the
 // mark for a missing value.
-const costOf = (model: ListedModel, unicode: boolean): string => {
+export const costOf = (model: ListedModel, unicode: boolean): string => {
   if (model.price !== undefined) {
     return `${dollars(model.price.input)}/${dollars(model.price.output)}`
   }
@@ -53,18 +50,11 @@ const costOf = (model: ListedModel, unicode: boolean): string => {
   return `${model.multiplier}${unicode ? "×" : "x"}`
 }
 
-export interface ConfiguredModel {
-  key: ModelKey
-  value: string
-  advertised: boolean
-  unusable?: string
-}
-
 export interface ModelSearch {
   // Whether every listed model contains the search; when false, the closest IDs are listed instead.
   found: boolean
   models: ListedModel[]
-  // The one routable model the search names, which gets a config line to copy.
+  // The one routable model the search names, used in the exact deep-probe hint.
   chosen?: ListedModel
 }
 
@@ -132,7 +122,7 @@ const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text
 
 // The window the relay offers: a known window of at least 1M carries [1m], the suffix Claude Code
 // reads as a 1M model.
-const contextOf = (model: ListedModel, unicode: boolean): string => {
+export const contextOf = (model: ListedModel, unicode: boolean): string => {
   if (model.contextWindow === undefined) {
     return mark("off", unicode)
   }
@@ -146,14 +136,11 @@ const lineWidth = 80
 const indent = 2
 const gutter = 2
 
-const slotOf = (slot: ModelKey, unicode: boolean): string => `${unicode ? "◀" : "<"} ${slot}`
-
-// The last column: the config key that names this ID, then why it cannot be one, if it cannot.
 const noteOf = (model: ListedModel, unicode: boolean): string => {
   const parts: string[] = []
 
-  if (model.slot !== undefined) {
-    parts.push(slotOf(model.slot, unicode))
+  if (model.selected !== undefined) {
+    parts.push(`${unicode ? "◀" : "<"} ${model.selected} ${model.selected === 1 ? "default" : "selected"}`)
   }
 
   if (model.unusable !== undefined) {
@@ -174,9 +161,9 @@ const noteIndent = "    "
 /**
  * The listing as a table. MODEL is the exact ID, the value config.yaml takes, and is never cut so
  * it can be copied. COST and CONTEXT are numbers, right-aligned. The last column shares one place
- * for the slot an ID fills and the mark on an ID that cannot be gptModel or opusModel. A note wider
+ * for its selection order and the mark on an ID that cannot be selected. A note wider
  * than the room MODEL, COST and CONTEXT leave on an 80-column line is never cut: it prints whole on
- * its own line under its row, so the slot and the mark always show. NAME is shown only when every
+ * its own line under its row, so the order and the mark always show. NAME is shown only when every
  * name then fits whole as well: a cut name such as "Claude Op…" loses what tells two models apart,
  * and MODEL already names each one. Without Unicode every mark is ASCII; no mark relies on color.
  */
@@ -196,7 +183,7 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
   }
 
   const fixed: Array<TableColumn<ListedModel>> = [
-    { header: "MODEL", align: "left", cell: (model) => model.id, bold: (model) => model.slot !== undefined },
+    { header: "MODEL", align: "left", cell: (model) => model.id, bold: (model) => model.selected !== undefined },
     { header: "COST", align: "right", cell: (model) => costOf(model, unicode), tone: costShade },
     { header: "CONTEXT", align: "right", cell: (model) => contextOf(model, unicode) },
   ]
@@ -205,11 +192,11 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
   const inline = (model: ListedModel): boolean => displayWidth(noteOf(model, unicode)) <= room
   const columns = [...fixed]
 
-  // SLOT when the column holds only slots; NOTE once it also explains a mark. It is left out when
+  // SELECTED when the column holds only selection positions; NOTE once it also explains a mark. It is left out when
   // every note prints under its row.
   if (models.some((model) => noteOf(model, unicode) !== "" && inline(model))) {
     columns.push({
-      header: anyUnusable ? "NOTE" : "SLOT",
+      header: anyUnusable ? "NOTE" : "SELECTED",
       align: "left",
       cell: (model) => inline(model) ? noteOf(model, unicode) : "",
       tone: (model) => model.unusable === undefined ? undefined : "warning",
@@ -238,77 +225,23 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
 
   // A note keeps the reason short; this line says what the mark means.
   if (anyUnusable) {
-    lines.push("", `${mark("warn", unicode)} marks a model that cannot be gptModel or opusModel.`)
+    lines.push("", `${mark("warn", unicode)} marks a model that cannot be selected.`)
   }
 
   return lines
 }
 
-const routes: Record<ModelKey, string> = {
-  gptModel: "requests without \"opus\" in the model name",
-  opusModel: "requests with \"opus\" in the model name",
-}
-
-const applyNote = "A running relay uses the change for new requests; a restart rechecks it."
-
-// Requests whose model name contains "opus" go to opusModel, so an Opus ID is offered there.
-const keyFor = (id: string): ModelKey => id.toLowerCase().includes("opus") ? "opusModel" : "gptModel"
-
-const problemOf = (model: ConfiguredModel): string | undefined => {
-  if (!model.advertised) {
-    return "is not advertised by upstream"
-  }
-
-  if (model.unusable !== undefined) {
-    return `cannot be used (${lowerFirst(model.unusable)})`
-  }
-
-  return undefined
-}
-
-const settingOf = (model: ConfiguredModel): string => `${model.key}: ${model.value}`
-
-// The config file, its current model lines, and what to change in it.
-export const renderConfigGuide = (
-  configPath: string,
-  configured: ConfiguredModel[],
-  chosen?: ListedModel,
-): string[] => {
-  const width = Math.max(...configured.map((model) => settingOf(model).length))
-  const lines = [`Config file: ${configPath}`]
-
-  for (const model of configured) {
-    lines.push(`  ${settingOf(model).padEnd(width)}  # ${routes[model.key]}`)
-  }
-
-  let rejected = false
-  for (const model of configured) {
-    const problem = problemOf(model)
-
-    if (problem !== undefined) {
-      lines.push(`  Warning: ${model.key} ${model.value} ${problem}.`)
-      rejected = true
+export const renderSelectionGuide = (selected: readonly string[], listed: ListedModel[]): string[] => {
+  const lines: string[] = []
+  for (const id of selected) {
+    const model = listed.find((row) => row.id === id)
+    if (!model) {
+      lines.push(`Warning: ${id} is not advertised by upstream.`)
+    } else if (model.unusable) {
+      lines.push(`Warning: ${id} cannot be selected (${lowerFirst(model.unusable)}).`)
     }
   }
 
-  // Said once under the warnings, so each warning stays one short line.
-  if (rejected) {
-    lines.push("  The startup check rejects these values.")
-  }
-
-  if (chosen === undefined) {
-    lines.push("Set gptModel or opusModel to a chat model ID exactly as listed.", applyNote)
-    return lines
-  }
-
-  const key = keyFor(chosen.id)
-
-  if (configured.some((model) => model.key === key && model.value === chosen.id)) {
-    lines.push(`${key} already uses ${chosen.id}.`)
-    return lines
-  }
-
-  lines.push(`To use ${chosen.id}, set this line in the config file:`, `  ${key}: ${chosen.id}`, applyNote)
-
+  lines.push("Choose models and their default with copilot-relay models select.")
   return lines
 }

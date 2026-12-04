@@ -18,9 +18,8 @@ test("startup loads o200k_base and each supported reported tokenizer", async () 
   assert.ok(!loaded.includes("not-a-tokenizer"))
 })
 
-// An extra exposed model's tokenizer loads at its first count, so startup preloads from the two
-// slots only.
-test("startup preloads the tokenizers of the two slots only", async () => {
+// Unselected catalog entries do not need an encoder at startup.
+test("startup preloads tokenizers only for the selected upstream IDs", async () => {
   const source = await fs.readFile(new URL("../../src/start.ts", import.meta.url), "utf8")
   const preloads = source.match(/preloadTokenizers\(([^\n]*)\)/g) ?? []
 

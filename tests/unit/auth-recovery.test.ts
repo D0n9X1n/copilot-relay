@@ -461,7 +461,7 @@ const preflightReply = (route: string | undefined, model: unknown) => {
   }
 }
 
-test("preflight recovers model discovery then validates both configured APIs", async (t) => {
+test("preflight recovers model discovery then probes the first selected model", async (t) => {
   await seed()
   const count = mockAuth(t, () => Response.json({ token: "new-private-sentinel", refresh_in: 86400 }))
   const routes: string[] = []
@@ -485,7 +485,7 @@ test("preflight recovers model discovery then validates both configured APIs", a
   })
 
   try {
-    runtimeState.modelRouting = { gptModel: "gpt-6-astra", opusModel: "claude-opus-5" }
+    runtimeState.modelRouting = { models: ["gpt-6-astra", "claude-opus-5"] }
     const config = makeConfig(server.url)
     await setupProxyAuth(config)
 
@@ -493,7 +493,7 @@ test("preflight recovers model discovery then validates both configured APIs", a
 
     assert.equal(count(), 1)
     // /models is rejected once on the old token, then retried after the refresh.
-    assert.deepEqual(routes, ["/models", "/models", "/responses", "/chat/completions"])
+    assert.deepEqual(routes, ["/models", "/models", "/responses"])
   } finally {
     delete runtimeState.modelRouting
     await server.close()
@@ -683,4 +683,16 @@ test("auth and transient retry budgets are separate and finite", async (t) => {
   } finally {
     await server.close()
   }
+})
+
+test("unattended auth never starts a device flow for missing or stale credentials", async (t) => {
+  await seed()
+  const count = mockAuth(t, () => new Response(null, { status: 401 }))
+  await fs.rm(paths.copilotTokenPath)
+  const config = makeConfig("http://127.0.0.1")
+  await assert.rejects(setupProxyAuth(config, { allowDeviceLogin: false }), /auth|Copilot token/)
+  assert.equal(count(), 1)
+  await fs.rm(paths.githubTokenPath)
+  await assert.rejects(setupProxyAuth(config, { allowDeviceLogin: false }), /copilot-relay auth/)
+  assert.equal(count(), 1)
 })

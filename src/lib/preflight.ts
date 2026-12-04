@@ -30,6 +30,16 @@ const ensureRequiredModels = async (config: ProxyConfig, signal: AbortSignal): P
   // The limits are key=value records the log is searched for; the console's Models line shows
   // each window, so they go to the file alone.
   for (const model of requiredModels) {
+    try {
+      requireCopilotEndpoint(config, model)
+    } catch (error) {
+      if (error instanceof HTTPError) {
+        throw new Error(`Preflight failed for model=${model}: ${error.message}`)
+      }
+
+      throw error
+    }
+
     const limits = catalog.models.get(model)?.limits
     if (limits) {
       withoutConsoleLogging(() => log.info(`Model token limits: model=${model} context=${limits.max_context_window_tokens} input=${limits.max_prompt_tokens} output=${limits.max_output_tokens} non_streaming_output=${limits.max_non_streaming_output_tokens ?? limits.max_output_tokens}`))
@@ -95,7 +105,7 @@ const validateModelRequest = async (
   }
 }
 
-// Preflight is one operation with one upstream deadline: the catalog load and every model's check
+// Preflight is one operation with one upstream deadline: the catalog load and the default model's probe
 // share it, and each failed reply's body is read before it is disposed.
 export const validateUpstream = async (
   config: ProxyConfig,
@@ -106,14 +116,12 @@ export const validateUpstream = async (
     await ensureRequiredModels(config, signal)
 
     // Scope the configured default as this check's fallback rather than an explicit
-    // client control, so a model that advertises no effort support receives none. Each check's
+    // client control, so a model that advertises no effort support receives none. The probe's
     // request and result records go to the log file alone; the console gets one line for all.
     await withRuntimeState({ ...snapshotRuntimeState(), thinkEffort }, async () => {
-      for (const model of getUpstreamModelIds()) {
-        await withoutConsoleLogging(() => validateModelRequest(config, model, signal))
-      }
+      await withoutConsoleLogging(() => validateModelRequest(config, getUpstreamModelIds()[0], signal))
     })
   })
 
-  log.info(`Preflight OK: ${getUpstreamModelIds().join(", ")}`)
+  log.info(`Preflight OK: probed default ${getUpstreamModelIds()[0]}`)
 }

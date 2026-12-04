@@ -158,9 +158,8 @@ Config
     host                    127.0.0.1
     port                    4142
     …
-    gptModel                gpt-6.2-astra
-    opusModel               claude-opus-5.5
-    host, port, claudeSetup, codexSetup and upstreamProxy take effect
+    models                  gpt-6.2-astra, claude-opus-5.5
+    host, port and upstreamProxy take effect
     on restart; the rest hot-reload.
 ```
 
@@ -352,8 +351,7 @@ to run on a schedule is missing. Re-register the task.
 it in an already-open session, start it once by hand with `Start-ScheduledTask`.
 
 **Relay runs but Claude Code ignores it.** Registration is fine; check
-`ANTHROPIC_BASE_URL` in `%USERPROFILE%\.claude\settings.json`. With
-`claudeSetup: true` the relay manages that itself at start.
+`ANTHROPIC_BASE_URL` in `%USERPROFILE%\.claude\settings.json`. Service startup never changes client settings. Run `copilot-relay setup claude-code-cli` as your user, then reopen Claude Code.
 
 ## Best practice
 

@@ -160,7 +160,7 @@ test("catalog requests are deduplicated and retain model limits and tokenizer", 
 test("deep probes restore process routing and catalog state after a failed response", async (t) => {
   const mock = await startModels({ error: "not a completion" })
   const config = configFor(mock.baseUrl)
-  const routing = { gptModel: "before-gpt", opusModel: "before-opus" }
+  const routing = { models: ["before-gpt", "before-opus"] }
   const catalog = { baseUrl: "before", models: new Map() }
   runtimeState.modelRouting = routing
   runtimeState.modelCatalog = catalog

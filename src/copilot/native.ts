@@ -365,6 +365,7 @@ export async function createNativeMessages(
       body: JSON.stringify(body),
     },
     {
+      outboundModel: body.model,
       requestId: options.requestId,
       signal: options.signal,
       timeoutMs: config.upstreamTimeoutMs,

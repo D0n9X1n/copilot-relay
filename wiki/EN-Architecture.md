@@ -2,8 +2,7 @@
 
 `copilot-relay` is just another relay for Claude Code and Codex to use a GitHub
 Copilot subscription. It exposes Claude-compatible endpoints on localhost and
-translates those requests into GitHub Copilot upstream calls. Codex's OpenAI
-Responses requests are passed through to Copilot.
+translates those requests into GitHub Copilot upstream calls. For the public Responses route, the destination model determines whether the relay forwards to Copilot Responses or translates to native Claude Messages.
 
 This page is the map: what the pieces are, how a request moves through them, and
 where the boundaries sit. For the precise mechanics behind each boundary — module
@@ -121,8 +120,7 @@ contacts Copilot.
 Copilot either.
 
 Both answer `200` from a relay whose Copilot token expired an hour ago. A `200`
-means the relay is listening, not that it can serve a request. Only
-`POST /v1/messages` exercises token refresh and a real Copilot call, which is why
+means the relay is listening, not that it can serve a request. `POST /v1/messages` and `POST /v1/responses` exercise token refresh and a real Copilot call, which is why
 `copilot-relay status --deep` exists and why the cheap checks are not enough on
 their own.
 
@@ -133,24 +131,7 @@ restarted.
 
 ## Model routing
 
-Routing is deliberately simple and entirely config-driven:
-
-| Requested model | Upstream model |
-| --- | --- |
-| contains `opus` | `opusModel` |
-| anything else | `gptModel` |
-
-Preferred fresh-install defaults:
-
-```yaml
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
-```
-
-Existing model choices are never migrated. If Astra is unavailable to an account,
-preflight fails; choose an available model in the generated config explicitly. `src/lib/models.ts` owns this mapping
-and also validates the allowed `thinkEffort` defaults: `low`, `medium`,
-`high`, `xhigh`, `max`.
+`models` is an ordered, nonempty list; the first ID is the default. Messages routes prefer an exact selected or catalog ID (case-insensitive, ignoring `[1m]`), then the first selected member of a recognized Claude family, then the default. A retired synthetic desktop route is rejected, not silently redirected. `GET /v1/models` advertises only the selection. See [Models](EN-Models.md). `src/lib/models.ts` owns this mapping and the allowed `thinkEffort` defaults: `low`, `medium`, `high`, `xhigh`, `max`.
 
 Which upstream *API* a model uses is a separate question from which model runs.
 `src/copilot/endpoint.ts` selects an advertised Chat or Responses endpoint from
@@ -186,7 +167,7 @@ for selection and [Internals](EN-Internals.md) for history and cache boundaries.
 | `src/copilot/native.ts` | Native Claude Messages, signed history, terminal outcomes, and native WebSearch bridge continuation. |
 | `src/lib/request-trace.ts` | Request-scoped body capture, ordered upstream/refresh records, and completion metadata. |
 | `src/replay.ts` | Strictly validated offline captures replayed through the current in-process handler. |
-| `src/cache.ts` | `copilot-relay cache`: prompt-cache hit rate per model and upstream route. Reads only local logs; no HTTP route, no upstream call, no file written. |
+| `src/cache.ts` | `copilot-relay cache`: prompt-cache hit rate per model and upstream route. Reads only existing local configuration and logs; no HTTP route, no upstream call, no file written. |
 | `src/lib/cache-report.ts` | Parses upstream `completion` log entries, normalizes total input per route, buckets by local hour or day, and renders the report. |
 | `src/usage.ts` | `copilot-relay usage`: the Copilot plan and quota GitHub reports for the stored GitHub token. Needs no running relay; no HTTP route, no Copilot token exchange, no file written. |
 | `src/lib/usage.ts` | Reads the stored token and `upstreamProxy` without rewriting `config.yaml`, requests `copilot_internal/user` through `getCopilotUsage`, keeps only the plan and quota fields, renders the report, and turns each failure into one line. |
@@ -196,10 +177,10 @@ for selection and [Internals](EN-Internals.md) for history and cache boundaries.
 | `src/copilot/stream.ts` | Shared stream accumulation; lets JSON callers use output sizes that require upstream SSE without hiding incomplete responses. |
 | `src/lib/app-config.ts` | Loads and writes `~/.copilot-relay/config.yaml`. Hot-reloads while running. |
 | `src/lib/models.ts` | Config-driven model routing and `thinkEffort` validation. |
-| `src/lib/client-setup.ts` | Points Claude Code CLI, the Claude Code app (`src/lib/claude-app.ts`) and Codex at the relay, for `copilot-relay setup` and `start`. |
+| `src/lib/client-setup.ts` | Previews each explicit target and applies eligible client settings or returns manual instructions. Never called by `start`. |
 | `src/lib/auth.ts` | GitHub device login, token storage, Copilot bearer refresh before expiry, and the `copilot_internal/user` request behind `copilot-relay usage`. |
 | `src/lib/upstream-dispatcher.ts` | The one undici dispatcher for Copilot and GitHub calls, built from `upstreamProxy`: direct, the proxy variables, or one proxy URL. |
-| `src/lib/preflight.ts` | Runs at startup before binding: verifies configured models exist and the configured effort is usable. |
+| `src/lib/preflight.ts` | Before binding, checks every ID and route against the catalog and probes only the default. |
 
 ## Startup flow
 
@@ -209,32 +190,21 @@ flowchart TD
     B --> U[Build the upstream dispatcher from upstreamProxy]
     U --> C[Apply runtime config]
     C --> D[Load or refresh GitHub and Copilot tokens]
-    D --> E[Preflight both model IDs and thinking effort]
+    D --> E[Validate selected IDs and routes and probe default]
     E --> F[Bind HTTP server]
     F --> G[Write PID record]
-    G --> H[Optionally update Claude Code settings]
-    H --> I[Watch config and serve requests]
+    G --> I[Watch config and serve requests]
 ```
 
 Source: `src/start.ts` (`startRelay`) orders `readAppConfig`,
 `configureUpstreamDispatcher`, `setupProxyAuth`, `validateUpstream`,
-`preloadTokenizers`, `startServer`, `writeRelayPidFile`, `applyClaudeConfig`, and
-`watchAppConfig`. `src/lib/preflight.ts` (`validateUpstream`) checks the model
-catalog and makes a small real request for each configured model. `startServer`
-resolves only once the listener is ready; managed-settings failures are logged
-without stopping the server. The GitHub user lookup that `setupProxyAuth` starts
+`preloadTokenizers`, `startServer`, `writeRelayPidFile`, and `watchAppConfig`. Preflight checks selected IDs and routes and sends one short inference probe to the default. `start` never writes client settings. The GitHub user lookup that `setupProxyAuth` starts
 runs alongside preflight, and nothing waits for it: the `GitHub user:` line is
 logged whenever it answers, possibly after the listening line.
 
-Preflight runs *before* the socket binds. A relay that cannot reach its
-configured models fails to start rather than accepting traffic it cannot serve.
-The resolved config is already on disk, so a missing account-specific model can
-be corrected directly.
+Catalog validation and the default probe run before the socket binds. Fix unavailable IDs in the configuration; startup does not prove inference on every other selected model.
 
-Preflight also retains token limits and tokenizer metadata for configured models.
-Managed Claude setup uses those limits to seed absent client budget settings;
-local `/v1/models` reports the cached capacities without contacting upstream.
-Startup loads the reported tokenizers before it listens.
+Preflight retains token limits and tokenizer metadata for selected models. Local `/v1/models` reports cached capacities without contacting upstream. Startup loads reported tokenizers before listening. Explicit client setup obtains its own catalog; it does not depend on a running relay.
 See [Configuration](EN-Configuration.md) for full-context use and
 [Internals](EN-Internals.md) for output buffering and token-counting invariants.
 
@@ -272,6 +242,8 @@ A changed host or port does not rebind an existing listener. See
   config.yaml
   github_token
   copilot_token.json
+  codex-models.json
+  setup-receipts/<target>.json
   copilot-relay.pid
   logs/
     copilot-relay.2026-07-31.log   <- active, local date
@@ -305,20 +277,20 @@ host: 127.0.0.1
 port: 4142
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
-claudeSetup: true
 logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
 webSearchBackend:
 claudeUpstreamApi: chat-completions
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 ```
 
-`host`, `port`, `claudeSetup`, and `upstreamProxy` take effect at startup. The
+`host`, `port`, and `upstreamProxy` take effect at startup. The
 other keys hot-reload for newly admitted requests. Empty `webSearchBackend` uses
-`gptModel`; empty `upstreamProxy` connects directly.
+the first eligible selected Responses model; empty `upstreamProxy` connects directly.
 `upstreamTimeoutSeconds` caps one request's total upstream wait; `0` disables
 that relay deadline.
 

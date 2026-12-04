@@ -61,7 +61,8 @@ export interface CacheRow {
    */
   bucket: string | null
   model: string
-  route: CompletionRoute
+  /** null only for an unobserved selection in the summary. */
+  route: CompletionRoute | null
   /** Every counted call, including those whose caching is unknown. */
   requests: number
   /** Calls whose entry carried no cache_read_input_tokens. */
@@ -72,7 +73,7 @@ export interface CacheRow {
   totalInputTokens: number
   cacheReadTokens: number
   uncachedInputTokens: number
-  /** null when no call in the row reported cache_creation_input_tokens. */
+  /** null when no call of known caching reported cache_creation_input_tokens. */
   cacheWriteTokens: number | null
   /** A fraction from 0 to 1; null when the row has no input of known caching. */
   hitRate: number | null
@@ -81,6 +82,8 @@ export interface CacheRow {
 
 export interface CacheReportOptions {
   view: CacheView
+  /** Selected upstream IDs, in configuration order; only the summary includes unobserved IDs. */
+  selectedIds?: readonly string[]
   /** Only entries at or after this instant; every retained entry when absent. */
   since?: Date
   /** True when --since set the start; otherwise a start is the default last 24 hours. */
@@ -189,11 +192,10 @@ export const parseCompletionLine = (line: string): CompletionRecord | undefined 
     return undefined
   }
 
-  // Model names come from upstream responses. The writer already limits them to a safe character
-  // set, but a log file can be edited, so they are made terminal-safe before anything groups or
-  // prints them. terminalText is sanitizeTerminalString plus C1 controls, bidi overrides and line
-  // separators.
-  const model = terminalText(fields.get("model") ?? "") || "unknown"
+  // When the provider omits or changes the model ID, wire_model names the model actually sent.
+  // Older entries have only the provider's evidence. Never infer one ID from a similar spelling.
+  // A log file can be edited, so sanitize either source before grouping or printing it.
+  const model = terminalText(fields.get("wire_model") ?? fields.get("model") ?? "") || "unknown"
 
   return {
     timestamp,
@@ -336,23 +338,28 @@ interface Bucket {
 }
 
 type CacheTotals = Omit<CacheRow, "uncachedInputTokens" | "hitRate" | "belowGoal"> & {
+  route: CompletionRoute
   utcOffset?: string
   /** When the earliest call counted in the row was made. */
   firstCall: number
 }
 
-const emptyTotals = (bucket: Bucket, record: CompletionRecord): CacheTotals => ({
-  bucket: bucket.label,
-  ...(bucket.utcOffset !== undefined && { utcOffset: bucket.utcOffset }),
-  firstCall: record.timestamp.getTime(),
-  model: record.model,
-  route: record.route,
+const emptyCounts = {
   requests: 0,
   unknownCacheRequests: 0,
   zeroCacheReadRequests: 0,
   totalInputTokens: 0,
   cacheReadTokens: 0,
   cacheWriteTokens: null,
+}
+
+const emptyTotals = (bucket: Bucket, model: string, record: CompletionRecord): CacheTotals => ({
+  bucket: bucket.label,
+  ...(bucket.utcOffset !== undefined && { utcOffset: bucket.utcOffset }),
+  firstCall: record.timestamp.getTime(),
+  model,
+  route: record.route,
+  ...emptyCounts,
 })
 
 const addRecord = (totals: CacheTotals, record: CompletionRecord): void => {
@@ -494,26 +501,52 @@ const labelRepeatedHours = (sorted: Array<CacheTotals>): void => {
   }
 }
 
-/** Reads the retained logs and returns one row per bucket, model and route. */
+// Only casing and trailing context-window decorations are equivalent to a configured ID.
+// This is an offline comparison, not model routing: no catalog, family aliases or default model.
+const selectionKey = (id: string): string => id.replace(/(?:\[1m\])+$/i, "").toLowerCase()
+
+// The map starts in configuration order. Historical IDs not selected are appended as we visit
+// the sorted observations, preserving their model/route order without rescanning for each ID.
+const reconcileSelections = (rows: CacheRow[], selectedIds: readonly string[]): CacheRow[] => {
+  const byModel = new Map<string, CacheRow[]>(selectedIds.map((id) => [id, []]))
+  for (const row of rows) {
+    const group = byModel.get(row.model)
+    if (group === undefined) {
+      byModel.set(row.model, [row])
+    } else {
+      group.push(row)
+    }
+  }
+
+  return [...byModel].flatMap(([model, observed]) => observed.length ? observed : [{
+    bucket: null, model, route: null, ...emptyCounts, uncachedInputTokens: 0, hitRate: null, belowGoal: false,
+  }])
+}
+
+/** One row per observed bucket, model and route, plus unobserved selections in a summary. */
 export const buildCacheReport = async (options: CacheReportOptions): Promise<Array<CacheRow>> => {
   // Options built in code follow the --goal rule too. Rows are compared in whole hundredths of a
   // percent, so a finer goal would be applied rounded under a heading that shows it unrounded.
   parseGoal(String(options.goal))
 
   const modelFilter = options.model?.toLowerCase()
+  const matches = (id: string): boolean => modelFilter === undefined || id.toLowerCase().includes(modelFilter)
+  const roster = options.view === "summary" ? options.selectedIds : undefined
+  const selectedByKey = roster && new Map(roster.map((id) => [selectionKey(id), id]))
   const groups = new Map<string, CacheTotals>()
 
   for await (const record of readCompletionRecords(options.since)) {
-    if (modelFilter !== undefined && !record.model.toLowerCase().includes(modelFilter)) {
+    const model = selectedByKey?.get(selectionKey(record.model)) ?? record.model
+    if (!matches(model)) {
       continue
     }
 
     const bucket = bucketOf(record.timestamp, options.view)
-    const key = JSON.stringify([bucket.label, bucket.utcOffset ?? null, record.model, record.route])
+    const key = JSON.stringify([bucket.label, bucket.utcOffset ?? null, model, record.route])
     let totals = groups.get(key)
 
     if (totals === undefined) {
-      totals = emptyTotals(bucket, record)
+      totals = emptyTotals(bucket, model, record)
       groups.set(key, totals)
     }
 
@@ -523,7 +556,8 @@ export const buildCacheReport = async (options: CacheReportOptions): Promise<Arr
   const sorted = sortTotals([...groups.values()])
   labelRepeatedHours(sorted)
 
-  return sorted.map((totals) => toRow(totals, options.goal))
+  const rows = sorted.map((totals) => toRow(totals, options.goal))
+  return roster ? reconcileSelections(rows, roster.filter(matches)) : rows
 }
 
 const minuteMs = 60 * 1000
@@ -678,11 +712,13 @@ export const resolveCacheOptions = (args: CacheArguments, now: Date): CacheRepor
   }
 }
 
+const knownRequests = (row: CacheRow): number => row.requests - row.unknownCacheRequests
+
 // Truncated rather than rounded, so a row below the goal never prints as the goal itself. The same
 // integer decides belowGoal, so the mark always agrees with the printed rate.
 const formatHitRate = (row: CacheRow, unicode: boolean): string => {
   if (row.hitRate === null) {
-    return mark("off", unicode)
+    return knownRequests(row) > 0 ? "n/a" : mark("off", unicode)
   }
 
   const basisPoints = hitBasisPoints(row.cacheReadTokens, row.totalInputTokens)
@@ -714,6 +750,10 @@ const modelsOnSeveralRoutes = (rows: Array<CacheRow>): Set<string> => {
   const routes = new Map<string, Set<string>>()
 
   for (const row of rows) {
+    if (row.route === null) {
+      continue
+    }
+
     const seen = routes.get(row.model) ?? new Set<string>()
     seen.add(row.route)
     routes.set(row.model, seen)
@@ -771,24 +811,25 @@ const hourLabels = (rows: Array<CacheRow>): Map<CacheRow, string> => {
 // traffic its rate rests on, and the rate. The summary has a ROUTE column; a trend leads with the
 // hour or day, shown once for the rows that share it, and names a route only where a model used two.
 const tableColumns = (rows: Array<CacheRow>, view: CacheView, unicode: boolean): Array<TableColumn<CacheRow>> => {
-  const several = modelsOnSeveralRoutes(rows)
-  const hours = hourLabels(rows)
-  const model: TableColumn<CacheRow> =
-    view === "summary" ?
-      { header: "MODEL", align: "left", cell: (row) => row.model }
-    : { header: "MODEL", align: "left", cell: (row) => several.has(row.model) ? `${row.model} (${shortRoutes[row.route]})` : row.model }
+  const several = view === "summary" ? undefined : modelsOnSeveralRoutes(rows)
+  const hours = view === "hourly" ? hourLabels(rows) : undefined
+  const model: TableColumn<CacheRow> = {
+    header: "MODEL",
+    align: "left",
+    cell: (row) => row.route !== null && several?.has(row.model) ? `${row.model} (${shortRoutes[row.route]})` : row.model,
+  }
 
   const leads: Record<CacheView, Array<TableColumn<CacheRow>>> = {
-    summary: [model, { header: "ROUTE", align: "left", cell: (row) => row.route }],
-    hourly: [{ header: "HOUR", align: "left", cell: (row) => hours.get(row) ?? "" }, model],
+    summary: [model, { header: "ROUTE", align: "left", cell: (row) => row.route ?? mark("off", unicode) }],
+    hourly: [{ header: "HOUR", align: "left", cell: (row) => hours?.get(row) ?? "" }, model],
     daily: [{ header: "DAY", align: "left", cell: (row) => row.bucket ?? "", repeatBlank: true }, model],
   }
   const lead = leads[view]
 
   return [
     ...lead,
-    { header: "REQUESTS", align: "right", cell: (row) => formatCount(row.requests) },
-    { header: "TOKENS", align: "right", cell: (row) => formatTokens(row.totalInputTokens) },
+    { header: "KNOWN/ALL", align: "right", cell: (row) => `${formatCount(knownRequests(row))}/${formatCount(row.requests)}` },
+    { header: "TOKENS", align: "right", cell: (row) => knownRequests(row) > 0 ? formatTokens(row.totalInputTokens) : mark("off", unicode) },
     { header: "HIT RATE", align: "right", cell: (row) => formatHitRate(row, unicode), tone: hitRateTone },
   ]
 }
@@ -836,7 +877,7 @@ const goalNote = (rows: Array<CacheRow>): string | undefined => {
   return `${formatCount(below)} of ${formatCount(known.length)} rows with a known rate ${below === 1 ? "is" : "are"} below the goal.`
 }
 
-// REQUESTS counts the calls that logged no cache read and HIT RATE leaves them out, so a line under
+// ALL counts the calls that logged no cache read and HIT RATE leaves them out, so a line under
 // the table says how many there are.
 const unknownNote = (calls: number): string =>
   `HIT RATE leaves out ${formatCount(calls)} ${calls === 1 ? "call" : "calls"} that logged no cache_read_input_tokens.`
@@ -857,12 +898,16 @@ export const renderCacheReport = (
   }
 
   const lines = [
-    heading(viewTitles[options.view], `${describeScope(options)} · goal ${options.goal}%`, color),
+    [heading(viewTitles[options.view], undefined, color), describeScope(options), `goal ${options.goal}%`].join(unicode ? " · " : " - "),
     "",
     ...renderTable(tableColumns(rows, options.view, unicode), rows, color),
   ]
 
   const notes = [goalNote(rows)]
+  if (rows.some((row) => row.route === null)) {
+    notes.push("0/0: no eligible completion observed in retained logs for this window.")
+  }
+
   const unknownCalls = rows.reduce((total, row) => total + row.unknownCacheRequests, 0)
   if (unknownCalls > 0) {
     notes.push(unknownNote(unknownCalls))

@@ -1,173 +1,193 @@
-// Points each client at the relay: Claude Code CLI, the Claude Code desktop app, and Codex (CLI and
-// app share one config). Used by `copilot-relay setup` for any of them, and by `start` for the ones
-// its claudeSetup and codexSetup keys turn on.
+// A plan is an in-process capability: its public rows are safe to preview, but contain neither
+// credentials nor the originals used for compare-before-write.
 import fs from "node:fs/promises"
 import path from "node:path"
 
 import type { CatalogModel } from "~/codex/catalog"
-import { applyCodexSetup } from "~/codex/setup"
+import { planCodexSetup } from "~/codex/setup"
+import { selectCopilotEndpoint } from "~/copilot/endpoint"
 import type { CopilotModelCatalog } from "~/copilot/models"
-import type { AppConfig } from "~/lib/app-config"
-import { applyClaudeAppSetup } from "~/lib/claude-app"
-import { applyClaudeConfig } from "~/lib/claude-settings"
-import { getClaudeConfigPath, getCodexHome } from "~/lib/defaults"
-import { log } from "~/lib/log"
-import { canonicalModelId } from "~/lib/models"
-import { paths } from "~/lib/paths"
+import type { AppConfig } from "./app-config"
+import { planClaudeDesktop } from "./claude-app"
+import { planClaudeConfig } from "./claude-settings"
+import { planCopilotApp, planCopilotCli } from "./copilot-setup"
+import { readProxyConfig } from "./config"
+import { getClaudeConfigPath, getCodexHome, getCopilotProvidersPath } from "./defaults"
+import { canonicalModelId, isClaudeModelId } from "./models"
+import { paths } from "./paths"
+import { SetupInputError, staticSetup, type FileOutcome, type PreparedSetup } from "./setup-files"
+import { printableCell } from "./terminal"
 
-export const setupTargets = ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app"] as const
-export type SetupTarget = (typeof setupTargets)[number]
+export const setupTargets = ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app", "copilot-cli", "copilot-app"] as const
+export type SetupTarget = typeof setupTargets[number]
+export const isSetupTarget = (value: string): value is SetupTarget => (setupTargets as readonly string[]).includes(value)
 
-export const isSetupTarget = (value: string): value is SetupTarget =>
-  (setupTargets as ReadonlyArray<string>).includes(value)
-
-export interface SetupOutcome {
-  target: string
-  path: string
-  // "updated", "already up to date", "skipped: <reason>" or "failed: <reason>".
-  status: string
+export interface SetupOutcome extends FileOutcome {
+  target: SetupTarget
 }
 
-interface SetupContext {
+export interface SetupContext {
   appConfig: AppConfig
   baseUrl: string
   catalog: CopilotModelCatalog | undefined
-  // Set up even a client that has never run here.
   force: boolean
 }
 
-const capabilities = (context: SetupContext, id: string) => context.catalog?.models.get(id)
-
-export const setupClaudeCodeCli = async (context: SetupContext): Promise<SetupOutcome> => {
-  const { appConfig } = context
-  const configPath = getClaudeConfigPath()
-  const configDir = await fs.stat(path.dirname(configPath)).catch(() => undefined)
-  if (!context.force && !configDir?.isDirectory()) {
-    return { target: "claude-code-cli", path: configPath, status: "skipped: Claude Code has not run here" }
-  }
-
-  const gptLimits = capabilities(context, appConfig.gptModel)?.limits
-  const opusLimits = capabilities(context, appConfig.opusModel)?.limits
-  const result = await applyClaudeConfig({
-    apiKey: appConfig.apiKey,
-    baseUrl: context.baseUrl,
-    configPath,
-    gptModel: appConfig.gptModel,
-    gptLimits,
-    contextWindowOf: (model) => capabilities(context, model)?.limits?.max_context_window_tokens,
-    maxOutputTokens: gptLimits && opusLimits ?
-        Math.max(gptLimits.max_output_tokens, opusLimits.max_output_tokens)
-      : undefined,
-  })
-
-  if (result.skippedReason) {
-    return { target: "claude-code-cli", path: result.configPath, status: `failed: left unchanged because ${result.skippedReason}` }
-  }
-
-  return { target: "claude-code-cli", path: result.configPath, status: result.changed ? "updated" : "already up to date" }
+export interface ClientSetupPlan {
+  rows: SetupOutcome[]
 }
 
-/** Codex's models: the two slots without [1m], gptModel first as Codex's default, one entry when equal. */
-export const codexModels = (appConfig: AppConfig, catalog: CopilotModelCatalog | undefined): Array<CatalogModel> => {
-  const ids = [appConfig.gptModel, appConfig.opusModel].map((id) => canonicalModelId(id, catalog?.models))
-  const unique = ids[1] === ids[0] ? [ids[0]] : ids
-  return unique.map((id) => ({ id, capabilities: catalog?.models.get(id) }))
+interface SelectedModel extends CatalogModel {
+  // Absent when the relay route is eligible; otherwise a safe explanation, not a fallback model.
+  messages?: string
+  responses?: string
 }
 
-// Codex CLI and the Codex app read the same $CODEX_HOME/config.toml.
-export const setupCodex = async (context: SetupContext, target: string): Promise<SetupOutcome> => {
-  const { appConfig } = context
-  const result = await applyCodexSetup({
-    apiKey: appConfig.apiKey,
-    baseUrl: context.baseUrl,
-    catalogPath: paths.codexCatalogPath,
-    codexHome: getCodexHome(),
-    models: codexModels(appConfig, context.catalog),
-    force: context.force,
-  })
-
-  if (result.skipped) {
-    return { target, path: result.configPath, status: "skipped: Codex has not run here" }
-  }
-
-  return { target, path: result.configPath, status: result.changed ? "updated" : "already up to date" }
+const safeText = (text: string, apiKey: string): string => {
+  const safe = printableCell(text)
+  return apiKey ? safe.replaceAll(apiKey, "[redacted]") : safe
 }
 
-/**
- * `start`'s Codex setup when codexSetup is on: the same setup as `copilot-relay setup`, never forced,
- * so a machine where Codex has not run is skipped. A failure is logged rather than stopping the relay.
- */
-export const startupCodexSetup = async (
-  appConfig: AppConfig,
-  catalog: CopilotModelCatalog | undefined,
-  baseUrl: string,
-): Promise<void> => {
-  const codexHome = getCodexHome()
-  try {
-    const outcome = await setupCodex({ appConfig, baseUrl, catalog, force: false }, "codex")
-    if (outcome.status.startsWith("skipped")) {
-      log.info(`codex setup skipped: ${codexHome} does not exist`)
-    } else if (outcome.status === "updated") {
-      log.info(`codex settings updated: ${outcome.path}`)
-    } else {
-      log.info(`codex settings already up to date: ${outcome.path}`)
+const selectedModels = ({ appConfig, catalog }: SetupContext): SelectedModel[] => {
+  const proxy = { ...readProxyConfig(appConfig), modelCatalog: catalog }
+  const ids = new Set(appConfig.models.map((id) => canonicalModelId(id, catalog?.models)))
+  return [...ids].map((id) => {
+    const entry = catalog?.models.get(id)
+    const capabilities = entry?.name ? { ...entry, name: safeText(entry.name, appConfig.apiKey) } : entry
+    let reason: string | undefined
+    if (safeText(id, appConfig.apiKey) !== id) {
+      reason = "unsafe model identifier"
+    } else if (!catalog || catalog.baseUrl !== appConfig.copilotBaseUrl) {
+      reason = "no matching upstream catalog"
+    } else if (!capabilities) {
+      reason = "not listed in the upstream catalog"
+    } else if (capabilities.type && capabilities.type !== "chat") {
+      reason = "not a chat model"
+    } else if (!capabilities.supportedEndpoints) {
+      reason = "missing endpoint metadata"
     }
-  } catch (error) {
-    log.error(`Could not update codex settings (${codexHome}):`, error)
-  }
-}
 
-// The app lists opusModel first, its default as in Claude Code CLI, then gptModel for the sonnet and
-// haiku aliases, as the CLI maps them.
-export const setupClaudeCodeApp = async (context: SetupContext): Promise<SetupOutcome> => {
-  const { appConfig } = context
-  const result = await applyClaudeAppSetup({
-    apiKey: appConfig.apiKey,
-    baseUrl: context.baseUrl,
-    models: [
-      { id: appConfig.opusModel, capabilities: capabilities(context, appConfig.opusModel), tier: "opus" },
-      { id: appConfig.gptModel, capabilities: capabilities(context, appConfig.gptModel), tier: "sonnet" },
-    ],
-    force: context.force,
+    if (reason) {
+      return { id, capabilities, messages: reason, responses: reason }
+    }
+
+    const selection = selectCopilotEndpoint(proxy, id)
+    const endpoints = capabilities!.supportedEndpoints!
+    const required = isClaudeModelId(id) ? "/v1/messages" : "/responses"
+    return {
+      id,
+      capabilities,
+      messages: selection.endpoint && endpoints.includes(selection.endpoint) ? undefined : "no compatible Messages route under claudeUpstreamApi",
+      responses: endpoints.includes(required) ? undefined : `the Responses route requires upstream ${required}`,
+    }
   })
-
-  if (result.skipped) {
-    return { target: "claude-code-app", path: result.dataDir, status: "skipped: the app has not run here" }
-  }
-
-  return { target: "claude-code-app", path: result.dataDir, status: result.changed ? "updated" : "already up to date" }
 }
 
-// A target's outcome, with an error reported as its failure rather than thrown.
-const outcomeOf = async (target: string, setUp: () => Promise<SetupOutcome>): Promise<SetupOutcome> => {
+const prepareTarget = async (target: SetupTarget, context: SetupContext, models: SelectedModel[]): Promise<PreparedSetup> => {
+  const claude = target.startsWith("claude-")
+  const copilot = target.startsWith("copilot-")
+  const codex = target.startsWith("codex-")
+  let configPath = ""
+  if (target === "claude-code-cli") {
+    configPath = getClaudeConfigPath()
+  } else if (target === "copilot-cli") {
+    configPath = getCopilotProvidersPath()
+  } else if (codex) {
+    configPath = path.join(getCodexHome(), "config.toml")
+  }
+
+  const reason = (model: SelectedModel) => {
+    if (copilot) {
+      return model.responses && model.messages
+    }
+
+    return claude ? model.messages : model.responses
+  }
+
+  const eligible = models.filter((model) => !reason(model))
+  const excluded = models.filter(reason).map((model) => `${model.id}: ${reason(model)}`).join("; ")
+  if (!eligible.length) {
+    return staticSetup({ path: configPath, status: "skipped", detail: excluded || "No models selected." })
+  }
+
   try {
-    return await setUp()
-  } catch (error) {
-    return { target, path: "", status: `failed: ${error instanceof Error ? error.message : String(error)}` }
-  }
-}
-
-/** Sets up each target once, in the order given; codex-cli and codex-app write one shared file. */
-export const runSetup = async (targets: Array<SetupTarget>, context: SetupContext): Promise<Array<SetupOutcome>> => {
-  const outcomes: Array<SetupOutcome> = []
-  // The first Codex target's outcome, a failure included, which the other one reports instead of
-  // writing the same file again.
-  let codex: SetupOutcome | undefined
-  for (const target of new Set(targets)) {
+    let prepared: PreparedSetup
     if (target === "claude-code-cli") {
-      outcomes.push(await outcomeOf(target, () => setupClaudeCodeCli(context)))
+      if (!context.force && !(await fs.stat(path.dirname(configPath)).catch(() => undefined))?.isDirectory()) {
+        return staticSetup({ path: configPath, status: "skipped", detail: "Claude Code has not run here." })
+      }
+
+      prepared = await planClaudeConfig({ ...context, configPath, models: eligible, apiKey: context.appConfig.apiKey })
     } else if (target === "claude-code-app") {
-      outcomes.push(await outcomeOf(target, () => setupClaudeCodeApp(context)))
-    } else if (codex === undefined) {
-      codex = await outcomeOf(target, () => setupCodex(context, target))
-      outcomes.push(codex)
-    } else if (/^(skipped|failed)\b/.test(codex.status)) {
-      // The Codex app has no config of its own: it was skipped or failed exactly as the first one.
-      outcomes.push({ ...codex, target })
+      prepared = planClaudeDesktop(context.baseUrl, eligible)
+    } else if (codex) {
+      prepared = await planCodexSetup({ ...context, apiKey: context.appConfig.apiKey, catalogPath: paths.codexCatalogPath, codexHome: getCodexHome(), models: eligible })
+    } else if (target === "copilot-app") {
+      prepared = planCopilotApp(context.baseUrl, {
+        responses: eligible.filter((model) => !model.responses),
+        messages: eligible.filter((model) => model.responses && !model.messages),
+      })
     } else {
-      outcomes.push({ ...codex, target, status: "shares the Codex config above" })
+      prepared = await planCopilotCli({ ...context, apiKey: context.appConfig.apiKey, configPath, models: eligible })
     }
+
+    return withDetail(prepared, excluded)
+  } catch (error) {
+    return staticSetup({ path: configPath, status: "failed", detail: error instanceof SetupInputError ? error.message : "Could not safely read the client settings." })
+  }
+}
+
+const withDetail = (prepared: PreparedSetup, detail: string): PreparedSetup => {
+  if (!detail) {
+    return prepared
   }
 
-  return outcomes
+  const append = (row: FileOutcome) => ({ ...row, detail: [row.detail, detail].filter(Boolean).join(" ") })
+  return { ...append(prepared), apply: async () => append(await prepared.apply()) }
+}
+
+const plans = new WeakMap<ClientSetupPlan, () => Promise<SetupOutcome[]>>()
+
+export const planClientSetup = async (targets: readonly SetupTarget[], context: SetupContext): Promise<ClientSetupPlan> => {
+  const models = selectedModels(context)
+  const groups = new Map<string, PreparedSetup>()
+  const rows: SetupOutcome[] = []
+  const entries: Array<{ target: SetupTarget; prepared: PreparedSetup }> = []
+  const asRow = (target: SetupTarget, outcome: FileOutcome): SetupOutcome => {
+    const { apiKey } = context.appConfig
+    const clean = (text: string) => safeText(text, apiKey)
+
+    return { target, path: clean(outcome.path), status: outcome.status, ...(outcome.detail && { detail: clean(outcome.detail) }) }
+  }
+
+  for (const target of new Set(targets)) {
+    const group = target === "codex-app" ? "codex-cli" : target
+    const prepared = groups.get(group) ?? await prepareTarget(target, context, models)
+    groups.set(group, prepared)
+    entries.push({ target, prepared })
+    rows.push(asRow(target, prepared))
+  }
+
+  const plan = { rows }
+  plans.set(plan, async () => {
+    const results = new Map<PreparedSetup, FileOutcome>()
+    const outcomes: SetupOutcome[] = []
+    for (const { target, prepared } of entries) {
+      const result = results.get(prepared) ?? await prepared.apply()
+      results.set(prepared, result)
+      outcomes.push(asRow(target, result))
+    }
+
+    return outcomes
+  })
+  return plan
+}
+
+export const applyClientSetup = async (plan: ClientSetupPlan): Promise<SetupOutcome[]> => {
+  const apply = plans.get(plan)
+  if (!apply) {
+    throw new Error("Apply the original client setup plan.")
+  }
+
+  return apply()
 }

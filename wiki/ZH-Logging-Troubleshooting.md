@@ -64,7 +64,7 @@ copilot-relay status --deep
 
    这会消耗真实 Copilot 用量，只测试隔离的短请求，不是运行中的 daemon，也不是历史
    长会话。PASS 不能复现长上下文、流式、工具或特定提示引发的失败。`status --deep`
-   则测试 daemon 配置的 GPT 路由；廉价 health/models 检查完全不访问上游。
+   则测试 daemon 的默认模型；廉价 health/models 检查完全不访问上游。
 3. 分别阅读 `client_http`、`upstream_http`、实际 `route`、响应状态和语义 `outcome`。
    HTTP 200 加 `content_filter`/`refusal` 是拒绝，不是成功。完整正文/捕获仍可能包含
    错误。`terminal=observed` 只说明观察到结束标记，不代表成功回答。未报告的证据保持
@@ -192,6 +192,8 @@ payload 的第一个片段，而不是匹配的那条日志；按字节算，它
 
 ## Debug 捕获与离线重放
 
+捕获格式 2 将有序的模型选择列表与上游模型目录分开保存。`replay` 不会自动转换格式 1 的捕获；它会报告 `MALFORMED`，并指出 `capture.format`。要离线重放旧捕获，请使用录制它的 relay 版本。
+
 ### 存储内容
 
 Debug 自动把**实际观察到的**完整原始客户端请求、上游请求/响应和下游响应字节写入：
@@ -280,7 +282,7 @@ grep -h "request_id=<id>" ~/.copilot-relay/logs/copilot-relay.*.log | sort
 
 在 `info` 级别，启动日志会确认生效的配置和 preflight。日志文件包含下面每一行；控制台省略逐个模型的记录
 （`Model token limits`、preflight 的 `Model request` 行和 `Preflight OK: model=…`），改为打印一行
-`Preflight OK: <models>` 摘要，使启动输出适合终端宽度：
+`Preflight OK: probed default <id>` 摘要，使启动输出适合终端宽度：
 
 ```text
 info Log level: info
@@ -289,11 +291,12 @@ info Running upstream preflight
 info Upstream models available: gpt-6.2-astra, claude-opus-5.5
 info Model token limits: model=gpt-6.2-astra context=1050000 input=922000 output=128000 non_streaming_output=128000
 info Preflight OK: model=gpt-6.2-astra think_effort=xhigh
-info Preflight OK: model=claude-opus-5.5 think_effort=xhigh
-info Preflight OK: gpt-6.2-astra, claude-opus-5.5
-info Models: gpt-6.2-astra[1m] (gptModel), claude-opus-5.5[1m] (opusModel)
+info Preflight OK: probed default gpt-6.2-astra
+info Models: gpt-6.2-astra[1m], claude-opus-5.5[1m]
 info copilot-relay listening on http://127.0.0.1:4142
 ```
+
+对比 `Upstream models available:` 与 `Preflight OK: probed default`：前者列出目录中存在的全部选择，只有后者表示完成了推理探测。
 
 ### HTTP 请求
 
@@ -416,7 +419,7 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 
 热重载会更新 `logLevel`、`logRetentionDays`、`thinkEffort`、
 `upstreamTimeoutSeconds`、`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、
-`gptModel` 和 `opusModel`。改 `host`、`port`、`claudeSetup` 或 `upstreamProxy` 需要重启。
+`models` 和 `apiKey`。改 `host`、`port` 或 `upstreamProxy` 需要重启。
 Watcher 从不重写文件：无效、空白或不完整保存会保留上一次有效设置，直到全部落盘键再次齐备。
 活动请求保持接入时策略，但会使用刷新后的凭据。
 
@@ -430,7 +433,7 @@ grep -n "Startup preflight failed\|Preflight failed\|Required Copilot model\|Inv
 
 - `github_token` 缺失或过期
 - Copilot 无法用缓存的 GitHub token 换出 bearer token
-- 配置的 `gptModel` 或 `opusModel` 在上游 `/models` 里不存在
+- 所选模型不在上游 `/models` 目录、没有兼容路由，或默认模型的推理探测失败
 - `logLevel` 非法
 - `thinkEffort` 被配置的模型拒绝
 - 网络只能经代理访问互联网，而 `upstreamProxy` 为空
@@ -587,8 +590,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 对比 `requested_model`（Claude Code 发来的）和 `upstream_model`（copilot-relay 发给
-Copilot 的）。路由刻意保持简单：名字包含 `opus` 的请求用 `opusModel`，其他都用
-`gptModel`。
+Copilot 的）。先核对准确的目录 ID，再看选择顺序。可识别的 Claude 系列别名路由到列表中该系列的第一项；没有匹配项时使用默认模型。见[选择模型](ZH-Models.md)。
 
 ## think effort 不对
 
@@ -667,7 +669,7 @@ Copilot web search upstream service unavailable (HTTP 503; model gpt-6-astra).
 重试策略和模型选择保持不变。这是诊断处理，不是搜索执行的证明：生成文本中的链接
 本身不能证明搜索已经执行。
 
-WebSearch 默认使用 `gptModel`。要改用另一个 Copilot Responses 模型：
+未显式指定 `webSearchBackend` 时，WebSearch 使用所选列表中第一个兼容 Responses 的模型。要改用另一个 Copilot Responses 模型：
 
 ```yaml
 webSearchBackend: gpt-5.5
@@ -878,7 +880,7 @@ grep -n "authentication rejected\|token refresh completed\|token recovery failed
 
 ## Claude Code 设置不对
 
-当 `claudeSetup: true` 时，`copilot-relay start` 会更新 `~/.claude/settings.json`。
+`start` 不写客户端设置。先检查 `status` 中每个目标的选择提示；要配置 `~/.claude/settings.json`，请运行 `copilot-relay setup claude-code-cli`。
 设置了 `apiKey` 时，该文件以 `ANTHROPIC_AUTH_TOKEN` 保存密钥，所以不要打印这个文件，
 也不要整份分享。下面的检查只打印 `ANTHROPIC_BASE_URL` 的 origin、只显示为 `0`、`1`、
 未设置或其他值的 `CLAUDE_CODE_AUTO_MODE_SERVER`、是否设置了 token，以及该地址上的中继
@@ -944,9 +946,7 @@ EOF
 期望的值：
 
 - `ANTHROPIC_BASE_URL` 指向 `http://127.0.0.1:4142`
-- `ANTHROPIC_AUTH_TOKEN` 已设置。设置了 `apiKey` 时，启动会把密钥写在这里。未设置时，
-  启动保留已有 token，即使它是之前的 `apiKey` 写入的密钥，只在 token 缺失或为空时设为
-  `dummy`；此时中继接受任何 token
+- `ANTHROPIC_AUTH_TOKEN` 是配置的 `apiKey`；若中继不要求密钥，则为本地占位值 `dummy`
 - `CLAUDE_CODE_AUTO_MODE_SERVER` 为 `0`，除非你设置了其他值
 - 设置了 `apiKey` 时，在 Linux 和 macOS 上只有你能读取该文件：
   `ls -lL ~/.claude/settings.json` 显示 `-rw-------`
@@ -960,8 +960,7 @@ EOF
 grep -n "Missing or invalid API key" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
-设置写入只在启动时运行，正在运行的客户端会一直使用它已加载的 token。修改 `apiKey`
-之后，重启中继或自行设置 token，然后重启 Claude Code。见[配置](ZH-Configuration.md)。
+修改 `apiKey` 后，重新应用 setup 或自行更新 token，然后重启 Claude Code。客户端保留已加载的 token；重启中继不会更新它。见[配置](ZH-Configuration.md)。
 
 ## Claude Code 提示会话不符合 auto mode 的条件
 
@@ -973,8 +972,7 @@ We're changing auto mode to no longer charge for classifier requests in Claude C
 
 经过中继时这是预期行为：auto mode 的服务器检查到达不了 Claude Code，所以它自己发起
 classifier 请求。在 Claude Code 的环境中设置 `CLAUDE_CODE_AUTO_MODE_SERVER=0`，可停止
-服务器检查和这条提示。`claudeSetup: true` 时，`copilot-relay start` 会在缺少该值时
-写入它；见[配置](ZH-Configuration.md)。
+服务器检查和这条提示。`copilot-relay setup claude-code-cli` 只在缺少该值时写入它；见[配置](ZH-Configuration.md)。
 
 ## 安全分享日志
 

@@ -27,7 +27,7 @@ const {
 } = await import("../../src/lib/cache-report")
 const { flushLogs } = await import("../../src/lib/log")
 const { homeRelative, paths } = await import("../../src/lib/paths")
-const { displayWidth } = await import("../../src/lib/terminal")
+const { colorEnabled, displayWidth, unicodeEnabled } = await import("../../src/lib/terminal")
 const { RequestTrace, recordedFetch, withRequestTrace } = await import("../../src/lib/request-trace")
 type CacheArguments = import("../../src/lib/cache-report").CacheArguments
 type CacheReportOptions = import("../../src/lib/cache-report").CacheReportOptions
@@ -112,6 +112,14 @@ test("reads the completion entry of each upstream route", () => {
     cacheReadTokens: 17920,
   })
   assert.equal(parseCompletionLine(failedLine), undefined)
+})
+
+test("attributes a completion to its exact wire model even with a different or absent echo", () => {
+  for (const echo of ["model=claude-opus-5-5 ", ""]) {
+    const line = messagesLine.replace("model=claude-opus-5-5", `${echo}wire_model=claude-opus-5.5`)
+    assert.equal(parseCompletionLine(line)?.model, "claude-opus-5.5")
+    assert.equal(parseCompletionLine(line.replace("wire_model=claude", "wire_model=\u001b[2Kclaude"))?.model, "claude-opus-5.5")
+  }
 })
 
 // The relay's own writer, driven through one call on each route: the report must read exactly what
@@ -216,6 +224,35 @@ test("total input includes cached input on every route", async () => {
       belowGoal: true,
     },
   ])
+})
+
+test("summary reconciles ordered selections with eligible history without inventing routes or trend buckets", async () => {
+  const selectedIds = ["claude-opus-5.5", "claude-idle", "gpt-unused"]
+  const options: CacheReportOptions = { view: "summary", since: lastDay, model: "CLAUDE", goal: 95, selectedIds }
+  await writeLogs({ [dated("2026-10-03")]: entries(
+    chatLine,
+    `${messagesLine} wire_model=claude-opus-5.5`,
+    messagesLine,
+    responsesLine,
+    `${failedLine} wire_model=claude-idle input_tokens=100`,
+    `${chatLine.replace(" input_tokens=31431", "")} wire_model=claude-idle`,
+    `${chatLine.replace("2026-10-03", "2026-10-01")} wire_model=claude-idle`,
+  ) })
+
+  const rows = await buildCacheReport(options)
+  assert.deepEqual(rows.map((row) => [row.model, row.route, row.requests]), [
+    ["claude-opus-5.5", "/chat/completions", 1],
+    ["claude-opus-5.5", "/v1/messages", 1],
+    ["claude-idle", null, 0],
+    ["claude-opus-5-5", "/v1/messages", 1],
+  ])
+  assert.equal(rows[2].hitRate, null)
+  assert.equal(rows[2].belowGoal, false)
+  for (const view of ["hourly", "daily"] as const) {
+    const trend = await buildCacheReport({ ...options, view })
+    assert.deepEqual(trend, await buildCacheReport({ ...options, view, selectedIds: undefined }))
+    assert.ok(trend.every((row) => row.requests > 0 && row.bucket !== null))
+  }
 })
 
 test("counts only successful completion entries that report input_tokens", async () => {
@@ -330,9 +367,9 @@ test("a call that logged no cache read is unknown, not a zero read", async () =>
   assert.deepEqual(renderCacheReport(rows, options, false, true), [
     "Prompt-cache hit rate · last 24 h · goal 95%",
     "",
-    "  MODEL            ROUTE              REQUESTS  TOKENS  HIT RATE",
-    "  claude-opus-5-5  /v1/messages              1       0         –",
-    "  claude-opus-5.5  /chat/completions         3    1.5K  ✗ 60.00%",
+    "  MODEL            ROUTE              KNOWN/ALL  TOKENS  HIT RATE",
+    "  claude-opus-5-5  /v1/messages             0/1       –         –",
+    "  claude-opus-5.5  /chat/completions        2/3    1.5K  ✗ 60.00%",
     "",
     "The only row with a known rate is below the goal.",
     "HIT RATE leaves out 2 calls that logged no cache_read_input_tokens.",
@@ -341,6 +378,29 @@ test("a call that logged no cache read is unknown, not a zero read", async () =>
   const colored = renderCacheReport(rows, options, true, true).join("\n")
   assert.ok(colored.includes("\u001b[90m–\u001b[0m"))
   assert.ok(colored.includes("\u001b[31m✗ 60.00%\u001b[0m"))
+})
+
+test("the table distinguishes no traffic, missing counters, zero input and a measured zero hit rate", async () => {
+  const selectedIds = ["idle", "missing", "empty", "miss"]
+  const line = (model: string, usage: string) => completion(now.toISOString(), `path=/responses http_status=200 model=${model} ${usage}`)
+  await writeLogs({ [dated("2026-10-03")]: entries(
+    line("missing", "input_tokens=20"),
+    line("empty", "input_tokens=0 cache_read_input_tokens=0"),
+    line("miss", "input_tokens=10 cache_read_input_tokens=0"),
+  ) })
+  const options: CacheReportOptions = { view: "summary", goal: 95, selectedIds }
+  const rows = await buildCacheReport(options)
+  for (const unicode of [true, false]) {
+    const lines = renderCacheReport(rows, options, false, unicode)
+    const text = lines.join("\n")
+    const dash = unicode ? "–" : "-"
+    assert.match(text, new RegExp(`^  idle +${dash} +0/0 +${dash} +${dash}$`, "m"))
+    assert.match(text, new RegExp(`^  missing +/responses +0/1 +${dash} +${dash}$`, "m"))
+    assert.match(text, /^  empty +\/responses +1\/1 +0 +n\/a$/m)
+    assert.match(text, /^  miss +\/responses +1\/1 +10 +(✗|x) 0\.00%$/m)
+    assert.match(text, /no eligible completion observed in retained logs/)
+    assert.ok(lines.every((entry) => displayWidth(entry) <= 80))
+  }
 })
 
 test("hourly and daily trends bucket by local time", async () => {
@@ -393,21 +453,21 @@ test("the daily table leads with the local day, marks the rate and colors only t
   assert.deepEqual(renderCacheReport(rows, options, false, true), [
     "Prompt-cache hit rate by day · all retained logs · goal 95%",
     "",
-    "  DAY         MODEL            REQUESTS  TOKENS   HIT RATE",
-    "  2026-09-30  claude-opus-5.5         1      50  ✓ 100.00%",
-    "  2026-10-03  claude-opus-5.5         1     400   ✗ 75.00%",
+    "  DAY         MODEL            KNOWN/ALL  TOKENS   HIT RATE",
+    "  2026-09-30  claude-opus-5.5        1/1      50  ✓ 100.00%",
+    "  2026-10-03  claude-opus-5.5        1/1     400   ✗ 75.00%",
     "",
     "1 of 2 rows with a known rate is below the goal.",
   ])
 
   const colored = renderCacheReport(rows, options, true, true).join("\n")
-  assert.ok(colored.includes("  2026-09-30  claude-opus-5.5         1      50  \u001b[32m✓ 100.00%\u001b[0m"))
-  assert.ok(colored.includes("  2026-10-03  claude-opus-5.5         1     400   \u001b[31m✗ 75.00%\u001b[0m"))
+  assert.ok(colored.includes("  2026-09-30  claude-opus-5.5        1/1      50  \u001b[32m✓ 100.00%\u001b[0m"))
+  assert.ok(colored.includes("  2026-10-03  claude-opus-5.5        1/1     400   \u001b[31m✗ 75.00%\u001b[0m"))
 
   // Without unicode the marks are words.
   assert.deepEqual(renderCacheReport(rows, options, false, false).slice(3, 5), [
-    "  2026-09-30  claude-opus-5.5         1      50  ok 100.00%",
-    "  2026-10-03  claude-opus-5.5         1     400    x 75.00%",
+    "  2026-09-30  claude-opus-5.5        1/1      50  ok 100.00%",
+    "  2026-10-03  claude-opus-5.5        1/1     400    x 75.00%",
   ])
 })
 
@@ -429,11 +489,11 @@ test("an hourly trend shows each hour once, and names the route only for a model
   assert.deepEqual(renderCacheReport(rows, options, false, true), [
     "Prompt-cache hit rate by hour · last 24 h · goal 95%",
     "",
-    "  HOUR         MODEL                       REQUESTS  TOKENS  HIT RATE",
-    "  10-03 12:00  claude-opus-5.5 (chat)             1      1K  ✓ 99.00%",
-    "               claude-opus-5.5 (messages)         1      1K  ✓ 99.00%",
-    "               gpt-6.2-astra                      1      2K  ✗ 50.00%",
-    "        13:00  gpt-6.2-astra                      1      4M  ✓ 97.50%",
+    "  HOUR         MODEL                       KNOWN/ALL  TOKENS  HIT RATE",
+    "  10-03 12:00  claude-opus-5.5 (chat)            1/1      1K  ✓ 99.00%",
+    "               claude-opus-5.5 (messages)        1/1      1K  ✓ 99.00%",
+    "               gpt-6.2-astra                     1/1      2K  ✗ 50.00%",
+    "        13:00  gpt-6.2-astra                     1/1      4M  ✓ 97.50%",
     "",
     "1 of 4 rows with a known rate is below the goal.",
   ])
@@ -481,11 +541,11 @@ test("an hour that repeats when clocks go back keeps one row per real hour", asy
 
     // The table shows a repeated hour with a short offset, and the day once.
     assert.deepEqual(renderCacheReport(rows, { view: "hourly", since: new Date("2026-11-01T00:00:00.000Z"), goal: 95 }, false, true).slice(2, 7), [
-      "  HOUR            MODEL            REQUESTS  TOKENS   HIT RATE",
-      "  11-01 00:00     claude-opus-5.5         1     100   ✗ 90.00%",
-      "        01:00-04  claude-opus-5.5         1     100  ✓ 100.00%",
-      "        01:00-05  claude-opus-5.5         1     100    ✗ 0.00%",
-      "        02:00     claude-opus-5.5         1     100   ✗ 50.00%",
+      "  HOUR            MODEL            KNOWN/ALL  TOKENS   HIT RATE",
+      "  11-01 00:00     claude-opus-5.5        1/1     100   ✗ 90.00%",
+      "        01:00-04  claude-opus-5.5        1/1     100  ✓ 100.00%",
+      "        01:00-05  claude-opus-5.5        1/1     100    ✗ 0.00%",
+      "        02:00     claude-opus-5.5        1/1     100   ✗ 50.00%",
     ])
   })
 })
@@ -734,10 +794,10 @@ test("the table shows requests, tokens and a marked hit rate per model and route
   assert.deepEqual(renderCacheReport(rows, options, false, true), [
     "Prompt-cache hit rate · last 24 h · goal 95%",
     "",
-    "  MODEL               ROUTE              REQUESTS  TOKENS  HIT RATE",
-    "  claude-opus-5-5     /v1/messages              1   31.7K  ✓ 98.36%",
-    "  claude-opus-5.5     /chat/completions         1   31.4K  ✓ 98.38%",
-    "  gpt-5.5-2026-04-23  /responses                1   19.3K  ✗ 92.86%",
+    "  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE",
+    "  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%",
+    "  claude-opus-5.5     /chat/completions        1/1   31.4K  ✓ 98.38%",
+    "  gpt-5.5-2026-04-23  /responses               1/1   19.3K  ✗ 92.86%",
     "",
     "1 of 3 rows with a known rate is below the goal.",
   ])
@@ -815,6 +875,15 @@ test("an empty window says there is no data and where the data would come from",
     `The report reads upstream completion entries in ${homeRelative(paths.logsDir)},`,
     "written at logLevel info or debug and kept for logRetentionDays.",
   ])
+})
+
+test("a C-locale cache heading uses printable ASCII between the title, window and goal", async () => {
+  const env = { NO_COLOR: "1", LC_ALL: "C", LANG: "C" }
+  await writeLogs({ [dated("2026-10-03")]: entries(chatLine) })
+  const options = resolveCacheOptions({}, now)
+  const rows = await buildCacheReport(options)
+  const [title] = renderCacheReport(rows, options, colorEnabled(env, true), unicodeEnabled(env, "linux"))
+  assert.equal(title, "Prompt-cache hit rate - last 24 h - goal 95%")
 })
 
 test("without --since the summary title says last 24 h, and with it the actual start", () => {

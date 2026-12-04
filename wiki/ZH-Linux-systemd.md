@@ -119,9 +119,8 @@ Config
     host                    127.0.0.1
     port                    4142
     …
-    gptModel                gpt-6.2-astra
-    opusModel               claude-opus-5.5
-    host, port, claudeSetup, codexSetup and upstreamProxy take effect
+    models                  gpt-6.2-astra, claude-opus-5.5
+    host, port and upstreamProxy take effect
     on restart; the rest hot-reload.
 ```
 
@@ -287,4 +286,4 @@ PATH。上面的 `ExecStart` 在创建时就写入了绝对路径，正是为了
 改成了裸命令，请把完整路径改回去。
 
 **relay 在跑但 Claude Code 不走它。** 服务注册没问题；检查 `~/.claude/settings.json`
-里的 `ANTHROPIC_BASE_URL`。当 `claudeSetup: true` 时，relay 启动时会自己管理这个值。
+里的 `ANTHROPIC_BASE_URL`。服务启动不会修改客户端设置。请用当前用户运行 `copilot-relay setup claude-code-cli`，然后重新打开 Claude Code。

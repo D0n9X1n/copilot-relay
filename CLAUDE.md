@@ -54,7 +54,7 @@ Both audiences live there. High-level architecture *and* precise technical detai
 - `EN-Internals` / `ZH-Internals` — precise mechanics and the invariants that hold them: translation, streaming, prompt caching, lifecycle, logging, testing. Name source paths and symbols, not line numbers — line numbers go stale, names do not.
 - `EN-Development` / `ZH-Development` — setup, tests, CI matrix, workflow, releasing.
 - `EN-Configuration` / `ZH-Configuration` — user-facing config reference.
-- `EN-Models` / `ZH-Models` — choosing the two models (`gptModel`, `opusModel`): the routing rule, 1M detection, cost, and per-client recipes.
+- `EN-Models` / `ZH-Models` — choosing and ordering `models`: the default, routing, 1M detection, cost, and explicit client setup.
 - `EN-Commands` / `ZH-Commands` — every CLI command: options, what it reads, writes and contacts, exit codes. `tests/unit/wiki-docs.test.ts` fails when a page misses a command `src/main.ts` registers, or one of its options.
 - `EN-Prompt-Caching` / `ZH-Prompt-Caching` — how prompt caching works: what Claude Code marks, what the relay sends on each route, how to measure the hit rate.
 - `EN-Codex` / `ZH-Codex` — Codex CLI and Codex app setup, model choice, what the relay changes, limits.
@@ -95,6 +95,8 @@ The wiki used to be a separate repo, outside the PR surface. #21 changed the log
 `readAppConfig()` writes the resolved config back to `~/.copilot-relay/config.yaml`, so an existing install has **every key materialized**. A `?? defaultConfig.x` fallback is never consulted again there.
 
 Consequence: **changing a shipped default reaches fresh installs only.** That is intended. A user's config value is theirs; do not add migration machinery to push a new default onto existing installs. A `configVersion` mechanism existed briefly for exactly that and was removed in #26 as unnecessary complexity.
+
+**Serving and client setup are separate.** `start` validates the selected models against the catalog and probes only the first. It never writes client settings. Change client settings only through explicit setup or the confirmed apply action in `models select`. A retired model/setup key is an error, not a migration trigger: leave the file unchanged.
 
 Configuration-first rule: if behavior might reasonably vary per user, add a config key rather than hardcoding. Reflect any new key in `config.default.yaml`, README, and `wiki/` — `EN-Configuration.md` **and** `ZH-Configuration.md`.
 

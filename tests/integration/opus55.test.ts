@@ -119,7 +119,10 @@ async function fixture(t: import("node:test").TestContext) {
     port: 0,
     upstreamTimeoutMs: 3000,
     vsCodeVersion: "1.99.3",
-    modelCatalog: { baseUrl, models: new Map([["claude-opus-5.5", { limits: opus55Limits }]]) },
+    modelCatalog: { baseUrl, models: new Map<string, import("../../src/copilot/models").CopilotModel>([
+      ["claude-opus-5.5", { limits: opus55Limits }],
+      ["gpt-6.2-astra", { supportedEndpoints: ["/responses"] }],
+    ]) },
   })
 
   const send = (fields: Record<string, unknown>) => app.fetch(new Request("http://localhost/v1/messages", {
@@ -224,7 +227,7 @@ for (const stream of [false, true]) {
     if (stream) {
       assert.equal((text.match(/event: message_stop/g) ?? []).length, 1)
     } else {
-      assert.equal(JSON.parse(text).model, "claude-opus-5.5")
+      assert.equal(JSON.parse(text).model, "claude-opus-5.5[1m]")
     }
 
     // Opus requests the search, /responses runs it, and Opus answers at the requested effort.

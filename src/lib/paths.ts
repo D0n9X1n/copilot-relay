@@ -35,7 +35,7 @@ const logFileBaseName = "copilot-relay"
 // still sweeps it, so upgrading installs drain themselves without manual steps.
 const legacyLogPath = path.join(logsDir, `${logFileBaseName}.log`)
 const pidPath = path.join(appDir, "copilot-relay.pid")
-// The model list copilot-relay start gives Codex (codexSetup).
+// The model catalog explicit client setup writes for Codex.
 const codexCatalogPath = path.join(appDir, "codex-models.json")
 
 /**
@@ -72,11 +72,6 @@ export const paths = {
   configPath,
   copilotTokenPath,
   githubTokenPath,
-  legacyConfigPaths: [
-    path.join(homeDir, ".copilot-relay.yaml"),
-    path.join(homeDir, ".copilot-tennel", "config.yaml"),
-    path.join(homeDir, ".copilot-tennel.yaml"),
-  ],
   legacyCopilotTokenPaths,
   legacyLogPath,
   logFileBaseName,

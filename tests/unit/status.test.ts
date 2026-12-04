@@ -6,12 +6,12 @@ import { syncBuiltinESMExports } from "node:module"
 import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 // See log-rotation.test.ts: the home directory must be redirected before
 // paths.ts loads, and Windows resolves it from USERPROFILE rather than HOME.
 const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-status-"))
-process.env.HOME = tempHome
-process.env.USERPROFILE = tempHome
+Object.assign(process.env, testHomeEnv(tempHome))
 
 // The port-scoping regressions use an empty synthetic listener inventory, never
 // the developer's processes. Capture the boundary before lifecycle promisifies it.
@@ -58,22 +58,31 @@ relayListener.fetch = async () => {
 // AppConfig -> StatusConfig mapping rather than a hand-written parallel shape.
 const baseConfig = toStatusConfig({
   apiKey: "",
-  claudeSetup: true,
-  codexSetup: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
-  gptModel: "gpt-5.6-sol",
+  models: ["gpt-5.6-sol", "claude-opus-5"],
   host: "127.0.0.1",
   logLevel: "info",
   logRetentionDays: 3,
-  opusModel: "claude-opus-5",
   port: 4142,
   thinkEffort: "max",
   upstreamTimeoutSeconds: 180,
   webSearchBackend: undefined,
 })
 
+test("fresh status reports a default selection and unknown receipts without creating relay files", async () => {
+  const { collectStatus } = await import("../../src/status")
+  const result = await collectStatus({ deep: false })
+  const lookup = discoveryCalls.pop()
+  assert.ok(lookup?.args.join(" ").includes(String(result.config.port)))
+  await assert.rejects(fs.stat(paths.appDir), { code: "ENOENT" })
+  assert.ok(result.config.models.length > 0)
+  assert.equal(result.setup["copilot-app"], "unknown")
+  assert.match(renderStatus(result).join("\n"), /copilot-app\s+unknown/)
+})
+
 const baseStatus: RelayStatus = {
   config: baseConfig,
+  setup: {},
   configPath: "/home/u/.copilot-relay/config.yaml",
   logLevel: "info",
   logPath: "/home/u/.copilot-relay/logs/copilot-relay.2026-07-25.log",
@@ -118,7 +127,7 @@ test("a running relay reads as a heading, marked state rows, files and config", 
     "",
   ])
   assert.equal(lines[11], "Config")
-  assert.ok(lines.some((line) => /^ {4}gptModel {16}gpt-5\.6-sol$/.test(line)))
+  assert.ok(lines.some((line) => /^ {4}models {18}gpt-5\.6-sol, claude-opus-5$/.test(line)))
 })
 
 test("state rows mark failure, warning and not-checked without relying on color", () => {
@@ -216,7 +225,7 @@ test("reports not running with a next step", () => {
 
 // Why: with no relay there is nothing to have measured, so claiming health or
 // models would be fabrication. Anchored to the rows themselves, not to a model
-// name: the config block legitimately prints gptModel whether or not anything
+// name: the config block legitimately prints models whether or not anything
 // is running, and matching on the bare string would conflate "configured to
 // route here" with "discovered from a live relay". The live models row is
 // indented two spaces; the config block's models key is indented four.
@@ -634,13 +643,11 @@ test("renders every resolved config key", () => {
     ["port", "4142"],
     ["apiKey", "(unset — clients need no key)"],
     ["copilotBaseUrl", "https://api.githubcopilot.com"],
-    ["claudeSetup", "true"],
     ["logLevel", "info"],
     ["logRetentionDays", "3"],
     ["thinkEffort", "max"],
     ["upstreamTimeoutSeconds", "180"],
-    ["gptModel", "gpt-5.6-sol"],
-    ["opusModel", "claude-opus-5"],
+    ["models", "gpt-5.6-sol, claude-opus-5"],
   ]
 
   for (const [key, value] of expected) {
@@ -654,7 +661,7 @@ test("renders every resolved config key", () => {
 test("names the fallback for an unset webSearchBackend", () => {
   const out = render(runningStatus)
 
-  assert.match(out, /webSearchBackend\s+\(unset — uses gptModel\)/)
+  assert.match(out, /webSearchBackend\s+\(unset — first eligible selected Responses model\)/)
 })
 
 test("prints webSearchBackend when it is set", () => {
@@ -664,7 +671,7 @@ test("prints webSearchBackend when it is set", () => {
   })
 
   assert.match(out, /^\s+webSearchBackend\s+gpt-5\.6-sol$/m)
-  assert.doesNotMatch(out, /\(unset — uses gptModel\)/)
+  assert.doesNotMatch(out, /\(unset — first eligible selected Responses model\)/)
 })
 
 // Why: unset, upstreamProxy means the relay connects directly. A blank
@@ -686,14 +693,14 @@ test("prints upstreamProxy env as written", () => {
 })
 
 // Why: these are the values on disk, which is not the same question as what a
-// live daemon is honouring. applyRuntimeConfig() never reads claudeSetup, does
+// live daemon is honouring. applyRuntimeConfig() does
 // not rebind the socket on host/port changes and does not rebuild the upstream
 // dispatcher on upstreamProxy changes — so printing every key beside a
 // green health line would imply the running process had read values it has not.
 test("flags the restart-only keys while running", () => {
   const out = render(runningStatus)
 
-  assert.match(out, /host, port, claudeSetup, codexSetup and upstreamProxy take effect\n {4}on restart; the rest hot-reload\./)
+  assert.match(out, /host, port and upstreamProxy take effect\n {4}on restart/)
 })
 
 // Why: with nothing running every value applies at the next start, so the
@@ -702,7 +709,7 @@ test("flags the restart-only keys while running", () => {
 test("shows the config but not the restart note when not running", () => {
   const out = render(baseStatus)
 
-  assert.match(out, /^\s+gptModel\s+gpt-5\.6-sol$/m)
+  assert.match(out, /^\s+models\s+gpt-5\.6-sol, claude-opus-5$/m)
   assert.match(out, /^\s+upstreamTimeoutSeconds\s+180$/m)
   assert.doesNotMatch(out, /take effect on restart/)
 })
@@ -716,7 +723,7 @@ test("keeps the --json config key set stable when optional keys are unset", () =
     config: Record<string, unknown>
   }
 
-  assert.equal(Object.keys(parsed.config).length, 15)
+  assert.equal(Object.keys(parsed.config).length, 12)
   assert.ok("webSearchBackend" in parsed.config)
   assert.equal(parsed.config.webSearchBackend, null)
   assert.ok("upstreamProxy" in parsed.config)
@@ -731,14 +738,11 @@ test("keeps the --json config key set stable when optional keys are unset", () =
 test("passes config values through unchanged except unset optional keys", () => {
   const appConfig = {
     apiKey: "",
-    claudeSetup: false,
-    codexSetup: false,
     copilotBaseUrl: "https://example.invalid",
-    gptModel: "gpt-x",
+    models: ["gpt-x", "opus-x"],
     host: "0.0.0.0",
     logLevel: "debug" as const,
     logRetentionDays: 7,
-    opusModel: "opus-x",
     port: 4199,
     thinkEffort: "low" as const,
     upstreamTimeoutSeconds: 42,
@@ -750,7 +754,7 @@ test("passes config values through unchanged except unset optional keys", () => 
   assert.equal(status.logLevel, appConfig.logLevel)
   assert.equal(status.thinkEffort, appConfig.thinkEffort)
   assert.equal(status.port, appConfig.port)
-  assert.equal(status.claudeSetup, false)
+  assert.deepEqual(status.models, ["gpt-x", "opus-x"])
   assert.equal(status.webSearchBackend, null)
   assert.equal(status.upstreamProxy, null)
 })
@@ -759,15 +763,12 @@ test("passes config values through unchanged except unset optional keys", () => 
 // below. This is a working custom-gateway shape: it is used as `${base}/models`.
 const secretUrlConfig = {
   apiKey: "",
-  claudeSetup: true,
-  codexSetup: true,
   copilotBaseUrl:
     "https://gateway.example/tenant/PATH_SENTINEL?key=QUERY_SENTINEL#FRAG_SENTINEL",
-  gptModel: "gpt-5.6-sol",
+  models: ["gpt-5.6-sol", "claude-opus-5"],
   host: "127.0.0.1",
   logLevel: "info" as const,
   logRetentionDays: 3,
-  opusModel: "claude-opus-5",
   port: 4142,
   thinkEffort: "max" as const,
   upstreamTimeoutSeconds: 180,
@@ -824,7 +825,7 @@ test("hides copilot base url path, query and fragment in --json output", () => {
 
   const parsed = JSON.parse(serialized) as { config: Record<string, unknown> }
   // Key set and count must not shift just because one value is now redacted.
-  assert.equal(Object.keys(parsed.config).length, 15)
+  assert.equal(Object.keys(parsed.config).length, 12)
   assert.ok(String(parsed.config.copilotBaseUrl).includes("https://gateway.example"))
 })
 
@@ -880,14 +881,12 @@ test("keeps key order and exit codes unchanged under redaction", () => {
     "apiKey",
     "copilotBaseUrl",
     "upstreamProxy",
-    "claudeSetup",
     "logLevel",
     "logRetentionDays",
     "thinkEffort",
     "upstreamTimeoutSeconds",
     "webSearchBackend",
-    "gptModel",
-    "opusModel",
+    "models",
   ]
   const positions = order.map((key) => out.indexOf(`    ${key.padEnd(24)}`))
 
@@ -965,15 +964,8 @@ test("status command output never contains the configured apiKey", async (t) => 
   const { status: command } = await import("../../src/status")
   const key = "STATUS_COMMAND_KEY_SENTINEL"
   await fs.mkdir(paths.appDir, { recursive: true })
-  // Why: the key split by a character a terminal does not show, here U+200B and
-  // the C1 control U+0085 in the model settings, must not pass the final scrub.
-  await fs.writeFile(paths.configPath, [
-    "port: 4199",
-    `apiKey: ${key}`,
-    "gptModel: STATUS_COMMAND_\u200bKEY_SENTINEL",
-    "opusModel: STATUS_COMMAND_\u0085KEY_SENTINEL",
-    "",
-  ].join("\n"))
+  // The key appears again in a displayed config field, outside the explicitly redacted apiKey row.
+  await fs.writeFile(paths.configPath, ["port: 4199", `apiKey: ${key}`, `webSearchBackend: ${key}`, ""].join("\n"))
   const output: string[] = []
   t.mock.method(console, "log", (value: unknown) => {
     output.push(String(value))
@@ -991,13 +983,44 @@ test("status command output never contains the configured apiKey", async (t) => 
     assert.equal(output.length, 2)
     assert.equal(JSON.parse(output[0]).config.apiKey, "[redacted]")
     assert.match(output[1], /^\s+apiKey\s+\[redacted\]$/m)
-    // A terminal shows neither split character, so the key must not appear once they are removed.
+    // Even the complete rendered output must not disclose a key from another field.
     const visible = (text: string): string => text.replace(/[\x80-\x9f]|\p{Cf}|\p{Zl}|\p{Zp}/gu, "")
     assert.ok(output.every((text) => !visible(text).includes(key)), "status printed the key")
   } finally {
     process.exitCode = originalExit
     await fs.rm(paths.configPath, { force: true })
   }
+})
+
+test("status names stale and current targets after a reorder and advises setup without changing health codes", async () => {
+  const { collectStatus } = await import("../../src/status")
+  const { recordSetupSelection } = await import("../../src/lib/setup-receipt")
+  const original = ["first", "second"]
+  const reordered = ["second", "first"]
+  const setModels = (models: string[]) => fs.writeFile(paths.configPath, `port: 4199\nmodels:\n  - ${models.join("\n  - ")}\n`)
+  await fs.mkdir(paths.appDir, { recursive: true })
+  await setModels(original)
+  await recordSetupSelection("claude-code-cli", original)
+  await recordSetupSelection("codex-cli", original)
+  const before = await collectStatus({ deep: false })
+  assert.equal(before.setup["claude-code-cli"], "current")
+  assert.equal(before.setup["codex-cli"], "current")
+  assert.doesNotMatch(render(before), /copilot-relay setup/)
+
+  await setModels(reordered)
+  await recordSetupSelection("codex-cli", reordered)
+  const after = await collectStatus({ deep: false })
+  assert.deepEqual(after.config.models, reordered)
+  assert.equal(after.setup["claude-code-cli"], "stale")
+  assert.equal(after.setup["codex-cli"], "current")
+  const output = render(after)
+  assert.match(output, /^ {4}claude-code-cli\s+stale$/m)
+  assert.match(output, /^ {4}codex-cli\s+current$/m)
+  assert.match(output, /Selection changed; run copilot-relay setup/)
+
+  assert.equal(resolveExitCode(after), 1)
+  assert.equal(resolveExitCode({ ...after, running: true, health: { ok: true } }), 0)
+  assert.equal(resolveExitCode({ ...after, running: true, health: { ok: false } }), 2)
 })
 
 test.after(async () => {
@@ -1008,7 +1031,7 @@ test.after(async () => {
   assert.deepEqual(signalCalls, [])
 
   // Each port lookup asked about 4199 only and never scanned every process.
-  assert.equal(discoveryCalls.length, 5)
+  assert.equal(discoveryCalls.length, 7)
   for (const { file, args } of discoveryCalls) {
     if (process.platform === "win32") {
       assert.equal(file, "powershell.exe")

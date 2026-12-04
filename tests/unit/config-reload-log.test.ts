@@ -4,12 +4,13 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 
+import { testHomeEnv } from "../fixtures/test-home.mjs"
+
 import { readLogs } from "../fixtures/logs"
 
 // paths.ts resolves the home directory when it loads, and Windows reads USERPROFILE, not HOME.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-config-reload-log-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { readAppConfig, watchAppConfig } = await import("../../src/lib/app-config")

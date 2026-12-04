@@ -360,7 +360,6 @@ const prepareHome = async (t: TestContext, proxyUrl: string, copilotBaseUrl: str
     `copilotBaseUrl: ${copilotBaseUrl}`,
     `upstreamProxy: ${proxyUrl}`,
     `port: ${await closedPort()}`,
-    "claudeSetup: false",
     "upstreamTimeoutSeconds: 5",
     "",
   ].join("\n"))

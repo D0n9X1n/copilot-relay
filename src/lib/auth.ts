@@ -128,6 +128,7 @@ interface GitHubUserResponse {
 }
 
 interface AuthOptions {
+  allowDeviceLogin?: boolean
   force?: boolean
   onDeviceCode?: (url: string, code: string) => void
   // Cancels the background GitHub user lookup, so a stalled one cannot keep the process alive.
@@ -449,6 +450,10 @@ const ensureGitHubToken = async (options: AuthOptions = {}) => {
     return existingToken
   }
 
+  if (options.allowDeviceLogin === false) {
+    throw new Error("GitHub sign-in is required. Run copilot-relay auth interactively.")
+  }
+
   const githubToken = await signInWithDeviceCode((deviceCode) => {
     if (options.onDeviceCode) {
       options.onDeviceCode(deviceCode.verification_uri, deviceCode.user_code)
@@ -621,7 +626,7 @@ export const setupProxyAuth = async (
     try {
       refreshIn = await applyCopilotToken()
     } catch (error) {
-      if (options.force || !isCopilotTokenError(error)) {
+      if (options.allowDeviceLogin === false || options.force || !isCopilotTokenError(error)) {
         throw error
       }
 

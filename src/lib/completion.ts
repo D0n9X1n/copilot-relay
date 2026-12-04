@@ -77,7 +77,7 @@ export const buildCompletionSpec = (
 })
 
 /**
- * gptModel and opusModel from config.yaml, for completing a model option. Reads the file without
+ * The selected IDs from config.yaml, for completing a model option. Reads the file without
  * creating or rewriting it, and gives no models rather than an error when it is missing or cannot
  * be read: a completion must never print a failure into the command line being typed.
  */
@@ -88,7 +88,9 @@ export const completionModels = async (): Promise<Array<string>> => {
       return []
     }
 
-    return [...new Set([config.gptModel, config.opusModel].filter((model) => model !== ""))]
+    // Config normalizes model IDs to lowercase; do not offer even a folded credential.
+    const key = config.apiKey.toLowerCase()
+    return config.models.filter((id) => !key || !id.includes(key))
   } catch {
     return []
   }

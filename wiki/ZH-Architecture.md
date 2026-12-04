@@ -1,8 +1,7 @@
 # 架构
 
 `copilot-relay` 只是又一个让 Claude Code 和 Codex 使用 GitHub Copilot 订阅的中继。它在
-本地暴露 Claude 兼容接口，并把这些请求翻译成 GitHub Copilot 上游调用；Codex 的 OpenAI
-Responses 请求则直接转发给 Copilot。
+本地暴露 Claude 兼容接口，并把这些请求翻译成 GitHub Copilot 上游调用；对于公开的 Responses 路由，中继根据目标模型决定转发到 Copilot Responses 还是翻译成原生 Claude Messages。
 
 本页是一张地图：有哪些部件、一个请求如何穿过它们、边界在哪里。每个边界背后的
 精确机制 —— 模块名、不变量，以及固定它们的理由 —— 见
@@ -109,7 +108,7 @@ Messages/token 计数/Responses的非空 POST 正文必须使用 `application/js
 `/healthz` 返回 `{ok: true, version}`，同样是进程本地的 —— 它也不访问 Copilot。
 
 一个 Copilot token 一小时前就过期的中继，这两个接口照样返回 `200`。`200` 只说明
-中继在监听，不代表它能处理请求。只有 `POST /v1/messages` 会真正触发 token 刷新和
+中继在监听，不代表它能处理请求。`POST /v1/messages` 和 `POST /v1/responses` 会真正触发 token 刷新和
 一次真实的 Copilot 调用 —— 这正是 `copilot-relay status --deep` 存在的原因，也是
 廉价检查不够用的原因。
 
@@ -119,24 +118,7 @@ Messages/token 计数/Responses的非空 POST 正文必须使用 `application/js
 
 ## 模型路由
 
-路由刻意保持简单，且完全由配置驱动：
-
-| 请求模型 | 上游模型 |
-| --- | --- |
-| 名字包含 `opus` | `opusModel` |
-| 其他 | `gptModel` |
-
-全新安装的首选值：
-
-```yaml
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
-```
-
-已有模型选择不会被迁移。如果账号无法使用 Astra，preflight 会失败；请在生成的配置中
-明确选择可用模型。
-`src/lib/models.ts` 负责这个映射，同时校验允许的 `thinkEffort` 默认值：`low`、
-`medium`、`high`、`xhigh`、`max`。
+`models` 为非空有序列表，第一项是默认 ID。Messages 路由首先精确匹配所选或目录中的 ID（忽略大小写和 `[1m]`），再匹配已识别的 Claude 系列在列表中的第一项，否则使用默认模型。旧桌面配置中的虚构路由会被拒绝，而不会悄悄转发。`GET /v1/models` 只公布所选列表，见[选择模型](ZH-Models.md)。 `src/lib/models.ts` 负责此规则及 `thinkEffort` 默认值校验（`low`、`medium`、`high`、`xhigh`、`max`）。
 
 模型走哪个上游 **API** 和跑哪个模型是两个问题。`src/copilot/endpoint.ts` 从当前
 提供方目录选择公布的 Chat 或 Responses 接口；两者都可用或元数据缺失时，保留
@@ -168,7 +150,7 @@ opusModel: claude-opus-5.5
 | `src/copilot/native.ts` | 原生 Claude Messages、签名历史、终止结果及原生 WebSearch bridge 续接。 |
 | `src/lib/request-trace.ts` | 请求级正文捕获、有序上游/刷新记录及完成元数据。 |
 | `src/replay.ts` | 严格校验捕获，用当前进程内 handler 离线重放。 |
-| `src/cache.ts` | `copilot-relay cache`：按模型与上游路由统计 prompt 缓存命中率。只读本地日志；不加 HTTP 路由，不调用上游，不写任何文件。 |
+| `src/cache.ts` | `copilot-relay cache`：按模型与上游路由统计 prompt 缓存命中率。只读已有的本地配置和日志；不加 HTTP 路由，不调用上游，不写任何文件。 |
 | `src/lib/cache-report.ts` | 解析上游 `completion` 日志条目，按路由归一化总输入，按本地小时或日期分桶，并渲染报告。 |
 | `src/usage.ts` | `copilot-relay usage`：显示 GitHub 为已保存 GitHub token 报告的 Copilot 套餐与配额。不需要中继在运行；不加 HTTP 路由，不换取 Copilot token，不写任何文件。 |
 | `src/lib/usage.ts` | 读取已保存的 token 和 `upstreamProxy`（不改写 `config.yaml`），通过 `getCopilotUsage` 请求 `copilot_internal/user`，只保留套餐与配额字段，渲染报告，并把每种失败转换为一行消息。 |
@@ -178,10 +160,10 @@ opusModel: claude-opus-5.5
 | `src/copilot/stream.ts` | 共用流聚合逻辑；让 JSON 调用方使用必须通过上游 SSE 才能取得的输出长度，同时拒绝不完整的响应。 |
 | `src/lib/app-config.ts` | 读写 `~/.copilot-relay/config.yaml`，运行期热重载。 |
 | `src/lib/models.ts` | 配置驱动的模型路由与 `thinkEffort` 校验。 |
-| `src/lib/client-setup.ts` | 把 Claude Code CLI、Claude Code app（`src/lib/claude-app.ts`）和 Codex 指向中继，供 `copilot-relay setup` 和 `start` 使用。 |
+| `src/lib/client-setup.ts` | 为指定目标预览并应用兼容的客户端设置，或给出手动指引；`start` 不调用它。 |
 | `src/lib/auth.ts` | GitHub device login、token 存储、到期前刷新 Copilot bearer token，以及 `copilot-relay usage` 背后的 `copilot_internal/user` 请求。 |
 | `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 调用共用的那个 undici dispatcher，按 `upstreamProxy` 构建：直连、代理变量或单个代理 URL。 |
-| `src/lib/preflight.ts` | 在绑定端口之前运行：验证配置的模型存在、配置的 effort 可用。 |
+| `src/lib/preflight.ts` | 绑定前按目录校验全部 ID 和路由，只向默认模型发送探测。 |
 
 ## 启动流程
 
@@ -191,28 +173,20 @@ flowchart TD
     B --> U[按 upstreamProxy 构建上游 dispatcher]
     U --> C[应用运行期配置]
     C --> D[读取或刷新 GitHub 与 Copilot token]
-    D --> E[Preflight 校验两个模型 ID 和 thinking effort]
+    D --> E[校验全部 ID 和路由，只探测默认模型]
     E --> F[绑定 HTTP 服务]
     F --> G[写入 PID 记录]
-    G --> H[可选更新 Claude Code 设置]
-    H --> I[监听配置并处理请求]
+    G --> I[监听配置并处理请求]
 ```
 
 源码：`src/start.ts`（`startRelay`）依次编排 `readAppConfig`、
 `configureUpstreamDispatcher`、`setupProxyAuth`、`validateUpstream`、`preloadTokenizers`、
-`startServer`、`writeRelayPidFile`、`applyClaudeConfig` 和
-`watchAppConfig`。`src/lib/preflight.ts`（`validateUpstream`）检查模型目录，并对每个
-配置模型发出一次小型真实请求。`startServer` 只在监听器就绪后才完成；自动管理设置失败
-会记录日志，不会让服务停止。`setupProxyAuth` 发起的 GitHub 用户查询与 preflight 并行
+`startServer`、`writeRelayPidFile` 和 `watchAppConfig`。预检校验全部所选 ID 和路由，只向默认模型发送一次小型推理请求。`start` 不写客户端设置。`setupProxyAuth` 发起的 GitHub 用户查询与 preflight 并行
 进行，且没有任何步骤等待它：`GitHub user:` 日志行在查询返回时记录，可能出现在监听日志行之后。
 
-Preflight 在 socket 绑定**之前**运行。一个连配置模型都够不着的中继会直接启动失败，
-而不是先接下它根本处理不了的流量。此时解析后的配置已经写入磁盘，因此可以直接修改
-账号不支持的模型。
+预检在 socket 绑定前运行。请在配置中修正不可用的 ID；成功启动不代表已验证其他每个所选模型的推理能力。
 
-Preflight 还会保留模型的 token 限制和 tokenizer 元数据。Claude 自动设置据此补充缺失
-的客户端预算；本地 `/v1/models` 返回缓存的容量，不会调用上游。启动时会在监听前加载
-这些 tokenizer。完整 context 的使用
+预检保留所选模型的 token 限制和 tokenizer 元数据。本地 `/v1/models` 只返回缓存容量，不联系上游；启动流程在监听前加载已公布的 tokenizer。显式客户端配置自行获取目录，不依赖正在运行的中继。完整 context 的使用
 方法见[配置说明](ZH-Configuration.md)，输出缓冲和 token 计数的不变量见
 [内部实现](ZH-Internals.md)。
 
@@ -247,6 +221,8 @@ HTTP/1.1 server 立即调用 `closeIdleConnections()`。2 秒宽限期结束后�
   config.yaml
   github_token
   copilot_token.json
+  codex-models.json
+  setup-receipts/<target>.json
   copilot-relay.pid
   logs/
     copilot-relay.2026-07-31.log   <- 当前文件，本地日期
@@ -278,19 +254,19 @@ host: 127.0.0.1
 port: 4142
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
-claudeSetup: true
 logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
 webSearchBackend:
 claudeUpstreamApi: chat-completions
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 ```
 
-`host`、`port`、`claudeSetup`、`upstreamProxy` 在启动时生效，其余键对新接入的请求
-热重载。`webSearchBackend` 为空表示使用 `gptModel`；`upstreamProxy` 为空表示直连。
+`host`、`port`、`upstreamProxy` 在启动时生效，其余键对新接入的请求
+热重载。`webSearchBackend` 为空表示使用所选列表中第一个兼容 Responses 的模型；`upstreamProxy` 为空表示直连。
 `upstreamTimeoutSeconds` 限制单个请求在上游上的总等待预算；`0` 禁用 relay 的这项
 总超时。
 

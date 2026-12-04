@@ -340,7 +340,9 @@ test("a field of an unexpected type counts as not reported", () => {
 test("only a value that was not reported is colored", () => {
   const usage = parseCopilotUsage({ ...account, copilot_plan: undefined })
 
-  const colored = renderCopilotUsage(usage, true).join("\n")
+  const colored = renderCopilotUsage(usage, true, true).join("\n")
+  const ascii = renderCopilotUsage(usage, false, false)
+  assert.equal(ascii[0], "Copilot plan - not reported - resets 2026-11-01")
 
   // The title and the column names are bold; the only color is the value that was not reported.
   assert.match(colored, /^\u001b\[1mCopilot plan\u001b\[22m · \u001b\[90mnot reported\u001b\[0m · resets 2026-11-01$/m)

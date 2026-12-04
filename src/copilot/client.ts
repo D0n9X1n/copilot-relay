@@ -38,6 +38,8 @@ export const getCopilotProviderContext = (
 })
 
 export interface FetchCopilotOptions {
+  /** Completion attribution only; never sent to the provider. */
+  outboundModel?: string
   vision?: boolean
   initiator?: "agent" | "user"
   requestId?: string
@@ -393,6 +395,7 @@ export const fetchCopilot = async (
           method: init.method ?? "GET",
           path,
           body: init.body,
+          outboundModel: options.outboundModel,
           headers,
           upstreamRequestId,
           signal,

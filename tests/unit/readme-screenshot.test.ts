@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
 import test from "node:test"
 
 import { terminalSvg } from "../../scripts/readme-screenshot"
@@ -25,4 +26,13 @@ test("terminalSvg escapes XML and keeps spaces, and maps the 16 named colors and
 test("terminalSvg maps 256-color cube indices to their RGB", () => {
   assert.match(terminalSvg(["\u001b[38;5;160mred\u001b[0m"], "t"), /<tspan fill="#d70000">red<\/tspan>/)
   assert.match(terminalSvg(["\u001b[38;5;28mgreen\u001b[0m"], "t"), /<tspan fill="#008700">green<\/tspan>/)
+})
+
+test("the README capture shows both ordered selections and how to change them", () => {
+  const svg = fs.readFileSync(new URL("../../.github/assets/models.svg", import.meta.url), "utf8")
+  for (const text of ["1 default", "2 selected", "models select"]) {
+    assert(svg.includes(text), text)
+  }
+
+  assert.doesNotMatch(svg, /gptModel|opusModel/)
 })

@@ -4,10 +4,11 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 
+import { testHomeEnv } from "../fixtures/test-home.mjs"
+
 // paths resolves the home directory on import, so it is redirected first.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-config-mode-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 
 const { exposedConfigWarning } = await import("../../src/start")
 const { paths } = await import("../../src/lib/paths")

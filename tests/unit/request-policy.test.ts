@@ -32,23 +32,23 @@ test.afterEach(() => {
 })
 
 test("request policy stays fixed across a concurrent config reload", async () => {
-  runtimeState.modelRouting = { gptModel: "gpt-before", opusModel: "opus-before" }
+  runtimeState.modelRouting = { models: ["gpt-before", "claude-opus-before"] }
   runtimeState.thinkEffort = "low"
   const snapshot = snapshotRuntimeState()
 
   await withRuntimeState(snapshot, async () => {
-    assert.equal(routeModelId("opus"), "opus-before")
+    assert.equal(routeModelId("opus"), "claude-opus-before")
 
     // A config reload lands while the request is still in flight.
-    runtimeState.modelRouting = { gptModel: "gpt-after", opusModel: "opus-after" }
+    runtimeState.modelRouting = { models: ["gpt-after", "claude-opus-after"] }
     runtimeState.thinkEffort = "max"
     await Promise.resolve()
 
-    assert.equal(routeModelId("opus"), "opus-before")
+    assert.equal(routeModelId("opus"), "claude-opus-before")
     assert.equal(resolveReasoningEffort(), "low")
   })
 
-  assert.equal(routeModelId("opus"), "opus-after")
+  assert.equal(routeModelId("opus"), "claude-opus-after")
 })
 
 test("frozen request policy still reads refreshed credentials from the provider", async () => {

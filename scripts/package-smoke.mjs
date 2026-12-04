@@ -122,23 +122,72 @@ try {
 
     // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
     const env = {
-      ...process.env,
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:PATH|SystemRoot|WINDIR|ComSpec|PATHEXT)$/i.test(key))),
       HOME: home,
       USERPROFILE: home,
+      CODEX_HOME: path.join(home, ".codex"),
+      CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+      COPILOT_HOME: path.join(home, ".copilot"),
+      COPILOT_PROVIDERS_CONFIG: path.join(home, ".copilot", "providers.json"),
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      APPDATA: path.join(home, "AppData", "Roaming"),
+      LOCALAPPDATA: path.join(home, "AppData", "Local"),
+      TMPDIR: work,
+      TEMP: work,
+      TMP: work,
       CI: "true",
       FORCE_COLOR: "0",
       CONSOLA_LEVEL: "3",
     }
-    delete env.NO_COLOR
-    // Do not carry credentials or a developer's preload/proxy into the child.
-    for (const key of Object.keys(env)) {
-      if (
-        /TOKEN|SECRET|PASSWORD|API_KEY|PROXY/i.test(key)
-        || ["NODE_OPTIONS", "NODE_PATH"].includes(key)
-      ) {
-        delete env[key]
-      }
+
+    // Seed existing installations: the Codex app and CLI read the same TOML. The Copilot app
+    // has no public file writer; a sentinel stands in for its private provider storage.
+    let appData = env.XDG_CONFIG_HOME
+    if (process.platform === "darwin") {
+      appData = path.join(home, "Library", "Application Support")
+    } else if (process.platform === "win32") {
+      appData = env.LOCALAPPDATA
     }
+
+    const profiles = [
+      [path.join(env.CLAUDE_CONFIG_DIR, "settings.json"), '{"theme":"dark"}'],
+      [path.join(appData, "Claude-3p", "claude_desktop_config.json"), '{}'],
+      [path.join(env.CODEX_HOME, "config.toml"), 'model = "custom"\n'],
+      [env.COPILOT_PROVIDERS_CONFIG, '{}'],
+      [path.join(appData, "GitHub Copilot", "provider-sentinel"), 'private app settings'],
+    ]
+    for (const [file, contents] of profiles) {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, contents)
+    }
+
+    // Check for new files as well as replaced, removed or modified ones. Exclude only the
+    // relay's own runtime directory; its Codex catalog is checked separately below.
+    const clientSnapshot = async () => {
+      const entries = []
+      const visit = async (directory) => {
+        for (const name of (await fs.readdir(directory)).sort()) {
+          if (directory === home && name === ".copilot-relay") {
+            continue
+          }
+
+          const file = path.join(directory, name)
+          const stat = await fs.lstat(file)
+          entries.push([path.relative(home, file), stat.mode, stat.ino, stat.mtimeMs])
+          if (stat.isDirectory()) {
+            await visit(file)
+          } else {
+            assert.ok(stat.isFile())
+            entries.push(await fs.readFile(file))
+          }
+        }
+      }
+
+      await visit(home)
+      return entries
+    }
+
+    const beforeStart = await clientSnapshot()
 
     // Preloaded into each child with --import. Sockets may reach only the mock
     // upstream, the mock upstream answers GitHub's user lookup, the global fetch
@@ -293,16 +342,16 @@ try {
     const app = path.join(home, ".copilot-relay")
     await fs.mkdir(app)
     // The packed template is the starting config, as on a fresh install; only the settings an
-    // offline run needs are replaced, so gptModel and opusModel are the template's own defaults.
+    // offline run needs are replaced, so models retains the template's own defaults.
     const offline = {
       port: "65535",
       copilotBaseUrl: `http://127.0.0.1:${upstreamPort}`,
-      claudeSetup: "false",
-      codexSetup: "false",
       thinkEffort: "high",
       upstreamTimeoutSeconds: "5",
     }
     const template = await fs.readFile(path.join(installed, "config.default.yaml"), "utf8")
+    assert.match(template, /^models:\r?\n  - gpt-6\.2-astra\r?\n  - claude-opus-5\.5(?:\r?\n|$)/m, "packed ordered defaults")
+    assert.doesNotMatch(template, /^(?:gptModel|opusModel|claudeSetup|codexSetup):/m)
     const seeded = template.replace(/^([A-Za-z]+):.*$/gm, (line, key) => key in offline ? `${key}: ${offline[key]}` : line)
     for (const key of Object.keys(offline)) {
       assert.match(seeded, new RegExp(`^${key}: `, "m"), `the packed template has no ${key} line`)
@@ -360,6 +409,11 @@ try {
     assert.equal(health.status, 200)
     assert.deepEqual(await health.json(), { ok: true, version })
 
+    assert.deepEqual(inferenceModels, ["/responses gpt-6.2-astra"], "only the first selected model is probed on start")
+    const discovery = await request("/v1/models")
+    assert.equal(discovery.status, 200)
+    assert.deepEqual((await discovery.json()).data.map(({ id }) => id), ["gpt-6.2-astra", "claude-opus-5.5"])
+
     const beforeTokens = requests.length
     const counted = await request("/v1/messages/count_tokens", {
       method: "POST",
@@ -387,9 +441,12 @@ try {
       assert.match(JSON.stringify(await response.json()), /offline smoke/)
     }
 
-    // A non-Opus name reaches the default gptModel on Responses; Opus stays on Chat Completions.
-    assert.ok(inferenceModels.includes("/responses gpt-6.2-astra"), inferenceModels.join(", "))
-    assert.ok(inferenceModels.includes("/chat/completions claude-opus-5.5"), inferenceModels.join(", "))
+    // The unmatched family alias uses the first model; the exact Claude ID keeps its route.
+    assert.deepEqual(inferenceModels, [
+      "/responses gpt-6.2-astra", // Startup probe.
+      "/responses gpt-6.2-astra", // Unmatched alias.
+      "/chat/completions claude-opus-5.5", // Exact selected ID.
+    ])
     // The guard answers the GitHub user lookup only at the undici dispatcher, so this request
     // shows that the packed relay sends GitHub calls through it.
     assert.ok(requests.includes("GET /github/user"))
@@ -414,9 +471,8 @@ try {
     )
     assert.match(startup, /GitHub user: offline-smoke/)
 
-    // claudeSetup is false, so ~/.claude must not exist; the guard writes the
-    // violation file only when it blocks network access.
-    await assert.rejects(fs.access(path.join(home, ".claude")), { code: "ENOENT" })
+    assert.deepEqual(await clientSnapshot(), beforeStart, "start must leave all six client profiles untouched")
+    await assert.rejects(fs.access(path.join(app, "codex-models.json")), { code: "ENOENT" })
     await assert.rejects(fs.access(env.SMOKE_VIOLATION), { code: "ENOENT" })
     assert.doesNotMatch(output, /offline-github-fixture|offline-copilot-fixture|SMOKE_BLOCKED_NETWORK/)
     console.log(`${name}@${version}: help, version, tokenizer, mocked server: ok`)

@@ -56,20 +56,13 @@ chat/Responses。WebSearch 可能增加检索和最终模型调用。重载影�
 flowchart TD
     A[copilot-relay start] --> B[校验配置，只补充缺失默认值]
     B --> C[读取或刷新认证]
-    C --> D[校验配置模型和 effort]
+    C --> D[校验所选 ID 和路由，只探测默认模型]
     D --> E[监听 host 和 port]
     E --> F[写入 PID 记录]
-    F --> G[可选更新 Claude Code 设置]
-    G --> H[监听配置热重载]
+    F --> H[监听配置热重载]
 ```
 
-`src/start.ts`（`startRelay`）负责这个顺序。`src/lib/preflight.ts`
-（`validateUpstream`）检查模型目录，并对每个配置模型发出一次小型真实请求。
-PID 记录在监听器就绪之后写入。
-
-Preflight 在 socket 绑定之前运行，所以一个连配置模型都够不着的中继会直接启动失败，
-而不是先接下它根本处理不了的流量。解析后的配置已经写入磁盘，因此可以直接修改不可用的
-模型。
+`src/start.ts`（`startRelay`）在绑定端口前运行 `validateUpstream`。每项选择均需通过目录和路由校验，但只有第一项收到推理探测。监听器就绪后才写入 PID。`start` 不配置客户端；请另行运行 `copilot-relay setup`。
 
 ## 停止
 
@@ -103,22 +96,7 @@ Preflight 在 socket 绑定之前运行，所以一个连配置模型都够不�
 
 ## 模型路由
 
-路由规则故意保持简单：
-
-| 请求模型 | 上游模型 |
-| --- | --- |
-| 名字包含 `opus` | `opusModel` |
-| 其他 | `gptModel` |
-
-全新安装的首选值：
-
-```yaml
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
-```
-
-已有模型选择不会被迁移。如果账号无法使用 Astra，请明确选择可用模型；见
-[配置说明](ZH-Configuration.md)。
+`models` 为非空有序列表，第一项是默认 ID。Messages 路由首先精确匹配所选或目录中的 ID（忽略大小写和 `[1m]`），再匹配已识别的 Claude 系列在列表中的第一项，否则使用默认模型。旧桌面配置中的虚构路由会被拒绝，而不会悄悄转发。`GET /v1/models` 只公布所选列表，见[选择模型](ZH-Models.md)。
 
 ## Copilot 上游接口
 

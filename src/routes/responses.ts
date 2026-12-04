@@ -219,6 +219,7 @@ responsesRoutes.post("/responses", async (c) => {
         signal,
         timeoutMs: config.upstreamTimeoutMs,
         vision: includesImage(prepared.payload.input),
+        outboundModel: route.model,
       },
     )
 

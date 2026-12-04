@@ -1,5 +1,5 @@
 // The model catalog Codex gets from copilot-relay: every model the relay exposes, as upstream IDs
-// without [1m], gptModel first as Codex's default. Codex reads it from model_catalog_json as its
+// without [1m], in selected order. Codex reads it from model_catalog_json as its
 // whole model list.
 import fs from "node:fs/promises"
 import { dirname, resolve } from "node:path"
@@ -87,7 +87,7 @@ export const readCodexVendorFiles = async (): Promise<CodexVendorFiles> => {
 }
 
 const displayName = (model: CatalogModel): string =>
-  model.capabilities?.name || model.id
+  model.capabilities?.name?.trim() || model.id
 
 /**
  * A catalog entry for a model Codex does not ship.
@@ -140,7 +140,7 @@ export const buildCodexCatalog = (models: Array<CatalogModel>, vendor: CodexVend
     seen.add(model.id)
     const priority = entries.length + 1
     const bundled = vendor.bundled.get(model.id)
-    entries.push(bundled ? { ...bundled, visibility: "list", priority, ...contextWindows(model) } : generatedEntry(model, priority, vendor.prompt))
+    entries.push(bundled ? { ...bundled, display_name: displayName(model), visibility: "list", priority, ...contextWindows(model) } : generatedEntry(model, priority, vendor.prompt))
   }
 
   return { models: entries }

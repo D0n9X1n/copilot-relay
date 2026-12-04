@@ -3,7 +3,7 @@ import { withUpstreamDeadline } from "~/lib/deadline"
 import { HTTPError } from "~/lib/error"
 import { log } from "~/lib/log"
 import {
-  normalizeCopilotModelId,
+  canonicalModelId,
   resolveReasoningEffort,
   type ModelTokenLimits,
   type ReasoningEffort,
@@ -23,7 +23,7 @@ export interface CopilotModel {
   supportedEndpoints?: string[]
   type?: string
   reasoningEfforts?: string[]
-  // The catalog's display name. Only `copilot-relay models` prints it; routing never reads it.
+  // Presentation only: a catalog label is never a route or an upstream ID.
   name?: string
   // What a call costs, in USD per million tokens, when the catalog reports token prices.
   price?: ModelPrice
@@ -138,17 +138,14 @@ export function parseModelTokenLimits(value: unknown): ModelTokenLimits | undefi
   }
 }
 
-export function getCachedCopilotModel(
-  config: ProxyConfig,
-  model: string,
-): CopilotModel | undefined {
+export function cachedCatalogModels(config: ProxyConfig): ReadonlyMap<string, CopilotModel> | undefined {
   const catalog = pinnedCatalogs.has(config) ? pinnedCatalogs.get(config) : config.modelCatalog
+  return catalog?.baseUrl === config.copilotBaseUrl ? catalog.models : undefined
+}
 
-  if (catalog?.baseUrl !== config.copilotBaseUrl) {
-    return undefined
-  }
-
-  return catalog.models.get(normalizeCopilotModelId(model))
+export function getCachedCopilotModel(config: ProxyConfig, model: string): CopilotModel | undefined {
+  const models = cachedCatalogModels(config)
+  return models?.get(canonicalModelId(model, models))
 }
 
 // Only an explicit empty tier list means "no effort support"; missing metadata is unknown.

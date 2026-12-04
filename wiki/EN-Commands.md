@@ -40,19 +40,14 @@ the same either way, and `--json` output is never styled.
 | `restart` | Runs `stop`, then `start` | GitHub, Copilot |
 | `status` | Shows whether the relay on the configured port is running and usable | The relay; with `--deep`, Copilot through it |
 | `auth` | Signs in to GitHub with a device code | GitHub |
-| `setup` | Points Claude Code CLI and app, Codex CLI and app at the relay | GitHub, Copilot |
-| `models` | Lists, searches or tests Copilot's models | GitHub, Copilot |
+| `setup` | Applies reviewed client settings or supplies manual steps | GitHub, Copilot |
+| `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
 | `usage` | Shows the Copilot plan and quota | GitHub |
 | `cache` | Reports prompt-cache hit rates from local logs | Nothing |
 | `replay` | Replays a debug capture offline | Nothing |
 | `completion` | Prints a shell completion script | Nothing |
 
-`start`, `restart`, `stop`, `status`, `auth`, `setup` and `models` load
-`config.yaml` the way the relay does: they create it when it is missing and add any missing key with
-its default, leaving existing keys as they are. A file that cannot be parsed, or
-that holds a value the relay rejects, is not rewritten. `usage` reads the file and
-never writes it, and `completion --models` reads it the same way. `cache`,
-`replay` and `completion <SHELL>` do not read it.
+`start`, `restart`, `stop`, `auth` and ordinary `models` may create `config.yaml` or append missing defaults. An invalid document is not rewritten. `models select` and `setup` read a snapshot before review and save only the confirmed selection. `status`, `usage`, `cache` and `completion --models` read configuration without materializing it. `replay` and `completion <SHELL>` do not read it.
 
 ## `start`
 
@@ -73,18 +68,12 @@ Runs the relay's HTTP server in the foreground until it receives `SIGINT` or
    and otherwise exchanges the GitHub token for a new one. If GitHub refuses to
    issue a Copilot token, it runs the device-code sign-in again and retries the
    exchange once.
-4. Runs the startup preflight: Copilot's model catalog must list `gptModel` and
-   `opusModel`, and each must answer a short request. Otherwise it logs
-   `Startup preflight failed:` with the reason and exits `1`.
+4. Validate every selected ID against the catalog and probe only the first (default) model. Failure stops startup before binding.
 5. Listens on `host` and `port`, writes its pid to
    `~/.copilot-relay/copilot-relay.pid`, and logs
    `copilot-relay listening on <url>`.
-6. With `claudeSetup: true`, the default, updates `~/.claude/settings.json` with
-   the local relay endpoint. A failure here is logged; the relay keeps running.
-7. With `codexSetup: true`, the default, and `$CODEX_HOME` (default `~/.codex`)
-   present, writes `~/.copilot-relay/codex-models.json` and points Codex's
-   `config.toml` at the relay; see [Codex](EN-Codex.md). A failure here is logged;
-   the relay keeps running.
+
+`start` never creates or updates client settings. Run `copilot-relay setup` separately.
 
 While it runs, it applies changes to `config.yaml`, except for the keys listed as
 requiring a restart under "Hot reload vs restart" in
@@ -197,9 +186,11 @@ Config
     host                    127.0.0.1
     port                    4142
     …
-    host, port, claudeSetup, codexSetup and upstreamProxy take effect
+    host, port and upstreamProxy take effect
     on restart; the rest hot-reload.
 ```
+
+For each target, `status` compares the last applied ordered selection with the current one: `current`, `stale` or `unknown`. This advisory does not inspect a live picker, test the model, or change the exit code.
 
 | Exit | Meaning |
 | --- | --- |
@@ -239,79 +230,23 @@ problems" in [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 ## `setup`
 
 ```sh
-copilot-relay setup                     # every client
-copilot-relay setup claude-code-app codex-app
-copilot-relay setup codex-cli --force   # even before Codex has run here
+copilot-relay setup                     # choose targets and review interactively
+copilot-relay setup claude-code-cli codex-app
+copilot-relay setup codex-cli --force   # even if Codex has not run here
 ```
 
-Points clients at the relay at `host` and `port` from `config.yaml`, with
-`gptModel` and `opusModel`, and no sign-in to claude.ai or ChatGPT. The targets are
-`claude-code-cli`, `claude-code-app`, `codex-cli` and `codex-app`; with none, it
-sets up all four. Each target changes only the keys it manages and keeps every
-other setting.
+`[TARGETS]` accepts `claude-code-cli`, `claude-code-app`, `codex-cli`, `codex-app`, `copilot-cli` and `copilot-app`. Explicit targets authorize those clients only. Without targets or `--yes`, a terminal review requires confirmation; a noninteractive invocation refuses to apply. `--yes` applies the configured selection without a prompt or device login. Name targets to limit scope; `setup --yes` authorizes applying to all targets. `--force` permits setup before an eligible client has run; it is not blanket consent. Setup starts no listener.
 
-| Target | macOS | Linux | Windows |
-| --- | --- | --- | --- |
-| `claude-code-cli` | `~/.claude/settings.json` | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` |
-| `claude-code-app` | `~/Library/Application Support/Claude-3p/` | `$XDG_CONFIG_HOME/Claude-3p/`, default `~/.config/Claude-3p/` | `%LOCALAPPDATA%\Claude-3p\` |
-| `codex-cli`, `codex-app` | `~/.codex/config.toml` | `~/.codex/config.toml` | `%USERPROFILE%\.codex\config.toml` |
-
-`CLAUDE_CONFIG_DIR` moves the Claude Code CLI file and `CODEX_HOME` moves the
-Codex one, as they do for those clients.
-
-| Argument or option | Description |
+| Target | Settings affected |
 | --- | --- |
-| `[TARGETS]` | Clients to set up: `claude-code-cli`, `claude-code-app`, `codex-cli`, `codex-app`. Default: all. |
-| `--force` | Also set up a client that has not run on this machine yet. |
+| Claude Code CLI | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`): relay connection and `modelPicker`, with catalog labels on the eligible IDs. |
+| Claude desktop | `manual`: setup gives public third-party gateway fields to apply in the client or via MDM. Only compatible Claude identities can appear in `inferenceModels`; no private profile write or invented vendor ID. Reopen the app to verify. |
+| Codex CLI/app | Shared `$CODEX_HOME/config.toml` (default `~/.codex`) and `~/.copilot-relay/codex-models.json`, written once for both. See [Codex](EN-Codex.md). |
+| Copilot CLI/app | CLI provider settings are separate from the app. Existing BYOK app providers discover the selected list via `GET /v1/models`; add the provider in the app if needed. See [Copilot app and CLI](EN-Copilot-App.md). |
 
-- `claude-code-cli` writes the same `env` block `claudeSetup` writes at `start`.
-- `claude-code-app` sets the Claude app's third-party mode: the applied
-  configuration in `configLibrary/` gets `inferenceProvider: gateway`, the relay URL,
-  the apiKey and an `inferenceModels` list of `opusModel` (the default, tier `opus`)
-  and `gptModel` (tier `sonnet`), with Copilot's names. A model Copilot reports
-  with a 1M input limit gets `supports1m` and `prefer1m`, so the picker shows only
-  its 1M-context option instead of a standard-window option beside it. Without that list the app shows only Claude models. The app also
-  drops a gateway model whose name is not Anthropic-looking, such as `gpt-6-astra`,
-  so such a model, or one the relay would send to the other slot, is listed as a
-  Claude-style route for its tier, `claude-sonnet-relay`, labelled with its real name; the relay sends every model name without "opus" to
-  `gptModel`. Setup also sets `modelDiscoveryEnabled: false`: the list already names
-  every model, and discovery would flag the route name, which `/v1/models` does not
-  list. The route names no real Claude model, so the app takes the context
-  window from `supports1m` and `prefer1m`, which setup sets from Copilot's catalog.
-  `claude_desktop_config.json` gets `deploymentMode: "3p"`, so the app opens on
-  the relay instead of the claude.ai sign-in. Quit the app before running setup and
-  reopen it after: it reads these files at launch and rewrites them while it runs.
-- `codex-cli` and `codex-app` share one `config.toml` and model list, written as
-  `codexSetup` writes them at `start` (see [Codex](EN-Codex.md)); naming both
-  writes it once.
+Read each target’s result: `applied` means settings were written; `unchanged` means they already matched; `manual` means follow the instructions in the client; `overridden` means another setting takes precedence; `skipped` means the target was not applied (check installation and supported endpoints); `failed` means the operation could not complete safely. Check the detail for excluded models and any partial writes before retrying. Unrelated providers are not replaced. A settings check is not a test of a running picker.
 
-Each client gets the relay's `apiKey`. With `apiKey` empty the relay accepts any
-key, so each client gets a placeholder instead.
-
-A client that has never run on the machine, meaning its directory (`~/.claude`,
-`Claude-3p` or its standard `Claude` sibling, `~/.codex`) does not exist,
-is skipped unless `--force` is given. Setup reads Copilot's model catalog for
-model names, context sizes and reasoning levels, signing in to GitHub first when
-no token is stored (it prints the device code to stderr); when that fails it says so and writes the model IDs alone. It
-starts no relay, and it never prints the apiKey. A Claude Code settings file that is not valid JSON or has a setting of the wrong
-type, or a Claude app file that is not a JSON object, is left unchanged and
-reported as a failure. It exits `1` for an unknown
-target or a `config.yaml` it cannot read, `2` when any target fails, and `0` otherwise.
-
-The result is a table with one marked row per client: what setup did, and the file
-it wrote, from `~` when it is under the home directory, or the reason it skipped or
-failed. A long reason is cut with `…`. The Codex app shares the Codex CLI's config,
-so it is skipped or failed when that config is.
-
-```text
-Client setup · http://127.0.0.1:4142
-
-  CLIENT           RESULT        DETAIL
-  claude-code-cli  ✓ updated     ~/.claude/settings.json
-  claude-code-app  – skipped     the app has not run here
-  codex-cli        ✓ up to date  ~/.codex/config.toml
-  codex-app        ✓ up to date  shares the Codex config above
-```
+Setup exits `1` for invalid input, config, authentication or catalog errors; `2` for a failed target or receipt; otherwise `0`. A zero exit is not proof that a `manual` or `skipped` target was applied.
 
 ## `models`
 
@@ -319,12 +254,13 @@ Client setup · http://127.0.0.1:4142
 copilot-relay models                                   # list chat models
 copilot-relay models --all                             # list every model
 copilot-relay models opus                              # search by ID or display name
+copilot-relay models select [ids...]                   # review an ordered selection
 copilot-relay models --deep --model claude-opus-5.5    # test one model
 ```
 
 | Argument or option | Description |
 | --- | --- |
-| `[SEARCH]` | Find models by ID or display name and print the config line to use. |
+| `[SEARCH]` | Find models by ID or display name without changing the selection. |
 | `--deep` | Send real inference probes through an isolated relay pipeline; consumes Copilot usage. |
 | `--details` | Show safe request, route and replay evidence for each probe (requires --deep). |
 | `--model` | Test only this exact upstream ID (requires --deep). |
@@ -343,25 +279,17 @@ those between amber and orange, and a free one (`$0/$0`) green; a multiplier, or
 listing with nothing to compare, is not colored. Orange needs a 256-color terminal;
 on 16 colors the scale is three bands, green, yellow and red. The ID a config key
 names is bold. A window of at least 1M is marked `[1m]`, the ID
-suffix Claude Code reads as a 1M model. The last column, SLOT, marks the model
-`gptModel` or `opusModel` names. Models that are not chat models, such as
-embeddings, are left out and counted under the table; `--all` lists them too, marked
-`!` in that same column, headed NOTE once it holds a mark, and a line under the
-table says the mark means a model that cannot be `gptModel` or `opusModel`. Sharing
-one column keeps the table within 80 columns while IDs are under about 50 columns
-(an ID is never cut): the column gets the room the others leave, and a note wider than that is never cut but printed whole on its own
-indented line under its row, so a slot and its `!` always show. NAME is left out
-when no model has a name, and NOTE when every note is under its row. COST and
-CONTEXT are right-aligned. Without Unicode the marks are ASCII: `<` for `◀`, `x` for
+suffix Claude Code reads as a 1M model. SELECTED marks selection order and default. `--all` includes non-chat entries with a `!` reason in NOTE. A long note appears below its row so the ID and reason are not truncated.
+COST and CONTEXT are right-aligned. Without Unicode the marks are ASCII: `<` for `◀`, `x` for
 `×` and `-` for `–`. The listing does not verify that a model works. The token-cache notices go to stderr, so stdout holds only the answer.
 
 ```text
 Copilot chat models · 4 of 6
 
-  MODEL              NAME                 COST    CONTEXT  SLOT
-  claude-opus-5.5    Claude Opus 5.5    $4/$20    1M [1m]  ◀ opusModel
+  MODEL              NAME                 COST    CONTEXT  SELECTED
+  claude-opus-5.5    Claude Opus 5.5    $4/$20    1M [1m]  ◀ 2 selected
   claude-sonnet-5.5  Claude Sonnet 5.5  $2/$10    1M [1m]
-  gpt-6.2-astra      GPT-6.2 Astra      $8/$40  1.1M [1m]  ◀ gptModel
+  gpt-6.2-astra      GPT-6.2 Astra      $8/$40  1.1M [1m]  ◀ 1 default
   grok-4.7           Grok 4.7            $2/$6       500K
 
 2 models that are not chat models are hidden: copilot-relay models --all
@@ -370,11 +298,7 @@ Copilot chat models · 4 of 6
 NAME appears only when every name fits whole on an 80-column line; otherwise the table leaves it out, because
 a cut name such as `Claude Op…` loses what tells two models apart and MODEL already names each one. An ID is
 never cut, so it can be copied. Unquoted words form one search,
-and a search prints the matching models and the `config.yaml` line that selects one.
-A search that matches nothing prints the closest IDs, or, when none is close, points
-to `copilot-relay models --all`. Under every listing, the config guide shows the
-current `gptModel` and `opusModel` lines and warns about a value the startup check
-would reject.
+and a search prints matching models or the closest IDs. It never writes a selection. Use `models select [ids...]` to review the order, then save only or apply to selected clients. See [Models](EN-Models.md).
 `--deep` checks the `--model` ID, or every entry in the catalog. It sends a real
 request only to an entry it can probe before the total timeout; the other entries
 get a status without a request. The requests go through a relay pipeline built
@@ -394,6 +318,12 @@ goes to stderr.
 
 How to choose models, and how to read the `--deep` output, are under "Choose models
 and thinking effort" in [Configuration](EN-Configuration.md).
+
+### `models select [ids...]`
+
+`[IDS]` are exact catalog IDs, default first. Without a terminal, supply at least one: `copilot-relay models select gpt-6.2-astra claude-opus-5.5` replaces the relay selection but writes **no client**. `--apply` also applies it to supported clients; to limit the scope, save only and run `setup` with named targets instead. Selection requires a usable catalog and cached credentials when unattended. Unavailable or duplicate IDs fail before any settings change.
+
+In a terminal, use Up/Down to move, Space to toggle and `/` to filter; filtering does not drop earlier picks. `[default]` marks the first model. Focus another checked row and press `d` to make it the default; both stay checked. Enter reviews the order, additions/removals and per-client plan. Use `PgUp` and `PgDn` to read client details that do not fit on screen. If the previous default was removed and several picks remain, choose a new default. Choose **Save only**, **Save and apply**, **Back** or **Choose clients**. Ctrl+C cancels before saving. Setup uses the same review. Exit `1` for invalid input/auth/catalog or a save conflict; `2` for a failed client apply or receipt after saving. Inspect each target before retrying.
 
 ## `usage`
 
@@ -448,28 +378,11 @@ copilot-relay cache --hourly --since 2d
 | `--goal` | Hit-rate goal in percent, with at most two decimals. A hit rate below it is marked ✗ (x without unicode) and shown in red. |
 
 Reports how much of each model's input the prompt cache served, per upstream route,
-from the `completion` entries in the relay's log files under
-`~/.copilot-relay/logs/`:
+from the `completion` entries in `~/.copilot-relay/logs/`.
 
-```text
-Prompt-cache hit rate · last 24 h · goal 95%
+The default summary includes configured models even when there was no eligible completion in the window, as well as observed models no longer configured. In `--json`, an unobserved configured model has `"route": null` and `"hitRate": null`; it did **not** record a cache miss. An observed row with only missing measurements also has an unknown rate, but its route is known. When only some calls reported usage, the rate uses only their measured tokens; the text report indicates coverage. A measured rate of zero is different from no measurement.
 
-  MODEL               ROUTE              REQUESTS  TOKENS  HIT RATE
-  claude-opus-5-5     /v1/messages              1   31.7K  ✓ 98.36%
-  claude-opus-5.5     /chat/completions         2   31.4K  ✓ 98.38%
-  gpt-5.5-2026-04-23  /responses                1   19.3K  ✗ 92.86%
-
-1 of 3 rows with a known rate is below the goal.
-HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
-```
-
-Each rate carries a mark, `✓` at or above the goal and `✗` below it, so the
-table reads the same without color. `--goal` defaults to `95`, and `--hourly` and `--daily`
-cannot be combined. It contacts neither the relay nor Copilot, does not read
-`config.yaml`, and writes nothing. Any report, an empty one included, exits `0`; an
-unusable option, or a logs directory that cannot be read, prints the reason on
-stderr and exits `1`. The report itself is under "Measure the hit rate" in
-[Prompt caching](EN-Prompt-Caching.md).
+`--hourly` and `--daily` are sparse: they do not invent empty buckets or routes. They cannot be combined. `--goal` defaults to `95`; only a known rate can be below goal. With no config file, the summary uses the fresh-install selection without creating a file; an unreadable config warns and leaves historical observations available. The command only reads existing config and logs; it does not create config, contact the relay or Copilot, or change any settings. Any report, an empty one included, exits `0`; invalid options or unreadable logs exit `1`. See [Prompt caching](EN-Prompt-Caching.md) for the calculation.
 
 ## `replay`
 
@@ -526,12 +439,12 @@ copilot-relay completion powershell
 | Argument or option | Description |
 | --- | --- |
 | `[SHELL]` | Shell to complete: `zsh`, `bash`, `fish`, `powershell`. |
-| `--models` | Print gptModel and opusModel from config.yaml, one per line, for a completion script. |
+| `--models` | Print the ordered model IDs from config.yaml, one per line, for a completion script. |
 
 Prints a completion script for the shell, so Tab completes the commands, each
 command's options, and the values the relay knows: `setup` targets, `completion`
 shells, `cache --since` examples (`6h`, `24h`, `2d`, `7d`), directories for
-`replay`, and your `gptModel` and `opusModel` for `models --model` and
+`replay`, and your selected IDs for `models --model` and
 `cache --model`. The script is built from the same command definitions as
 `--help`, so it always matches the installed version. It prints and writes
 nothing else: load it from your shell's startup file.

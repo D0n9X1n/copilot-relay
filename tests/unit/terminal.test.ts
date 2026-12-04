@@ -250,7 +250,11 @@ test("a registered secret straddling the cut leaks neither whole nor any prefix"
 
 test("heading joins a title and an optional detail", () => {
   assert.equal(heading("Prompt-cache hit rate"), "Prompt-cache hit rate")
-  assert.equal(heading("Prompt-cache hit rate", "last 24 h"), "Prompt-cache hit rate · last 24 h")
+  assert.equal(heading("Prompt-cache hit rate", "last 24 h", false, true), "Prompt-cache hit rate · last 24 h")
+})
+
+test("headings in ASCII mode retain Unicode names but use an ASCII separator", () => {
+  assert.equal(heading("模型", "beta", false, false), "模型 - beta")
 })
 
 test("mark uses symbols with unicode and words without", () => {

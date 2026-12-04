@@ -2,18 +2,20 @@
 
 ## Minimal config
 
-Most installs change nothing: the first start writes `~/.copilot-relay/config.yaml`
-with working defaults. The keys people change are these three:
+The first start creates `~/.copilot-relay/config.yaml`. The first entry in `models` is the default:
 
 ```yaml
-gptModel: gpt-6.2-astra     # every request whose model name lacks "opus"
-opusModel: claude-opus-5.5  # every request whose model name contains "opus"
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 apiKey:                     # set a key before binding beyond 127.0.0.1
 ```
 
-They apply to new requests without a restart. To choose the two models, see
-[Models](EN-Models.md). A `models:` line an earlier release wrote has no effect;
-you can delete it.
+Changes apply to new requests without restarting. To review or apply the list, see [Models](EN-Models.md).
+
+### Upgrading from a two-model configuration
+
+The relay rejects a file containing `gptModel`, `opusModel`, `claudeSetup`, or `codexSetup` (including their snake_case spellings) without changing it. There is no automatic migration. Back it up. Either move the old file aside and run `copilot-relay setup` to create a fresh configuration after review, or edit the existing file: remove all four retired keys and write one nonempty `models:` block as above. Keep unrelated settings, especially `apiKey`, host, proxy and port. If you start fresh, restore those settings **before** exposing the listener. Run `copilot-relay setup` separately for clients that should use the relay.
 
 ## The file
 
@@ -30,7 +32,7 @@ Writes use a checked file snapshot and atomic replacement of the resolved target
 so a symlink remains a symlink and detected concurrent edits are not overwritten.
 Upgrades do not migrate saved values to new defaults.
 
-Only flat scalar YAML is supported. Invalid known values, duplicate keys (including
+Use flat scalar keys, except for the `models:` block sequence. Invalid known values, duplicate keys (including
 aliases), and unsupported syntax fail before write-back; the file is left for you
 to correct. Empty `webSearchBackend` is valid, not an instruction to erase other
 settings. Hot reload is **read-only** and accepts only a stable, valid document
@@ -52,16 +54,15 @@ port: 4142
 apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
-claudeSetup: true
-codexSetup: true
 logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
 webSearchBackend:
 claudeUpstreamApi: chat-completions
-gptModel: gpt-6.2-astra
-opusModel: claude-opus-5.5
+models:
+  - gpt-6.2-astra
+  - claude-opus-5.5
 ```
 
 ## Keys
@@ -73,20 +74,17 @@ opusModel: claude-opus-5.5
 | `apiKey` | Optional key that clients must send as `x-api-key` or `Authorization: Bearer`. Empty, the default, disables the check. A set key is at least 16 visible ASCII characters with no spaces; a shorter one is rejected and the previous key stays. With it empty the relay accepts any key, and setup gives each client a placeholder. Hot-reloads. See [Require a client key](#require-a-client-key). |
 | `copilotBaseUrl` | GitHub Copilot API base URL. Must be an absolute `http://` or `https://` URL, and may not contain credentials. Keep the default unless you know you need a tenant-specific endpoint. See [copilotBaseUrl rules](#copilotbaseurl-rules). |
 | `upstreamProxy` | Outbound proxy for Copilot and GitHub calls, sign-in included. Empty (the default) connects directly; `env` uses `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`; otherwise an absolute `http://` or `https://` proxy URL. Requires restart. See [upstreamProxy rules](#upstreamproxy-rules). |
-| `claudeSetup` | When `true`, `start` updates `~/.claude/settings.json` with the local relay endpoint. |
-| `codexSetup` | When `true`, `start` sets up Codex CLI and the Codex app when `$CODEX_HOME` (default `~/.codex`) exists: a model list of `gptModel` and `opusModel`, and `config.toml` pointed at this relay with no ChatGPT sign-in. See [Codex](EN-Codex.md). |
 | `logLevel` | One of `error`, `info`, `debug`. `debug` automatically captures full observed request/response bodies as well as bounded logs; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) before enabling it. Any other value fails startup. |
 | `logRetentionDays` | Local calendar days to retain normal relay logs and debug captures, including today; positive integer, default `3`. Active/unknown captures are protected; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for cleanup rules. |
 | `thinkEffort` | Fallback reasoning effort when the request omits it: `low`, `medium`, `high`, `xhigh`, `max`. |
 | `upstreamTimeoutSeconds` | Max seconds one Claude request can wait for upstream Copilot calls. Default: `180`; `0` disables the relay deadline. |
-| `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses `gptModel`. |
+| `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses the first compatible selected Responses model. An explicit backend takes precedence. |
 | `claudeUpstreamApi` | Claude upstream protocol: `chat-completions` (default), `auto`, or `messages`. Does not change non-Claude routing. |
-| `gptModel` | Upstream model for a Claude request whose model name is this slot's own or contains no `opus`, and for a Codex request whose model the catalog does not list. Default `gpt-6.2-astra`. A configured ID whose catalog window is at least 1M is shown to Claude Code as `<id>[1m]`. See [Models](EN-Models.md). |
-| `opusModel` | Upstream model for a Claude request whose model name is this slot's own, or any other name containing `opus`. |
+| `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The first is the default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
 
 ## Choose Claude's upstream protocol
 
-Model selection still happens first (`opusModel` or `gptModel`). For a selected
+Model selection happens first. For a selected
 upstream ID starting with `claude-`, `claudeUpstreamApi` then chooses:
 
 | Value | Behavior |
@@ -150,17 +148,7 @@ The command makes a fresh authenticated `GET /models` at the configured
 `upstreamTimeoutSeconds`. Without usable cached credentials, the existing device
 login flow may ask you to authenticate. All valid upstream IDs are printed in
 sorted order, with duplicates removed; relay aliases such as `[1m]` are not added.
-Models outside the configured `gptModel` and `opusModel` mappings are included.
-
-Each row starts with the exact ID that `gptModel` or `opusModel` takes, followed by
-the catalog's display name. An ID that request admission would refuse is marked
-`cannot be gptModel or opusModel` with the reason, such as `not a chat model`; the
-decision is the same `selectCopilotEndpoint` that real requests use. Terminal
-control characters are stripped and sensitive gateway URL tails are redacted for
-safe display; ordinary model IDs are unchanged. After the list, the command prints
-the config file path and the current `gptModel` and `opusModel` lines with the
-requests each serves. It warns when a configured ID is not advertised or cannot be
-used, because the startup check rejects it.
+The listing includes models outside your selection. Chat models are shown by default; `--all` includes non-chat entries. Rows show exact IDs, catalog names where space permits, cost, context window and selection order. A warning explains why a model cannot be used. Control characters and sensitive gateway URL tails are removed before display.
 
 To find the value for a model, search by ID or display name. The search ignores
 case, spaces and punctuation:
@@ -169,16 +157,9 @@ case, spaces and punctuation:
 copilot-relay models sol fast
 ```
 
-When the search names one routable model, or one ID exactly, the command prints
-the line to put in `config.yaml`, such as `gptModel: gpt-5.6-sol-fast`; an ID
-containing `opus` is offered as `opusModel`, matching the routing rule. When
-nothing matches, it lists the IDs sharing the search's longest start or end and
-exits `1`. In the catalog checked on 2026-10-02, `gpt6-fast` matched nothing and
-suggested `gpt-5.6-sol-fast` and the `gpt-6` models. A search cannot be combined
-with `--deep`; check one model with `--deep --model <id>`.
+Searching does not select or save a model. Use `copilot-relay models select` to review and save a list. A search with no match suggests the closest IDs and exits `1`. Search cannot be combined with `--deep`; use `--deep --model <id>` for a specific probe.
 
-A running relay applies a `gptModel` or `opusModel` change to new requests;
-restarting reruns the startup check (see "Hot reload vs restart" below). An empty
+A running relay applies a changed `models` list to new requests. An empty
 catalog is reported explicitly with exit code `0`. A search that matches nothing,
 and configuration, authentication, network, HTTP, timeout, and malformed-catalog
 failures exit `1`. A local timeout is reported separately from a real upstream
@@ -192,7 +173,7 @@ authentication may update its token cache, just as with other commands.
 
 **Advertised does not mean verified.** A catalog entry is not proof of successful
 inference or compatibility with relay requests, tools, or a particular effort.
-After choosing models, startup checks the configured IDs and probes them;
+After choosing models, startup checks all selected IDs and probes only the default;
 `copilot-relay status --deep` checks a real request through the running relay.
 In contrast, `copilot-relay status` shows configured relay IDs, and local
 `GET /v1/models` also includes cached `context_window`, `max_input_tokens`, and
@@ -263,8 +244,7 @@ The scope is **isolated relay pipeline; not running-daemon health**. The CLI
 passes a synthetic request through the normal in-process Messages handler,
 translation, upstream client, token refresh, and response translation. It
 selects the exact upstream ID in process-local routing for each sequential probe,
-then restores state. Simply sending every ID to the running daemon would instead
-remap them to `gptModel`/`opusModel` and falsely report per-model coverage. No port
+then restores state. This tests each exact model independently of the daemon’s configuration. No port
 is bound, no daemon is restarted, and model config/Claude settings are unchanged.
 Use `status --deep` to check the running daemon's configured route.
 
@@ -302,9 +282,7 @@ authentication, or discovery failure; `2` any other non-pass result or no models
 
 ### Switching models within a conversation
 
-With the default `claudeUpstreamApi: chat-completions`, the configured Opus route
-uses Chat Completions and the configured GPT route uses Responses when required
-by that model. A new request selects its destination from the current model
+For example, `claude-opus-5.5` uses Chat Completions under the default Claude policy, while a selected GPT model that only advertises Responses uses Responses. A new request selects its destination from the current model
 selector and resolves effort from that request's fields and history. An admitted
 request keeps its routing and effort snapshot even if configuration changes
 while its response or WebSearch passes are in flight.
@@ -372,16 +350,15 @@ interpret. See [Internals](EN-Internals.md).
 The selected effort is used for translated JSON/SSE and all WebSearch passes;
 config reload cannot change it within an admitted request. Native follow-ups
 retain control history, so a pending marker can activate when a later user/tool-result
-turn is appended. Startup preflight checks the configured default for models that
-accept effort and sends no effort for explicitly non-reasoning models, logging
+turn is appended. Startup probes only the default model. It uses the configured effort when supported and otherwise omits it for explicitly non-reasoning models, logging
 `think_effort=omitted` rather than claiming an effort was tested.
 Preserving translated message prefixes avoids unnecessary history changes, but
 request-level effort changes may still invalidate upstream caches. Native
 per-message effort is the protocol mechanism for preserving that cache; see the
 [official effort guide](https://platform.claude.com/docs/en/build-with-claude/effort).
 
-Choose a default supported by every effort-capable target among `gptModel`,
-`opusModel` and `webSearchBackend` when set. Search retrieval still requires the
+Choose a default supported by the effort-capable targets in `models` and by
+`webSearchBackend` when set. Search retrieval still requires the
 Responses built-in search operation; selecting an ordinary chat model does not
 establish search-tool support. Configured defaults accept only `low`, `medium`,
 `high`, `xhigh`, and `max`.
@@ -412,14 +389,12 @@ accepts `max`.
 
 ### Opus 5.5 compatibility
 
-Fresh installs use `opusModel: claude-opus-5.5`; existing configurations keep their
-saved value, including `claude-opus-5`. Check `copilot-relay models` before changing
-it: account entitlement, organization policy, and gateway availability still apply.
+Fresh installs include `claude-opus-5.5`. Check `copilot-relay models` before choosing it: account entitlement, organization policy and gateway availability still apply.
 The authenticated catalog and isolated relay checks on 2026-09-23 verified the
 exact `claude-opus-5.5` ID, JSON/SSE, automatic tool use and tool-result continuation,
 conversation continuation, `low`/`max` effort, and WebSearch final-answer recomposition.
 The catalog advertises all five configured efforts. Its 1,000,000-token window
-means Claude Code sees this Opus ID as `claude-opus-5.5[1m]`, its 1M version. WebSearch retrieval remains on `webSearchBackend` or `gptModel`.
+means Claude Code sees this Opus ID as `claude-opus-5.5[1m]`, its 1M version. WebSearch retrieval uses `webSearchBackend` when set, otherwise the first compatible selected model.
 
 **The 2026-09-23 checks used the translated path:** `tool_choice` types `tool`
 and `any` returned HTTP 400 for this model, while automatic selection worked.
@@ -449,33 +424,13 @@ Windows PowerShell:
 notepad "$env:USERPROFILE\.copilot-relay\config.yaml"
 ```
 
-To switch the GPT route while keeping your Opus choice, use **Mike Farah's `yq`
-v4** on macOS/Linux (optional; the editor needs no extra dependency):
+To change just the default, edit the first entry. For example, with Mike Farah’s `yq` v4 on macOS/Linux, if your catalog advertises this ID:
 
 ```sh
-cp -p ~/.copilot-relay/config.yaml ~/.copilot-relay/config.yaml.bak
-yq -i '.gptModel = "gpt-6-astra" | .thinkEffort = "max"' ~/.copilot-relay/config.yaml
+yq -i '.models[0] = "gpt-6-astra"' ~/.copilot-relay/config.yaml
 ```
 
-Use `max` only after checking the other configured model. The fresh-install pair is:
-
-```yaml
-gptModel: gpt-6-astra
-opusModel: claude-opus-5.5
-thinkEffort: max
-```
-
-These keys hot-reload. To validate both routes immediately, wait for active work to
-finish and run `copilot-relay restart`, or restart through your service manager
-(see the platform service pages). Startup makes small real upstream requests that
-consume tokens; `restart` runs the relay in the foreground. `status --deep` makes
-one real request to the GPT route, not a validation of both routes.
-
-Existing installations keep their saved model choices; upgrading the package does
-not migrate them. If startup reports Astra unavailable, edit the generated
-`config.yaml` to a model your account supports, such as `gpt-5.6-sol` **if listed**,
-and choose a compatible effort. The relay fails explicitly rather than silently
-falling back. Restore `config.yaml.bak` if you need to undo the edit.
+Prefer `copilot-relay models select` for a reviewed edit. A valid list hot-reloads. `copilot-relay restart` reruns catalog validation for all selected IDs and a real probe for the first only; it is not a test of every model. Use `models --deep --model <id>` to test others. Reapply setup separately to refresh a client’s saved catalog.
 
 ### Use the model's full context and output budgets
 
@@ -502,7 +457,7 @@ The prompt and output limits of Opus 5.5, checked on 2026-09-23:
 | --- | ---: | ---: | ---: |
 | `claude-opus-5.5` (checked 2026-09-23) | 1,000,000 | 1,000,000 | 128,000 |
 
-Startup logs the limits of `gptModel` and `opusModel` on its `Model token limits` lines. These are discovered values, not hardcoded runtime limits or results of a
+Startup logs limits for the selected models on its `Model token limits` lines. These are discovered values, not hardcoded runtime limits or results of a
 million-token production request. Leave room for output, including reasoning,
 within the total window. The relay never truncates input or expands an explicit
 smaller output budget. Upstream remains the authority on whether a prompt fits.
@@ -523,15 +478,9 @@ For an existing Claude Code setup, select the new identity explicitly:
 CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000 claude --model 'gpt-6-astra[1m]'
 ```
 
-Or enter `/model gpt-6-astra[1m]` inside Claude Code. `claudeSetup: true` seeds a
-model only when no primary override exists; it preserves existing model selections
-and shell wrappers. Update a wrapper that pins a different `--model` if necessary.
-Use the configured model identity rather than assuming a built-in alias has the
-same client-side context budget.
+Or enter `/model gpt-6-astra[1m]` inside Claude Code. Check for a wrapper that pins `--model`: it can override the file. Use the configured identity for the correct client-side context budget.
 
-For a discovered window below 1M, managed setup uses the plain model ID and seeds
-`CLAUDE_CODE_MAX_CONTEXT_TOKENS` with the actual window when it is absent. Claude's
-`[1m]` suffix would otherwise override that numeric setting. For example, manual
+For a window below 1M, use the plain ID. Claude’s `[1m]` suffix would override its numeric context setting. When several compatible models share one CLI configuration, setup uses their smallest known common window, not the largest. For example, manual
 Grok 4.7 setup with the catalog above is:
 
 ```sh
@@ -690,7 +639,7 @@ it, or with a different key, the relay answers HTTP `401` with an Anthropic-styl
   file it links to, gives other local users any access, startup and each reload
   that sets or changes the key log one error that names the file and its mode
   and says to run `chmod 600` on it. Windows has no such mode bits.
-- With `claudeSetup: true`, `start` writes the key as Claude Code's
+- Explicit Claude CLI setup writes the key as Claude Code's
   `ANTHROPIC_AUTH_TOKEN`; see [Claude Code settings](#claude-code-settings).
 - When `host` is not a loopback address and `apiKey` is empty, startup logs one
   warning that names `apiKey`. The relay still starts, so an existing `0.0.0.0`
@@ -735,9 +684,7 @@ the reason, never the value. A client keeps the token it loaded, so after a
 change:
 
 1. Edit `apiKey` in `~/.copilot-relay/config.yaml`.
-2. Update each client. With `claudeSetup: true`, run `copilot-relay restart`, or
-   restart the service, so startup rewrites `ANTHROPIC_AUTH_TOKEN`; the settings
-   writer runs only at startup. Otherwise set the new key in each client yourself.
+2. Run `copilot-relay setup` for the clients you want to update, or set the new key in each client yourself. Restarting the relay never rotates a client credential.
 3. Restart running Claude Code sessions. Until then they send the old key and get
    `401`.
 
@@ -834,22 +781,17 @@ Hot-reloaded, applying to work that starts after the change:
 - `copilotBaseUrl`
 - `webSearchBackend`
 - `claudeUpstreamApi`
-- `gptModel`
-- `opusModel`
+- `models`
 - `apiKey`
 
 Requires restart:
 
 - `host`
 - `port`
-- `claudeSetup`
-- `codexSetup`
 - `upstreamProxy`
 
 `host` and `port` require restart because the listening socket is already bound.
-`claudeSetup` and `codexSetup` are read once during startup, so toggling them changes
-nothing until the relay starts again. `upstreamProxy` sets up the relay's upstream connections
-once, at startup, and a reload leaves them as they are.
+`upstreamProxy` builds the upstream connections once, at startup.
 
 The relay checks `config.yaml` once per second. An edit that fails validation
 keeps the previous runtime settings and logs one error that names the file and
@@ -868,21 +810,17 @@ effort fallback, and the catalog view before reading its body. Reloads affect ne
 requests, not retries or later passes of an active turn. Credentials are the
 exception: each attempt reads the live refreshed token.
 
-Changing `gptModel` reroutes new upstream requests, but does not rewrite the model
-or token settings already saved in `~/.claude/settings.json`. Check those settings
-when switching models; managed setup only seeds absent budgets. Changing
-`gptModel` or `opusModel` changes `GET /v1/models` at once, but the Codex model list
-is written at start, so it needs a restart.
+A valid `models` edit changes routing and `GET /v1/models` for new requests. It does not update any client files. Run `copilot-relay setup` again for clients whose model list or credentials should change.
 
 ## Claude Code settings
 
-With `claudeSetup: true`, `copilot-relay start` writes:
+`copilot-relay setup claude-code-cli` writes:
 
 ```text
 ANTHROPIC_BASE_URL=http://127.0.0.1:4142
-ANTHROPIC_AUTH_TOKEN=<apiKey, or a dummy local token if the file has none>
-CLAUDE_CODE_MAX_CONTEXT_TOKENS=<discovered GPT context window>
-CLAUDE_CODE_MAX_OUTPUT_TOKENS=<largest discovered output budget of the model pair>
+ANTHROPIC_AUTH_TOKEN=<apiKey, or dummy if no key is required>
+CLAUDE_CODE_MAX_CONTEXT_TOKENS=<common verified context limit>
+CLAUDE_CODE_MAX_OUTPUT_TOKENS=<common verified output limit>
 CLAUDE_CODE_AUTO_MODE_SERVER=0
 ```
 
@@ -892,23 +830,9 @@ into:
 ~/.claude/settings.json
 ```
 
-With `apiKey` set, the token is that key, replacing a dummy value or an older key,
-because the relay requires it on every request; see
-[Require a client key](#require-a-client-key). `start` then publishes the file
-readable only by you (mode `0600`; Windows has no such mode bits), and publishes it
-again when its mode lets other local users read it. Without `apiKey`, `start`
-keeps an existing `ANTHROPIC_AUTH_TOKEN`, even a key an earlier `apiKey` wrote, and
-leaves the file's mode as it is; it sets the token to `dummy` only when the token
-is missing or empty. Any value works then, because `copilot-relay` authenticates
-to GitHub Copilot with your cached GitHub/Copilot tokens, not with Claude's token.
-The two budget variables are written only when absent. Smaller explicit values
-are preserved. The relay bounds each request to the actual routed model's output
-ceiling, so the common client setting cannot exceed the Opus limit when switching
-from Astra. When a gateway omits valid limit metadata, startup logs that limits
-are unavailable and leaves explicit budgets unchanged rather than inventing them.
-With `claudeSetup: false`, configure these client variables yourself.
-The settings writer uses the same snapshot/atomic replacement boundary; malformed
-or existing empty settings files are not overwritten, and unrelated values remain.
+Setup writes the configured `apiKey` as `ANTHROPIC_AUTH_TOKEN`, or `dummy` when no key is required, not the upstream token. The settings file is owner-only on POSIX. If an environment variable or another provider would redirect the request or send different credentials, read the reported conflict before retrying. Malformed files are not overwritten.
+
+Claude’s budget variables are global: when every eligible model advertises limits, setup uses the **minimum** context and output limits across those models. It preserves explicit budgets and reports overrides; without complete data it does not guess. The relay still enforces the actual routed model’s limit per request. You can set these variables manually instead of applying setup.
 
 `CLAUDE_CODE_AUTO_MODE_SERVER=0` is also written only when the key is absent. In
 auto mode, Claude Code asks the server to check actions such as shell commands.
@@ -929,13 +853,7 @@ beyond it; see [Require a client key](#require-a-client-key) and
 
 ### Choose models in the picker
 
-`claudeSetup` sets `model` to `gptModel`'s Claude Code ID only when neither `model`
-nor `ANTHROPIC_MODEL` is set. It keeps the model settings you have, changing only
-their `[1m]` to match each model's own window, and it never writes `availableModels`
-or `modelPicker`. To show both slots by their own names in `/model`, add a
-`modelPicker` to your user `~/.claude/settings.json` as [Models](EN-Models.md)
-shows; it also explains why Claude Code's gateway model discovery does not list a
-non-Claude model.
+Use `copilot-relay setup claude-code-cli` to apply the selected IDs and their catalog names to the CLI’s `modelPicker`. For desktop gateway compatibility and other client-specific limits see [Models](EN-Models.md).
 
 ## Runtime files
 
@@ -944,6 +862,8 @@ non-Claude model.
   config.yaml
   github_token
   copilot_token.json
+  codex-models.json
+  setup-receipts/<target>.json
   logs/copilot-relay.2026-07-25.log   <- active, rotates at local midnight
   logs/copilot-relay.2026-07-24.log
   captures/<local-date>/<request-id>/   <- debug only; private full bodies

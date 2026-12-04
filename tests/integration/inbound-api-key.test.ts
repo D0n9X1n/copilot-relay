@@ -8,6 +8,7 @@ import path from "node:path"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { stripVTControlCharacters } from "node:util"
+import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 import {
   refuseExternalConnections,
@@ -17,7 +18,7 @@ import {
 } from "../fixtures/network"
 
 // Why: apiKey crosses boundaries that unit tests reach one at a time:
-// daemon admission, config hot reload, the Claude Code settings writer, the
+// daemon admission, config hot reload, untouched client profiles, the
 // `status` probes and the startup warning. This runs the real CLI against a
 // local fake Copilot upstream and a local stand-in for GitHub auth, so nothing
 // here contacts GitHub or Copilot.
@@ -163,11 +164,7 @@ const relayHome = async (options: { tokens: boolean }): Promise<RelayHome> => {
     configPath: path.join(appDir, "config.yaml"),
     env: {
       ...withoutProxyVariables(process.env),
-      HOME: home,
-      USERPROFILE: home,
-      // Claude Code and Codex settings follow this relay's home, not the test process's.
-      CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
-      CODEX_HOME: path.join(home, ".codex"),
+      ...testHomeEnv(home),
       NO_COLOR: "1",
       CONSOLA_LEVEL: "3",
       NODE_OPTIONS: nodeOptions,
@@ -286,10 +283,10 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
     `port: ${port}`,
     `apiKey: ${firstKey}`,
     `copilotBaseUrl: ${upstream.baseUrl}`,
-    "claudeSetup: true",
     "logLevel: info",
-    "gptModel: gpt-fixture-chat",
-    "opusModel: claude-opus-5.5",
+    "models:",
+    "  - gpt-fixture-chat",
+    "  - claude-opus-5.5",
     "",
   ].join("\n"))
   // A 0644 config.yaml holding the key, as an existing install can have: startup and the reload
@@ -298,8 +295,13 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
     await fs.chmod(home.configPath, 0o644)
   }
 
-  // A stale token for the settings writer to replace, beside a value it must keep.
-  await fs.writeFile(home.settingsPath, `${JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "dummy", UNRELATED: "kept" } }, null, 2)}\n`)
+  // Client settings belong to setup, not the serving process, even on a key rotation.
+  const settings = '{ "env": { "ANTHROPIC_AUTH_TOKEN": "dummy", "UNRELATED": "kept" } }\n'
+  await fs.writeFile(home.settingsPath, settings)
+  const codexConfig = path.join(home.home, ".codex", "config.toml")
+  const toml = 'model = "other-provider"\n'
+  await fs.mkdir(path.dirname(codexConfig))
+  await fs.writeFile(codexConfig, toml)
 
   const relay = spawnRelay(home)
   t.after(async () => {
@@ -309,7 +311,7 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
 
   const reloads = async (): Promise<number> => (await readLogs(home.appDir)).split("Config reloaded:").length - 1
 
-  // The watcher's first poll logs this after the listener, the pid file and the Claude Code settings.
+  // The watcher's first poll logs this after the listener and the pid file.
   await waitFor(relay, async () => (await reloads()) >= 1)
 
   // Open probes answer without the key; protected routes refuse a request without it.
@@ -328,11 +330,9 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
   assert.equal(message.status, 200)
   assert.deepEqual((await message.json() as { content: unknown }).content, [{ type: "text", text: "ok" }])
 
-  // Startup wrote the key as Claude Code's token, replacing the dummy and keeping the rest.
-  const settings = JSON.parse(await fs.readFile(home.settingsPath, "utf8")) as { env: Record<string, string> }
-  assert.equal(settings.env.ANTHROPIC_AUTH_TOKEN, firstKey)
-  assert.equal(settings.env.ANTHROPIC_BASE_URL, baseUrl)
-  assert.equal(settings.env.UNRELATED, "kept")
+  assert.equal(await fs.readFile(home.settingsPath, "utf8"), settings)
+  assert.equal(await fs.readFile(codexConfig, "utf8"), toml)
+  await assert.rejects(fs.stat(path.join(home.appDir, "codex-models.json")), { code: "ENOENT" })
 
   // Rotate the key while the relay runs.
   const config = await fs.readFile(home.configPath, "utf8")
@@ -341,9 +341,7 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
   await waitFor(relay, async () => (await statusOf(`${baseUrl}/v1/models`, { headers: { "x-api-key": secondKey } })) === 200)
   assert.equal(await statusOf(`${baseUrl}/v1/models`, { headers: { "x-api-key": firstKey } }), 401)
 
-  // The settings writer runs only at startup, so Claude Code keeps the key it was given.
-  const afterRotation = JSON.parse(await fs.readFile(home.settingsPath, "utf8")) as { env: Record<string, string> }
-  assert.equal(afterRotation.env.ANTHROPIC_AUTH_TOKEN, firstKey)
+  assert.equal(await fs.readFile(home.settingsPath, "utf8"), settings)
 
   // status reads the rotated key and sends it on both protected probes: without it, models
   // would be empty and the deep check would fail with 401.
@@ -376,7 +374,7 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
     assert.ok(!startup.includes(record), record)
   }
 
-  assert.match(startup, /Preflight OK: gpt-fixture-chat, claude-opus-5\.5$/m)
+  assert.match(startup, /Preflight OK: probed default gpt-fixture-chat$/m)
   for (const line of startup.split("\n").filter((line) => !line.includes(home.home))) {
     assert.ok(line.length <= 80, `${line.length} columns: ${line}`)
   }
@@ -413,10 +411,9 @@ test("start reaches listening with an open stdin that receives nothing", { timeo
     "host: 127.0.0.1",
     `port: ${port}`,
     `copilotBaseUrl: ${upstream.baseUrl}`,
-    "claudeSetup: false",
-    "codexSetup: false",
-    "gptModel: gpt-fixture-chat",
-    "opusModel: claude-opus-5.5",
+    "models:",
+    "  - gpt-fixture-chat",
+    "  - claude-opus-5.5",
     "",
   ].join("\n"))
 
@@ -438,7 +435,6 @@ test("startup warns about a listener beyond loopback without an apiKey and never
       `port: ${await freePort()}`,
       `apiKey: ${apiKey}`,
       `copilotBaseUrl: http://127.0.0.1:${unusedPort}`,
-      "claudeSetup: false",
       "",
     ].join("\n"))
     const result = await runCli(home, ["start"])
@@ -462,46 +458,61 @@ test("startup warns about a listener beyond loopback without an apiKey and never
   assert.deepEqual(unexpectedGitHub.splice(0), [])
 })
 
-// Why: the relay does not wait for the GitHub user lookup, so a lookup that never answers must not
-// keep the process alive after SIGTERM, or stop would have to escalate to SIGKILL. Windows has no
-// graceful SIGTERM to test.
-test("a relay whose GitHub user lookup stalls still exits on SIGTERM", {
-  timeout: 240_000,
-  skip: process.platform === "win32",
-}, async (t) => {
+// The fixture signals at the readiness announcement itself, not at a later poll. Windows has no
+// graceful OS SIGTERM; dispatch the same Node event there to exercise the cleanup path.
+test("SIGTERM at readiness drains a stalled login and removes the PID file", { timeout: 90_000 }, async (t) => {
   const upstream = await fakeCopilot(t)
-  const port = await freePort()
   const home = await relayHome({ tokens: true })
-  t.after(() => removeHome(home.home))
+  const loader = path.join(home.home, "network-loader.mjs")
+  await fs.appendFile(loader, `
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (...args) => {
+      const written = write(...args);
+      if (String(args[0]).includes("copilot-relay listening on")) {
+        if (process.platform === "win32") {
+          process.emit("SIGTERM", "SIGTERM");
+        } else {
+          process.kill(process.pid, "SIGTERM");
+        }
+      }
+      return written;
+    };
+  `)
   await fs.writeFile(home.configPath, [
     "host: 127.0.0.1",
-    `port: ${port}`,
+    `port: ${await freePort()}`,
     `copilotBaseUrl: ${upstream.baseUrl}`,
-    "claudeSetup: false",
-    "gptModel: gpt-fixture-chat",
-    "opusModel: claude-opus-5.5",
+    "models:",
+    "  - gpt-fixture-chat",
+    "  - claude-opus-5.5",
     "",
   ].join("\n"))
 
   stallUserLookup = true
-  t.after(() => {
-    stallUserLookup = false
-  })
   const relay = spawnRelay(home)
-  t.after(() => stopRelay(relay))
-  await waitFor(relay, async () => relay.output().includes("copilot-relay listening"))
-  assert.doesNotMatch(relay.output(), /GitHub user:/)
+  t.after(async () => {
+    stallUserLookup = false
+    await stopRelay(relay)
+    await removeHome(home.home)
+  })
 
-  // stop escalates to SIGKILL after 5 s, so the relay must be gone well before that.
-  const exited = new Promise<number | null | "running">((resolve) => {
-    const timer = setTimeout(() => resolve("running"), 4_000)
-    relay.child.once("exit", (code) => {
+  const code = await new Promise<number | null>((resolve, reject) => {
+    // Measure shutdown from readiness, not from spawn: compiling the child can be slow on Windows.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    relay.child.stdout?.on("data", () => {
+      if (!timer && relay.output().includes("copilot-relay listening on")) {
+        timer = setTimeout(() => reject(new Error(`Relay did not exit at readiness: ${relay.output()}`)), 4_000)
+      }
+    })
+    relay.child.once("close", (code) => {
       clearTimeout(timer)
       resolve(code)
     })
+    relay.child.once("error", reject)
   })
-  relay.child.kill("SIGTERM")
-
-  assert.equal(await exited, 0, relay.output())
+  assert.equal(code, 0, relay.output())
+  assert.match(relay.output(), /Received SIGTERM; shutting down/)
+  assert.doesNotMatch(relay.output(), /GitHub user: fixture-user/)
+  await assert.rejects(fs.stat(path.join(home.appDir, "copilot-relay.pid")), { code: "ENOENT" })
   assert.deepEqual(unexpectedGitHub.splice(0), [])
 })

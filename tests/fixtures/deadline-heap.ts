@@ -5,12 +5,13 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
+import { testHomeEnv } from "./test-home.mjs"
+
 import type { ProxyConfig } from "../../src/lib/config"
 
 // src/lib/paths reads the home directory on import, so redirect HOME and USERPROFILE (Windows) first.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-deadline-heap-"))
-process.env.HOME = home
-process.env.USERPROFILE = home
+Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
 const { createServer } = await import("../../src/server")
@@ -36,7 +37,7 @@ const config: ProxyConfig = {
   claudeUpstreamApi: "auto",
 }
 
-runtimeState.modelRouting = { gptModel: model, opusModel: "claude-opus-5.5" }
+runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
 runtimeState.upstreamBaseUrl = provider
 const app = createServer(config)
 

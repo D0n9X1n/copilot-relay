@@ -29,7 +29,7 @@ test.after(async () => {
 
 // The fixtures route to these two models, whatever the shipped default is.
 test.beforeEach(() => {
-  runtimeState.modelRouting = { gptModel: "gpt-6-astra", opusModel: "claude-opus-5.5" }
+  runtimeState.modelRouting = { models: ["gpt-6-astra", "claude-opus-5.5"] }
 })
 
 // runtimeState is process-wide: clear what a test may set so the next one starts clean.
@@ -65,6 +65,7 @@ const config = (): ProxyConfig => {
       baseUrl,
       models: new Map([opus, gpt, "claude-sonnet-4.6", "gpt-5.6-sol"].map((id) => [id, {
         tokenizer: "o200k_base", limits: limits(id),
+        ...(id === gpt && { supportedEndpoints: ["/responses"] }),
       }]))
     },
   }
@@ -421,7 +422,7 @@ for (const first of [opus, gpt]) {
   for (const mode of ["json", "sse", "buffered"] as const) {
     for (const change of ["model", "effort", "both"] as const) {
       test(`replay real ${mode} history starting ${first}, changing ${change}`, async () => {
-        runtimeState.modelRouting = { opusModel: opus, gptModel: gpt }
+        runtimeState.modelRouting = { models: [gpt, opus] }
         runtimeState.thinkEffort = "xhigh"
         const app = createServer(config())
 
@@ -537,7 +538,7 @@ for (const first of [opus, gpt]) {
 for (const first of [opus, gpt]) {
   for (const stream of [false, true]) {
     test(`switch after translated WebSearch from ${first}, stream=${stream}`, async () => {
-      runtimeState.modelRouting = { opusModel: opus, gptModel: gpt }
+      runtimeState.modelRouting = { models: [gpt, opus] }
       runtimeState.thinkEffort = "high"
       const policy = config()
       const app = createServer(policy)
@@ -650,7 +651,7 @@ for (const first of [opus, gpt]) {
 
 for (const stream of [false, true]) {
   test(`admitted turn keeps model and fallback effort across reload, stream=${stream}`, async () => {
-    runtimeState.modelRouting = { opusModel: opus, gptModel: gpt }
+    runtimeState.modelRouting = { models: [gpt, opus] }
     runtimeState.thinkEffort = "low"
     const app = createServer(config())
 
@@ -685,7 +686,7 @@ for (const stream of [false, true]) {
 
       // Reload routing and the fallback effort while the first request is parked upstream:
       // it must finish with the model and effort it was admitted with.
-      runtimeState.modelRouting = { opusModel: "claude-sonnet-4.6", gptModel: "gpt-5.6-sol" }
+      runtimeState.modelRouting = { models: ["claude-sonnet-4.6", "gpt-5.6-sol"] }
       runtimeState.thinkEffort = "high"
       release.resolve()
       const first = await pending

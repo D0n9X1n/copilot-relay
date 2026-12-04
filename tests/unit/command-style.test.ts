@@ -16,14 +16,11 @@ const gray = (text: string): string => `\u001b[90m${text}\u001b[0m`
 
 const config = toStatusConfig({
   apiKey: "",
-  claudeSetup: true,
-  codexSetup: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
-  gptModel: "gpt-6.2-astra",
+  models: ["gpt-6.2-astra", "claude-opus-5.5"],
   host: "127.0.0.1",
   logLevel: "info",
   logRetentionDays: 3,
-  opusModel: "claude-opus-5.5",
   port: 4142,
   thinkEffort: "max",
   upstreamTimeoutSeconds: 180,
@@ -42,6 +39,7 @@ const running = {
   pid: 4242,
   port: 4142,
   running: true,
+  setup: { "codex-cli": "current" as const },
   startedAt: new Date(Date.now() - 60_000).toISOString(),
   thinkEffort: "max",
   version: "0.8.1",
@@ -65,7 +63,7 @@ test("status bolds its title, section labels and the command to run, and grays d
 })
 
 test("setup, usage, cache and replay bold their title and column names", () => {
-  const setup = renderSetupOutcomes([{ target: "codex-cli", path: "/x/config.toml", status: "updated" }], "http://127.0.0.1:4142", true, true)
+  const setup = renderSetupOutcomes([{ target: "codex-cli", path: "/x/config.toml", status: "applied" }], "http://127.0.0.1:4142", true, true)
   assert.equal(setup[0], `${bold("Client setup")} · http://127.0.0.1:4142`)
   assert.ok(setup[2].startsWith(`  ${bold("CLIENT")}`))
 
@@ -92,8 +90,8 @@ test("models --deep bolds its header row and Summary label", () => {
 
 test("a search heading and the models --deep title are bold too", async () => {
   const { modelCheckTitle } = await import("../../src/lib/model-probe")
-  assert.equal(modelCheckTitle(2, true), `${bold("Model check")} · 2 models · real Copilot usage`)
-  assert.equal(modelCheckTitle(1, false), "Model check · 1 model · real Copilot usage")
+  assert.equal(modelCheckTitle(2, true, true), `${bold("Model check")} · 2 models · real Copilot usage`)
+  assert.equal(modelCheckTitle(1, false, false), "Model check - 1 model - real Copilot usage")
 })
 
 test("models grays NAME", () => {

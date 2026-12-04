@@ -291,6 +291,17 @@ test("each Commands page documents every registered command and its options", ()
   }
 })
 
+test("both Commands guides cover the nested selector's declared options", () => {
+  const labels = argumentLabels(path.join(repoRoot, "src", "models-select.ts"))
+  for (const language of ["EN", "ZH"]) {
+    const section = commandSections(readPage(`${language}-Commands.md`)).get("models")!
+    assert(section.includes("models select"))
+    for (const label of labels) {
+      assert(section.includes(`\`${label}\``), `${language} models select: ${label}`)
+    }
+  }
+})
+
 test("the Commands coverage check reads literal definitions and rejects shapes it cannot read", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "relay-commands-"))
   const write = (name: string, definition: string): string => {
@@ -527,36 +538,65 @@ test("auth troubleshooting sends users to a probe that reaches upstream", () => 
   }
 })
 
-// Why: Claude Code's gateway discovery keeps only Claude IDs, so the GPT slot
-// reaches /model by its own name only through a user-written modelPicker. Both
-// language guides must give the same picker, one row per slot, the non-Claude
-// row naming a model Claude Code already knows in behavesAs.
-test("Models guides give the same Claude Code picker in both languages", () => {
-  const examples = ["EN-Models.md", "ZH-Models.md"].map((name) => {
+test("both Models guides give the ordered defaults and separate selection from client setup", () => {
+  for (const name of ["EN-Models.md", "ZH-Models.md"]) {
     const page = readPage(name)
-    const snippets = [...page.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)]
-      .map((match) => JSON.parse(match[1]) as Record<string, any>)
-    const settings = snippets.find((value) => value.modelPicker)
+    assert.match(page, /^models:\r?\n  - gpt-6\.2-astra\r?\n  - claude-opus-5\.5$/m, name)
+    for (const term of ["copilot-relay models select", "copilot-relay setup", "modelPicker", "inferenceModels", "GET /v1/models"]) {
+      assert(page.includes(term), `${name} needs ${term}`)
+    }
+  }
+})
 
-    assert(settings, `${name} needs a complete model-picker settings example`)
-    assert.equal(settings.modelPicker.replaceBuiltInOptions, true)
+test("the Models and Commands guides name the default and review paging controls", () => {
+  for (const language of ["EN", "ZH"]) {
+    for (const guide of ["Models", "Commands"]) {
+      const page = `${language}-${guide}.md`
+      const body = readPage(page)
+      for (const control of ["[default]", "d", "PgUp", "PgDn"]) {
+        assert(body.includes(`\`${control}\``), `${page} must show ${control}`)
+      }
+    }
+  }
+})
 
-    const options = settings.modelPicker.options as Record<string, unknown>[]
+test("the picker example in each Models guide labels the ordered IDs without replacing their identity", () => {
+  for (const name of ["EN-Models.md", "ZH-Models.md"]) {
+    const page = readPage(name)
+    const json = page.match(/```json\r?\n([\s\S]*?)\r?\n```/)
+    assert(json, `${name}: show the generated picker fields`)
+    const example = JSON.parse(json[1])
+    assert.equal(example.model, "gpt-6.2-astra[1m]")
+    assert.deepEqual(example.modelPicker, {
+      replaceBuiltInOptions: true,
+      options: [
+        { model: "gpt-6.2-astra[1m]", label: "GPT-6.2 Astra" },
+        { model: "claude-opus-5.5[1m]", label: "Claude Opus 5.5" },
+      ],
+    })
+  }
+})
 
-    assert.deepEqual(options.map((option) => option.model), ["opus[1m]", "gpt-6.2-astra[1m]"])
-    for (const option of options.filter((entry) => entry.model !== "opus[1m]")) {
-      assert.equal(typeof option.behavesAs, "string", `${name}: ${String(option.model)} needs behavesAs`)
+test("active operational guides do not direct readers to retired client or model settings", () => {
+  for (const language of ["EN", "ZH"]) {
+    for (const guide of ["Architecture", "Internals", "How-It-Works", "Commands", "Models", "Codex", "Copilot-App", "Logging-Troubleshooting", "macOS-LaunchAgent", "Linux-systemd", "Windows-Service"]) {
+      const page = `${language}-${guide}.md`
+      assert.doesNotMatch(readPage(page), /\b(?:gptModel|opusModel|claudeSetup|codexSetup)\b/, page)
     }
 
-    assert.equal(settings.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "claude-opus-5.5[1m]")
+    const commands = readPage(`${language}-Commands.md`)
+    for (const result of ["applied", "unchanged", "manual", "overridden", "skipped", "failed"]) {
+      assert(commands.includes(`\`${result}\``), `${language} must explain ${result}`)
+    }
+  }
+})
 
-    assert.match(page, /https:\/\/code\.claude\.com\/docs\/en\/settings-reference#modelpicker/)
-    assert.doesNotMatch(page, /^models: /m)
-    assert.match(page, /^gptModel: gpt-6\.2-astra$/m)
-    return settings
-  })
-
-  assert.deepEqual(examples[0], examples[1])
+test("cache command guides show an unknown rate rather than a miss for unobserved configured models", () => {
+  for (const language of ["EN", "ZH"]) {
+    const section = commandSections(readPage(`${language}-Commands.md`)).get("cache")!
+    assert(section.includes('"route": null'), language)
+    assert(section.includes('"hitRate": null'), language)
+  }
 })
 
 test("both guides recommend a bounded auto-compact window with explicit limits", () => {
@@ -599,7 +639,7 @@ test("README stays a concise feature overview and quick start with valid Wiki li
 
   assert(body.split("\n").length <= 80)
   assert.doesNotMatch(body, /\bv\d+\.\d+\.\d+\b/, "README describes current features, not release-version requirements")
-  for (const required of ["## Features", "## Quick start", "copilot-relay auth", "copilot-relay start", "models --deep", "Wiki"]) {
+  for (const required of ["## Features", "## Quick start", "copilot-relay auth", "copilot-relay start", "copilot-relay setup", "models select", "models --deep", "Wiki"]) {
     assert(body.includes(required))
   }
 
@@ -684,7 +724,7 @@ test("both Copilot app guides give the provider settings that reach a relay rout
       "COPILOT_PROVIDER_TYPE=anthropic",
       "http://127.0.0.1:4142`",
       "claude-opus-5.5",
-      "GPT-6 Astra · Relay",
+      "GPT-6.2 Astra · Relay",
       "Claude Opus 5.5 · Relay",
       "Copilot Relay (local)",
       "/v1/chat/completions",
@@ -701,7 +741,12 @@ test("Configuration documents live model discovery and simple updates", () => {
   for (const page of ["EN-Configuration.md", "ZH-Configuration.md"]) {
     const body = readPage(page)
 
-    assert.match(body, /^opusModel: claude-opus-5\.5$/m)
+    assert.match(body, /^models:\r?\n  - gpt-6\.2-astra\r?\n  - claude-opus-5\.5$/m)
+    for (const retired of ["gptModel", "opusModel", "claudeSetup", "codexSetup"]) {
+      assert(!new RegExp(`^${retired}:`, "m").test(body), `${page} must not recommend a retired setting`)
+      assert(body.includes(`\`${retired}\``), `${page} must identify the incompatible setting ${retired}`)
+    }
+
     assert.match(body, /tool_choice/)
     assert.match(body, /^\| `claude-opus-5\.5`[^\n|]*\| 1,000,000 \| 1,000,000 \| 128,000 \|$/m)
     for (const required of [

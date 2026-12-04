@@ -39,7 +39,8 @@ import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
 import type { ProxyEnv } from "~/lib/config"
 import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
-import { getRequestReasoningEffort, getSlotModelIds, normalizeCopilotModelId, routeModelSlot, slotModelId } from "~/lib/models"
+import { terminalText } from "~/lib/terminal"
+import { getRequestReasoningEffort, getSelectedModelIds, isClaudeModelId, normalizeCopilotModelId, routeModelId } from "~/lib/models"
 import { getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
 import { getTokenCount, isSupportedTokenizer, type TokenizerModel } from "~/lib/tokenizer"
 import type { ChatCompletionChunk, ChatCompletionResponse } from "~/copilot/types"
@@ -288,7 +289,7 @@ const handleClaudeMessageRequest = async (
     return handleNativeMessages(
       config,
       { ...receivedPayload, model: upstreamModel },
-      { requestId, initiator, signal: requestSignal, headers: requestHeaders },
+      { requestId, initiator, signal: requestSignal, headers: requestHeaders, requestedModel: receivedPayload.model },
       writeEvent,
     )
   }
@@ -307,7 +308,7 @@ const handleClaudeMessageRequest = async (
   const toolNameMapper = createClaudeToolNameMapper(decisionPayload.tools, {
     ...getToolNameMapperOptionsForModel(upstreamModel),
   })
-  // An admitted upstream ID is exposed or a slot, so translation routes it to itself.
+  // Pass the admitted ID directly; translation must not route it a second time.
   const openAIPayload = translateToOpenAI(
     { ...decisionPayload, model: upstreamModel },
     undefined,
@@ -568,10 +569,12 @@ const handleClaudeMessageRequest = async (
 claudeRoutes.get("/models", (c) =>
   c.json({
     object: "list",
-    data: getSlotModelIds().map((id) => {
-      const limits = getCachedCopilotModel(c.get("config"), id)?.limits
+    data: getSelectedModelIds().map((id) => {
+      const entry = getCachedCopilotModel(c.get("config"), id)
+      const limits = entry?.limits
       return {
         id,
+        display_name: terminalText(entry?.name ?? "").trim() || id,
         object: "model",
         created: 0,
         owned_by: "github-copilot",
@@ -600,9 +603,7 @@ claudeRoutes.post("/messages", async (c) => {
     // Rejects a malformed effort control with HTTP 400 before any other work.
     getRequestReasoningEffort(claudePayload)
 
-    // One routing decision per request: the slot is chosen here and never again.
-    const slot = routeModelSlot(claudePayload.model)
-    upstreamModel = slotModelId(slot)
+    upstreamModel = routeModelId(claudePayload.model)
     const validate = () => {
       if (shouldUseNativeMessages(config, upstreamModel)) {
         validateNativeMessages(claudePayload)
@@ -612,7 +613,11 @@ claudeRoutes.post("/messages", async (c) => {
     }
 
     validateClaudeMessages(claudePayload.messages, true)
-    if (config.claudeUpstreamApi !== "auto") {
+    // Under explicit Messages policy a refreshed exact catalog ID can change the protocol.
+    // Validate common history now, but do not reject native-only controls as translated (or vice versa).
+    const requestedIsClaude = isClaudeModelId(claudePayload.model.trim())
+    const protocolMayChange = config.modelCatalog !== undefined && requestedIsClaude && !isClaudeModelId(upstreamModel)
+    if (config.claudeUpstreamApi !== "auto" && !(config.claudeUpstreamApi === "messages" && protocolMayChange)) {
       validate()
     }
 
@@ -622,9 +627,8 @@ claudeRoutes.post("/messages", async (c) => {
     throwIfRequestAborted(requestSignal, config.upstreamTimeoutMs)
     pinCopilotModelCatalog(config)
 
-    // Discovery can replace the catalog and so the slot's wire spelling; the slot itself stays. This
-    // model is the one selected, validated and executed.
-    upstreamModel = slotModelId(slot)
+    // Resolve against the admitted catalog. All inference passes receive this exact ID.
+    upstreamModel = routeModelId(claudePayload.model)
     const selection = requireCopilotEndpoint(config, upstreamModel)
 
     validate()
@@ -752,7 +756,7 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
     const claudeBeta = c.req.header("claude-beta")
     // Count the system prompt the routes send, without Claude Code's billing line.
     const claudePayload = removeBillingLine(await c.req.json<ClaudeMessagesPayload>())
-    const routedModel = slotModelId(routeModelSlot(claudePayload.model))
+    const routedModel = routeModelId(claudePayload.model)
     const nativeRoute = shouldUseNativeMessages(c.get("config"), routedModel)
     // Validate the messages as the selected route would, before reading them, so a malformed
     // message or tool definition is a 400 rather than a failed count.
@@ -804,13 +808,13 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
         )
       }
 
-      if (!hasDiscoveredTokenizer && !hasMcpTools && effectiveModelId.startsWith("claude")) {
+      if (!hasDiscoveredTokenizer && !hasMcpTools && isClaudeModelId(effectiveModelId)) {
         tokenCount.input += 346
       }
     }
 
     const multiplier =
-      !hasDiscoveredTokenizer && effectiveModelId.startsWith("claude") ? 1.15 : 1
+      !hasDiscoveredTokenizer && isClaudeModelId(effectiveModelId) ? 1.15 : 1
     const finalTokenCount = Math.round(
       (tokenCount.input + tokenCount.output) * multiplier,
     )

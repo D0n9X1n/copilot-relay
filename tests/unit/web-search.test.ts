@@ -41,6 +41,25 @@ test.after(async () => {
   await fs.rm(tempHome, { recursive: true, force: true })
 })
 
+test("retrieval selects the first eligible Responses model, independently of ordinary routing", () => {
+  const config = createConfig("https://search-order.invalid")
+  config.modelCatalog = { baseUrl: config.copilotBaseUrl, models: new Map<string, CopilotModel>([
+    ["unverified", { type: "chat" }],
+    ["embedding", { type: "embeddings" }],
+    ["claude-sonnet-5", { supportedEndpoints: ["/v1/messages"] }],
+    ["chat-only", { supportedEndpoints: ["/chat/completions"] }],
+    ["search-a", { supportedEndpoints: ["/responses"] }],
+    ["search-b", { supportedEndpoints: ["/responses"] }],
+  ]) }
+  runtimeState.modelRouting = { models: [...config.modelCatalog.models.keys()] }
+  try {
+    assert.equal(getWebSearchBackendModel(config), "search-a")
+    assert.equal(getWebSearchBackendModel({ ...config, webSearchBackend: "SEARCH-B[1m]" }), "search-b")
+  } finally {
+    delete runtimeState.modelRouting
+  }
+})
+
 test("search retrieval honors its backend capabilities without turning into ordinary chat", async () => {
   const { withRecordedTransport } = await import("../../src/lib/request-trace")
   const config = { ...createConfig("https://search-capabilities.invalid"), webSearchBackend: "future-search" }
@@ -858,7 +877,7 @@ test("every WebSearch call in a decision is returned, in order", () => {
 })
 
 test("searches past the per-turn limit are reported, not run", async () => {
-  const config = { ...createConfig("https://fixture.invalid"), modelCatalog: { baseUrl: "https://fixture.invalid", models: new Map([[getWebSearchBackendModel(createConfig("https://fixture.invalid")), { type: "embeddings" }]]) } }
+  const config = { ...createConfig("https://fixture.invalid"), modelCatalog: { baseUrl: "https://fixture.invalid", models: new Map([["gpt-6.2-astra", { type: "embeddings" }]]) } }
   const queries = Array.from({ length: maxSearchesPerTurn + 2 }, (_, index) => `q${index}`)
   const tool = { name: "WebSearch", input_schema: { type: "object" } }
   const searches = await runClaudeWebSearches(config as never, { model: "opus", max_tokens: 1, messages: [{ role: "user", content: "hi" }], tools: [tool] }, queries.map((query) => ({ query, tool })))
@@ -870,7 +889,7 @@ test("searches past the per-turn limit are reported, not run", async () => {
 })
 
 test("a WebSearch tool's max_uses lowers the searches a turn runs", async () => {
-  const config = { ...createConfig("https://fixture.invalid"), modelCatalog: { baseUrl: "https://fixture.invalid", models: new Map([[getWebSearchBackendModel(createConfig("https://fixture.invalid")), { type: "embeddings" }]]) } }
+  const config = { ...createConfig("https://fixture.invalid"), modelCatalog: { baseUrl: "https://fixture.invalid", models: new Map([["gpt-6.2-astra", { type: "embeddings" }]]) } }
   const payload = {
     model: "opus",
     max_tokens: 1,
@@ -905,7 +924,7 @@ test("a search whose text names no source still lists its sources for the client
 const serverSearch = { name: "web_search", type: "web_search_20250305", max_uses: 1 } as ClaudeTool
 const clientSearch = { name: "WebSearch", input_schema: { type: "object", properties: { query: { type: "string" } } } } as ClaudeTool
 const clientNamedSearch = { name: "web_search", description: "A client tool.", input_schema: { type: "object", properties: {} } } as ClaudeTool
-const searchConfig = () => ({ ...createConfig("https://fixture.invalid"), modelCatalog: { baseUrl: "https://fixture.invalid", models: new Map([[getWebSearchBackendModel(createConfig("https://fixture.invalid")), { type: "embeddings" }]]) } })
+const searchConfig = () => ({ ...createConfig("https://fixture.invalid"), modelCatalog: { baseUrl: "https://fixture.invalid", models: new Map([["gpt-6.2-astra", { type: "embeddings" }]]) } })
 
 test("a call resolves to the declared tool it names, and only a search tool is a search", () => {
   const resolver = createWebSearchResolver([clientSearch, clientNamedSearch])

@@ -178,7 +178,7 @@ lockfile 一致。`candidates` 只运行一次 `npm ci` 和 build，禁用脚本
 全部 **Node 22/26 × Linux/macOS/Windows** 腿执行源码 typecheck/unit/integration/build，
 并下载同一候选。`scripts/package-smoke.mjs` 检查校验和及包名/版本，然后在隔离 home
 中仅运行打包后的 JavaScript，生产依赖来自该腿的 lockfile 安装。它通过有网络守卫的
-本地 mock 验证 help、运行版本、动态 tokenizer（`start` 在服务监听前加载它）和两条翻译模型路由，不调用真实 Copilot
+本地 mock 验证 help、运行版本、动态 tokenizer（`start` 在服务监听前加载它）和两条翻译模型路由。它还检查包内模板的有序默认列表，断言启动只探测第一项，并比较运行前后的隔离客户端配置。测试不调用真实 Copilot
 或已安装 relay，只清理自己创建的子进程、socket 和临时文件。
 
 发布 job 验证并发布已经过关的 tarball 字节，禁用脚本，不在发布时重建或重写版本。
@@ -257,10 +257,7 @@ wiki 曾经是一个独立仓库，在 PR 的视野之外。#21 在 v0.2.3 改�
 
 ### README 截图
 
-README 展示 `.github/assets/models.svg`，这是根据真实的 `copilot-relay models` 输出绘制的终端窗口。
-`npm run screenshot` 会重新生成它：在一个临时主目录中，强制 24 位色、拒绝一切外部连接，用 `src/` 中的
-CLI 对着一个带 Copilot 价格的替身目录运行，再把带颜色的输出画成 SVG。凡是改变 `models` 输出的改动，
-都要在同一次改动里重新生成它，让图片与实际输出一致。
+`npm run screenshot` 使用固定的合成目录及 `copilot-relay models` 使用的同一套表格和选择提示渲染函数，生成 `.github/assets/models.svg`。不启动 CLI，不读取凭据，也不联网。价格与窗口均为示例，并非实时报价。修改列表输出时请同步重新生成图片。
 
 ### 验证一次 wiki 变更
 

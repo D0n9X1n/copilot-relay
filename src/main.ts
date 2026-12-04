@@ -25,4 +25,12 @@ const main = defineCommand({
   subCommands: { auth, cache, models, replay, restart, setup, start, status, stop, usage, completion },
 })
 
-await runMain(main, { showUsage: showHelp })
+// A search accepts arbitrary words. Only this leading pair selects the editing command; handing
+// both the parent and a subcommand to citty would run the listing after the editor returns.
+const rawArgs = process.argv.slice(2)
+if (rawArgs[0] === "models" && rawArgs[1] === "select") {
+  const { modelsSelect } = await import("./models-select")
+  await runMain(modelsSelect, { rawArgs: rawArgs.slice(2), showUsage: showHelp })
+} else {
+  await runMain(main, { rawArgs, showUsage: showHelp })
+}

@@ -213,15 +213,12 @@ export const readFileSnapshot = async (filePath: string): Promise<FileSnapshot> 
   }
 }
 
-const assertUnchanged = async (expected: FileSnapshot): Promise<void> => {
-  const current = await readFileSnapshot(expected.requestedPath)
+export const sameFileSnapshot = (left: FileSnapshot, right: FileSnapshot): boolean =>
+  left.resolvedPath === right.resolvedPath && left.raw === right.raw && left.mode === right.mode
+  && sameIdentity(left.identity, right.identity)
 
-  if (
-    current.resolvedPath !== expected.resolvedPath
-    || current.raw !== expected.raw
-    || current.mode !== expected.mode
-    || !sameIdentity(current.identity, expected.identity)
-  ) {
+export const assertFileSnapshotUnchanged = async (expected: FileSnapshot): Promise<void> => {
+  if (!sameFileSnapshot(expected, await readFileSnapshot(expected.requestedPath))) {
     throw new FileConflictError()
   }
 }
@@ -238,10 +235,10 @@ const publish = async (
 ): Promise<void> => {
   // Checked first, again after creating the directory, and again once the temporary file is
   // written and closed, so the last check sits directly before the link or rename that publishes.
-  await assertUnchanged(snapshot)
+  await assertFileSnapshotUnchanged(snapshot)
   const directory = path.dirname(snapshot.resolvedPath)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  await assertUnchanged(snapshot)
+  await assertFileSnapshotUnchanged(snapshot)
 
   // Same directory as the target, so the rename stays on one filesystem and is atomic.
   const temporaryPath = path.join(
@@ -263,7 +260,7 @@ const publish = async (
       await handle.close()
     }
 
-    await assertUnchanged(snapshot)
+    await assertFileSnapshotUnchanged(snapshot)
     if (snapshot.raw === null) {
       // link publishes complete bytes exclusively; rename would overwrite a file
       // created by someone else after our last absence check.
