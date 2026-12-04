@@ -47,7 +47,9 @@ the same either way, and `--json` output is never styled.
 | `replay` | Replays a debug capture offline | Nothing |
 | `completion` | Prints a shell completion script | Nothing |
 
-`start`, `restart`, `stop`, `auth` and ordinary `models` may create `config.yaml` or append missing defaults. An invalid document is not rewritten. `models select` and `setup` read a snapshot before review and save only the confirmed selection. `status`, `usage`, `cache` and `completion --models` read configuration without materializing it. `replay` and `completion <SHELL>` do not read it.
+`auth`, `stop`, `status`, ordinary `models`, `cache`, `usage` and `completion --models` can read `config.yaml` but do not rewrite it. If the file uses a supported older format, they interpret it in memory. `replay` and `completion <SHELL>` do not read the file.
+
+`start` and `restart` can create the file or fill in missing defaults. They back up a valid legacy file before converting it, as does a confirmed save in `models select` or `setup`. Merely opening or cancelling a review does neither. An invalid document is not rewritten. For backup and restore, see [Configuration](EN-Configuration.md).
 
 ## `start`
 
@@ -190,7 +192,9 @@ Config
     on restart; the rest hot-reload.
 ```
 
-For each target, `status` compares the last applied ordered selection with the current one: `current`, `stale` or `unknown`. This advisory does not inspect a live picker, test the model, or change the exit code.
+Each time you run `status`, it checks the settings files for the clients you picked in setup and lists the other clients separately. “Changed since setup” compares the file with **this client’s** last verified setup. Any byte can differ, even whitespace. For example, setting up just the Codex app can refresh a catalog shared with Codex CLI; the CLI then correctly shows a change. This does not mean someone edited the file or the client is broken. For a GUI that needs an import or a manual step, a prepared file or instructions do not prove the app used them. To confirm that, reopen the app and check its model picker.
+
+`status --json` keeps the `setup` advisory: `current`, `stale` and `unknown` compare the recorded model list with the current selection. The additional `clientSetup` field reports the client choices and setup evidence. Older setup history is not proof that you chose a client. Neither advisory changes the exit codes below.
 
 | Exit | Meaning |
 | --- | --- |
@@ -235,16 +239,16 @@ copilot-relay setup claude-code-cli codex-app
 copilot-relay setup codex-cli --force   # even if Codex has not run here
 ```
 
-`[TARGETS]` accepts `claude-code-cli`, `claude-code-app`, `codex-cli`, `codex-app`, `copilot-cli` and `copilot-app`. Explicit targets authorize those clients only. Without targets or `--yes`, a terminal review requires confirmation; a noninteractive invocation refuses to apply. `--yes` applies the configured selection without a prompt or device login. Name targets to limit scope; `setup --yes` authorizes applying to all targets. `--force` permits setup before an eligible client has run; it is not blanket consent. Setup starts no listener.
+`[TARGETS]` accepts `claude-code-cli`, `claude-code-app`, `codex-cli`, `codex-app`, `copilot-cli` and `copilot-app`. Explicit targets authorize those clients only. Without targets or `--yes`, a terminal review requires confirmation; a noninteractive invocation refuses to apply. `--yes` applies the configured selection without a prompt or device login. Name targets to limit scope; `setup --yes` authorizes applying to all targets. `--force` permits setup before an eligible client has run; it does not install a client or authorize other targets. Setup starts no listener.
 
 | Target | Settings affected |
 | --- | --- |
 | Claude Code CLI | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`): relay connection and `modelPicker`, with catalog labels on the eligible IDs. |
-| Claude desktop | `manual`: setup gives public third-party gateway fields to apply in the client or via MDM. Only compatible Claude identities can appear in `inferenceModels`; no private profile write or invented vendor ID. Reopen the app to verify. |
+| Claude Desktop | `manual: Ready to import` means a private gateway import file is ready, not that Desktop has loaded it. Follow the [Claude Desktop instructions](EN-Models.md); setup does not edit the app’s private profile. |
 | Codex CLI/app | Shared `$CODEX_HOME/config.toml` (default `~/.codex`) and `~/.copilot-relay/codex-models.json`, written once for both. See [Codex](EN-Codex.md). |
 | Copilot CLI/app | CLI provider settings are separate from the app. Existing BYOK app providers discover the selected list via `GET /v1/models`; add the provider in the app if needed. See [Copilot app and CLI](EN-Copilot-App.md). |
 
-Read each target’s result: `applied` means settings were written; `unchanged` means they already matched; `manual` means follow the instructions in the client; `overridden` means another setting takes precedence; `skipped` means the target was not applied (check installation and supported endpoints); `failed` means the operation could not complete safely. Check the detail for excluded models and any partial writes before retrying. Unrelated providers are not replaced. A settings check is not a test of a running picker.
+Read each target’s result: `applied` means settings were written; `unchanged` means they already matched; `manual` means follow the instructions in the client; `overridden` means another setting takes precedence; `skipped` means the target was not applied (check the detected profile and supported endpoints); `failed` means the operation could not complete safely. After **Save and apply**, read the action and follow the Wiki link for that client. Use `--details` for file paths, exact overrides, excluded model IDs or a partial-write diagnostic; inspect files before retrying. The two Codex targets share a result when their path and outcome match. See the [client instructions](EN-Models.md). Unrelated providers are not replaced. A settings check is not a test of a running picker.
 
 Setup exits `1` for invalid input, config, authentication or catalog errors; `2` for a failed target or receipt; otherwise `0`. A zero exit is not proof that a `manual` or `skipped` target was applied.
 
@@ -277,8 +281,7 @@ reports only a multiplier, or `–`. A price is colored by its output price on a
 scale over the priced rows shown: the cheapest paid price is green, the dearest red,
 those between amber and orange, and a free one (`$0/$0`) green; a multiplier, or a
 listing with nothing to compare, is not colored. Orange needs a 256-color terminal;
-on 16 colors the scale is three bands, green, yellow and red. The ID a config key
-names is bold. A window of at least 1M is marked `[1m]`, the ID
+on 16 colors the scale is three bands, green, yellow and red. Selected IDs are green; SELECTED shows their order in plain text too. A window of at least 1M is marked `[1m]`, the ID
 suffix Claude Code reads as a 1M model. SELECTED marks selection order and default. `--all` includes non-chat entries with a `!` reason in NOTE. A long note appears below its row so the ID and reason are not truncated.
 COST and CONTEXT are right-aligned. Without Unicode the marks are ASCII: `<` for `◀`, `x` for
 `×` and `-` for `–`. The listing does not verify that a model works. The token-cache notices go to stderr, so stdout holds only the answer.
@@ -321,9 +324,9 @@ and thinking effort" in [Configuration](EN-Configuration.md).
 
 ### `models select [ids...]`
 
-`[IDS]` are exact catalog IDs, default first. Without a terminal, supply at least one: `copilot-relay models select gpt-6.2-astra claude-opus-5.5` replaces the relay selection but writes **no client**. `--apply` also applies it to supported clients; to limit the scope, save only and run `setup` with named targets instead. Selection requires a usable catalog and cached credentials when unattended. Unavailable or duplicate IDs fail before any settings change.
+`[IDS]` are exact catalog IDs, default first. Without a terminal, supply at least one: `copilot-relay models select gpt-6.2-astra claude-opus-5.5` replaces the relay selection but writes **no client**. `--apply` also applies it to supported clients (`--details` adds setup diagnostics after apply); to limit the scope, save only and run `setup` with named targets instead. Selection requires a usable catalog and cached credentials when unattended. Unavailable or duplicate IDs fail before any settings change.
 
-In a terminal, use Up/Down to move, Space to toggle and `/` to filter; filtering does not drop earlier picks. `[default]` marks the first model. Focus another checked row and press `d` to make it the default; both stay checked. Enter reviews the order, additions/removals and per-client plan. Use `PgUp` and `PgDn` to read client details that do not fit on screen. If the previous default was removed and several picks remain, choose a new default. Choose **Save only**, **Save and apply**, **Back** or **Choose clients**. Ctrl+C cancels before saving. Setup uses the same review. Exit `1` for invalid input/auth/catalog or a save conflict; `2` for a failed client apply or receipt after saving. Inspect each target before retrying.
+In a terminal, use Up/Down to move, Space to toggle and `/` to filter; filtering does not drop earlier picks. `>` marks keyboard focus, not selection. `[x]` is selected (green when styled); `[ ]` is not. `[default]` marks the first model. Focus another checked row and press `d` to make it the default; both stay checked. Enter reviews the order, additions/removals and per-client plan. Use `PgUp` and `PgDn` to read client details that do not fit on screen. If the previous default was removed and several picks remain, choose a new default. Choose **Save only**, **Save and apply**, **Back** or **Choose clients**. Ctrl+C cancels before saving. Setup uses the same review. Exit `1` for invalid input/auth/catalog or a save conflict; `2` for a failed client apply or receipt after saving. Inspect each target before retrying.
 
 ## `usage`
 

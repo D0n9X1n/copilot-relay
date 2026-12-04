@@ -875,6 +875,9 @@ test("an empty window says there is no data and where the data would come from",
     `The report reads upstream completion entries in ${homeRelative(paths.logsDir)},`,
     "written at logLevel info or debug and kept for logRetentionDays.",
   ])
+  const colored = renderCacheReport(rows, options, true)
+  assert.equal(colored[0], '\u001b[1mNo prompt-cache data\u001b[22m in the last 24 h, models matching "opus".')
+  assert.equal(colored[2], "\u001b[3mwritten at logLevel info or debug and kept for logRetentionDays.\u001b[23m")
 })
 
 test("a C-locale cache heading uses printable ASCII between the title, window and goal", async () => {

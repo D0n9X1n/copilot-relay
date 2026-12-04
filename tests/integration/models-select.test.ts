@@ -1,14 +1,108 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
+import { stripVTControlCharacters } from "node:util"
 
 import { displayWidth } from "../../src/lib/terminal"
 import { testHomeEnv } from "../fixtures/test-home.mjs"
 import { replyJson, startFakeGitHub } from "../fixtures/network"
+
+test("only reopened prepared files carry private proof, even for an import still awaiting the user", async (t) => {
+  const { readFileSnapshot } = await import("../../src/lib/atomic-file")
+  const { prepareFiles, verifiedFiles } = await import("../../src/lib/setup-files")
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "prepared-proof-"))
+  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  const file = path.join(home, "import.json")
+  const content = '{"label":"測試","credential":"private"}\r\n'
+  const snapshot = await readFileSnapshot(file)
+  const plan = prepareFiles(file, [{ snapshot, content, ownerOnly: true }], { status: "manual" })
+  assert.deepEqual(verifiedFiles(plan), [])
+  const result = await plan.apply()
+  assert.equal(result.status, "manual")
+  const digest = createHash("sha256").update(content, "utf8").digest("hex")
+  assert.deepEqual(verifiedFiles(result), [{ requestedPath: file, resolvedPath: await fs.realpath(file), digest, ownerOnly: true }])
+  assert.doesNotMatch(JSON.stringify(result), /private|digest|ownerOnly|requestedPath|resolvedPath/)
+  await fs.writeFile(file, "unverified bytes")
+  const conflict = await plan.apply()
+  assert.equal(conflict.status, "failed")
+  assert.deepEqual(verifiedFiles(conflict), [])
+})
+
+test("verification of a published import cannot repair a changed file or attach proof to its preview", async (t) => {
+  const { readFileSnapshot } = await import("../../src/lib/atomic-file")
+  const { verifySetupFiles, verifiedFiles } = await import("../../src/lib/setup-files")
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "import-proof-"))
+  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  const pathName = path.join(home, "import.json")
+  const content = '{"private":"intended"}'
+  const snapshot = await readFileSnapshot(pathName)
+  const outcome = { status: "manual", path: pathName } as const
+  const verify = () => verifySetupFiles(outcome, [{ snapshot, content, ownerOnly: true }])
+  await fs.writeFile(pathName, "unexpected", { mode: 0o600 })
+  await assert.rejects(verify, /changed/i)
+  assert.equal(await fs.readFile(pathName, "utf8"), "unexpected")
+  await fs.writeFile(pathName, content)
+  if (process.platform !== "win32") {
+    await fs.chmod(pathName, 0o644)
+    await assert.rejects(verify, /changed/i)
+    assert.equal((await fs.stat(pathName)).mode & 0o777, 0o644)
+    await fs.chmod(pathName, 0o600)
+  }
+
+  const verified = await verify()
+  assert.equal(verified.status, "manual")
+  assert.deepEqual(verifiedFiles(outcome), [])
+  assert.equal(verifiedFiles(verified)[0]?.digest, createHash("sha256").update(content).digest("hex"))
+})
+
+test("a lossy UTF-8 read cannot certify bytes that differ from the intended content", async (t) => {
+  const { readFileSnapshot } = await import("../../src/lib/atomic-file")
+  const { verifySetupFiles, verifiedFiles } = await import("../../src/lib/setup-files")
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "proof-encoding-"))
+  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  const file = path.join(home, "config.toml")
+  const snapshot = await readFileSnapshot(file)
+  const content = "# �\n"
+  const outcome = { status: "unchanged", path: file } as const
+  const verify = () => verifySetupFiles(outcome, [{ snapshot, content }])
+  await fs.writeFile(file, Buffer.from([35, 32, 255, 10]))
+  await assert.rejects(verify)
+  assert.deepEqual(verifiedFiles(outcome), [])
+  await fs.writeFile(file, content)
+  const exact = await verify()
+  assert.equal(exact.status, "unchanged")
+  assert.equal(verifiedFiles(exact)[0]?.digest, createHash("sha256").update(content).digest("hex"))
+})
+
+test("applied and unchanged Codex outcomes retain both verified files when a model was omitted", async () => {
+  const { readSelectionDocument } = await import("../../src/lib/app-config")
+  const { applyClientSetup, planClientSetup } = await import("../../src/lib/client-setup")
+  const { verifiedFiles } = await import("../../src/lib/setup-files")
+  const { paths } = await import("../../src/lib/paths")
+  const { config } = await readSelectionDocument()
+  const appConfig = { ...config, models: ["eligible", "omitted"], apiKey: secret }
+  const catalog = { baseUrl: config.copilotBaseUrl, models: new Map([["eligible", { supportedEndpoints: ["/responses"] }]]) }
+  for (const status of ["applied", "unchanged"]) {
+    const plan = await planClientSetup(["codex-cli", "codex-app"], { appConfig, baseUrl: "http://127.0.0.1:4142", catalog, force: true })
+    assert.deepEqual(plan.rows.map(verifiedFiles), [[], []])
+    const outcomes = await applyClientSetup(plan)
+    const files = [paths.codexCatalogPath, path.join(process.env.CODEX_HOME!, "config.toml")]
+    const expected = await Promise.all(files.map(async (file) => ({
+      requestedPath: file, resolvedPath: await fs.realpath(file), digest: createHash("sha256").update(await fs.readFile(file)).digest("hex"), ownerOnly: file !== paths.codexCatalogPath,
+    })))
+    for (const row of outcomes) {
+      assert.equal(row.status, status)
+      assert.deepEqual(row.omittedModels, ["omitted"])
+      assert.deepEqual(verifiedFiles(row), expected)
+      assert.doesNotMatch(JSON.stringify(row), /requestedPath|resolvedPath|digest|ownerOnly|test-private-api-key/)
+    }
+  }
+})
 
 const cwd = fileURLToPath(new URL("../../", import.meta.url))
 const secret = "test-private-api-key"
@@ -43,14 +137,15 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
   })
   t.after(() => catalog.close())
   const config = path.join(dir, "config.yaml")
-  const original = `# keep this comment\ncopilotBaseUrl: ${catalog.origin}/fixture\napiKey: ${secret}\nmodels:\n  - alpha\n  - beta\n`
+  // Status checks only a port owned by this fixture, never a developer's listening relay.
+  const original = `# keep this comment\nport: ${new URL(catalog.origin).port}\ncopilotBaseUrl: ${catalog.origin}/fixture\napiKey: ${secret}\nmodels:\n  - alpha\n  - beta\n`
   if (!options.fresh) {
     await fs.writeFile(config, original)
   }
 
   await fs.writeFile(path.join(dir, "github_token"), options.signIn ? "" : token)
   await fs.writeFile(path.join(dir, "copilot_token.json"), JSON.stringify({ token, refreshedAt: Date.now(), refreshIn: 3600 }))
-  const run = async (args: string[], steps?: Array<[string, string, string?]>, size = [24, 80]) => {
+  const run = async (args: string[], steps?: Array<[string, string, string?]>, size = [24, 80], color = false, codexHome = path.dirname(client)) => {
     const script = `
       import { redirectGitHubTo, refuseExternalConnections } from "./tests/fixtures/network.ts";
       redirectGitHubTo(${JSON.stringify(github.origin)});
@@ -73,7 +168,7 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
     const result = await new Promise<{ code: number; output: string }>((resolve, reject) => {
       const child = execFile(launcher[0], launcher.slice(1), {
         cwd, timeout: 15_000,
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: os.tmpdir(), TMP: os.tmpdir(), TEMP: os.tmpdir(), TSX_DISABLE_CACHE: "1", ...testHomeEnv(home), CODEX_HOME: path.dirname(client), NO_COLOR: "1", LANG: "C", LC_ALL: "C" },
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: os.tmpdir(), TMP: os.tmpdir(), TEMP: os.tmpdir(), TSX_DISABLE_CACHE: "1", ...testHomeEnv(home), CODEX_HOME: codexHome, TERM: "xterm-256color", ...(!color && { NO_COLOR: "" }), LANG: "C", LC_ALL: "C" },
       }, (error, stdout, stderr) => {
         if (error && typeof error.code !== "number") {
           reject(error)
@@ -120,12 +215,28 @@ test("--apply saves the explicit order, applies eligible clients and records onl
   assert.equal(result.code, 0, result.output)
   assert.match(result.output, /Default: beta/)
   assert.match(result.output, /Reordered: yes/)
-  assert.match(result.output, /copilot-app +! manual/)
+  assert.match(result.output, /GitHub Copilot app +! manual/)
   assert.match(result.output, /^[\x09\x0a\x0d\x20-\x7e]*$/, "ASCII fixture output stays ASCII in a C locale without color")
   assert.match(await fs.readFile(f.client, "utf8"), /model = "beta"/)
   const receipts = await fs.readdir(path.join(f.home, ".copilot-relay", "setup-receipts"))
   assert.ok(receipts.includes("codex-cli.json"))
   assert.ok(!receipts.includes("copilot-app.json"))
+})
+
+test("a damaged client choice blocks apply without guessing, but does not block saving models alone", async (t) => {
+  const f = await fixture(t)
+  const picks = path.join(f.home, ".copilot-relay", "client-picks.json")
+  const invalid = '{"targets":"test-private-api-key"}'
+  await fs.writeFile(picks, invalid)
+  const apply = await f.run(["setup", "codex-cli"])
+  assert.equal(apply.code, 1, apply.output)
+  assert.match(apply.output, /saved client choice/i)
+  assert.equal(await fs.readFile(f.client, "utf8"), f.originalClient)
+  const save = await f.run(["models", "select", "gamma"])
+  assert.equal(save.code, 0, save.output)
+  assert.match(save.output, /Client settings unchanged/)
+  assert.equal(await fs.readFile(picks, "utf8"), invalid)
+  assert.equal(await fs.readFile(f.client, "utf8"), f.originalClient)
 })
 
 test("a failed catalog cannot apply a client or change the selection", async (t) => {
@@ -166,15 +277,135 @@ test("unattended setup --yes reports missing authentication without device login
   assert.deepEqual(f.catalog.requests, [])
 })
 
+test("confirmed named choices include failed, skipped and manual clients without replacing other picks", async (t) => {
+  const f = await fixture(t)
+  const picks = path.join(f.home, ".copilot-relay", "client-picks.json")
+  const pending = await f.run(["setup", "copilot-app", "copilot-cli"])
+  assert.equal(pending.code, 0, pending.output)
+  assert.deepEqual(JSON.parse(await fs.readFile(picks, "utf8")).targets, ["copilot-cli", "copilot-app"])
+  await fs.writeFile(f.client, "[not valid TOML")
+  const failed = await f.run(["setup", "codex-cli", "--yes"])
+  assert.equal(failed.code, 2, failed.output)
+  assert.match(failed.output, /Codex CLI.*failed/)
+  assert.deepEqual(JSON.parse(await fs.readFile(picks, "utf8")).targets, ["codex-cli", "copilot-cli", "copilot-app"])
+  const verifications = path.join(path.dirname(picks), "client-verifications")
+  assert.deepEqual((await fs.readdir(verifications)).sort(), ["codex-cli.json", "copilot-app.json", "copilot-cli.json"])
+  const metadata = async () => Promise.all([picks, ...["codex-cli", "copilot-cli", "copilot-app"].map((id) => path.join(verifications, `${id}.json`))].map(async (file) => ({
+    content: await fs.readFile(file, "utf8"), modified: (await fs.stat(file, { bigint: true })).mtimeNs,
+  })))
+  const before = await metadata()
+  const save = await f.run(["models", "select", "gamma"])
+  assert.equal(save.code, 0, save.output)
+  if (process.platform !== "win32") {
+    const cancelled = await f.run(["setup", "codex-cli"], [["Save and apply", "\u0003"]])
+    assert.match(cancelled.output, /Cancelled/)
+  }
+
+  assert.deepEqual(await metadata(), before)
+})
+
+test("whole review starts from the saved picks and an empty confirmation stays empty", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  const picks = path.join(f.home, ".copilot-relay", "client-picks.json")
+  const named = await f.run(["setup", "codex-cli", "--yes"])
+  assert.equal(named.code, 0, named.output)
+  const before = await fs.readFile(f.client)
+  const down = "\u001b[B"
+  const openChoices: Array<[string, string]> = [["Enter: review", "\r"], ["Save and apply", down.repeat(2) + "\r"]]
+  const confirmed = await f.run(["setup"], [...openChoices, ["Space: toggle", down.repeat(2) + " \r"], ["Save and apply", "\r"]])
+  assert.equal(confirmed.code, 0, confirmed.output)
+  assert.match(confirmed.output, /\[ \] claude-code-cli/)
+  assert.match(confirmed.output, /\[x\] codex-cli/)
+  assert.doesNotMatch(confirmed.output, /\[x\] codex-app/)
+  assert.deepEqual(JSON.parse(await fs.readFile(picks, "utf8")).targets, [])
+  assert.deepEqual(await fs.readFile(f.client), before)
+  const reopened = await f.run(["setup"], [...openChoices, ["Space: toggle", "\u0003"]])
+  assert.equal(reopened.code, 0, reopened.output)
+  assert.doesNotMatch(reopened.output.slice(reopened.output.lastIndexOf("Choose clients")), /\[x\]/)
+  const limited = await f.run(["setup", "codex-cli"], [["Save and apply", down.repeat(2) + "\r"], ["Space: toggle", "\u0003"]])
+  assert.equal(limited.code, 0, limited.output)
+  assert.match(limited.output, /\[x\] codex-cli/)
+  assert.deepEqual(JSON.parse(await fs.readFile(picks, "utf8")).targets, [])
+})
+
+test("status rechecks both shared Codex files against confirmed setup without changing historical setup JSON", async (t) => {
+  const f = await fixture(t)
+  await fs.unlink(f.client)
+  const applied = await f.run(["setup", "codex-cli", "codex-app"])
+  assert.equal(applied.code, 0, applied.output)
+  const status = async (codexHome?: string) => {
+    const result = await f.run(["status", "--json"], undefined, undefined, false, codexHome)
+    assert.equal(result.code, 1, result.output)
+    assert.doesNotMatch(result.output, /requestedPath|resolvedPath|ownerOnly|digest|fixture-rotated-key/)
+    const { setup, clientSetup } = JSON.parse(result.output)
+    assert.deepEqual(setup, {
+      "claude-code-cli": "unknown", "claude-code-app": "unknown", "codex-cli": "current", "codex-app": "current", "copilot-cli": "unknown", "copilot-app": "unknown",
+    })
+    assert.deepEqual(clientSetup.picked.map((row: { target: string }) => row.target), ["codex-cli", "codex-app"])
+    return clientSetup.picked.map((row: { state: string }) => row.state)
+  }
+
+  assert.deepEqual(await status(), ["match", "match"])
+  const newProfile = path.join(f.home, "different-codex")
+  await fs.mkdir(newProfile)
+  await fs.copyFile(f.client, path.join(newProfile, "config.toml"))
+  assert.deepEqual(await status(newProfile), ["profile-changed", "profile-changed"])
+  const contents = await fs.readFile(f.client)
+  await fs.appendFile(f.client, "# user edit\n")
+  assert.deepEqual(await status(), ["changed", "changed"])
+  await fs.writeFile(f.client, contents)
+  if (process.platform !== "win32") {
+    await fs.chmod(f.client, 0o644)
+    assert.deepEqual(await status(), ["changed", "changed"])
+    await fs.chmod(f.client, 0o600)
+  }
+
+  await fs.writeFile(f.config, f.original.replace(secret, "fixture-rotated-key"))
+  assert.deepEqual(await status(), ["selection-changed", "selection-changed"])
+  await fs.writeFile(f.config, f.original)
+  await fs.unlink(path.join(f.home, ".copilot-relay", "codex-models.json"))
+  assert.deepEqual(await status(), ["missing", "missing"])
+  assert.equal(f.catalog.requests.length, 1, "status does not fetch models or probe a relay")
+})
+
+test("explicit unattended whole apply authorizes all targets after a narrower setup", async (t) => {
+  const f = await fixture(t)
+  const picks = path.join(f.home, ".copilot-relay", "client-picks.json")
+  for (const command of [["setup", "--yes"], ["models", "select", "gamma", "--apply"]]) {
+    await fs.rm(picks, { force: true })
+    const named = await f.run(["setup", "codex-cli"])
+    assert.equal(named.code, 0, named.output)
+    const all = await f.run(command)
+    assert.equal(all.code, 0, all.output)
+    assert.deepEqual(JSON.parse(await fs.readFile(picks, "utf8")).targets, ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app", "copilot-cli", "copilot-app"])
+  }
+})
+
+test("a failed proof write reports partial success and still records independent client results and history", async (t) => {
+  const f = await fixture(t)
+  await fs.unlink(f.client)
+  const dir = path.join(f.home, ".copilot-relay")
+  const proofs = path.join(dir, "client-verifications")
+  await fs.mkdir(path.join(proofs, "codex-cli.json"), { recursive: true })
+  const result = await f.run(["setup", "codex-cli", "codex-app"])
+  assert.equal(result.code, 2, result.output)
+  assert.match(result.output, /Codex CLI and app +ok applied/)
+  assert.match(result.output, /could not record.*codex-cli/i)
+  assert.match(await fs.readFile(f.client, "utf8"), /model = "alpha"/)
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, "client-picks.json"), "utf8")).targets, ["codex-cli", "codex-app"])
+  assert.deepEqual((await fs.readdir(path.join(dir, "setup-receipts"))).sort(), ["codex-app.json", "codex-cli.json"])
+  assert.ok((await fs.stat(path.join(proofs, "codex-app.json"))).isFile())
+})
+
 test("setup applies only the named target and reports verified results", async (t) => {
   const f = await fixture(t)
   const first = await f.run(["setup", "codex-cli"])
   assert.equal(first.code, 0, first.output)
-  assert.match(first.output, /codex-cli +(?:ok|✓) applied/)
+  assert.match(first.output, /Codex CLI +(?:ok|✓) applied/)
   assert.match(await fs.readFile(f.client, "utf8"), /alpha/)
   const second = await f.run(["setup", "codex-cli", "--yes"])
   assert.equal(second.code, 0, second.output)
-  assert.match(second.output, /codex-cli +(?:ok|✓) unchanged/)
+  assert.match(second.output, /Codex CLI +(?:ok|✓) unchanged/)
 })
 
 test("real terminal selection filters, reviews, goes back and saves only once", { skip: process.platform === "win32" }, async (t) => {
@@ -226,6 +457,17 @@ test("a config edit while the keyboard preview is open prevents all client write
   assert.equal(await fs.readFile(f.client, "utf8"), f.originalClient)
 })
 
+test("a changed client choice at confirmation is not overwritten or applied to another set", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  const picks = path.join(f.home, ".copilot-relay", "client-picks.json")
+  const result = await f.run(["models", "select", "gamma", "--apply"], [["Enter: review", "\r"], ["Save and apply", "\r", picks]])
+  assert.equal(result.code, 1, result.output)
+  assert.match(result.output, /changed since/i)
+  assert.equal(await fs.readFile(picks, "utf8"), "# concurrent edit\n")
+  assert.equal(await fs.readFile(f.client, "utf8"), f.originalClient)
+  assert.equal(await fs.readFile(f.config, "utf8"), f.original)
+})
+
 test("untargeted interactive setup starts at the picker even when auth already created config.yaml", { skip: process.platform === "win32" }, async (t) => {
   const f = await fixture(t)
   const result = await f.run(["setup"], [["Ctrl-C: cancel", "\u0003"]])
@@ -268,6 +510,7 @@ for (const [height, width] of [[24, 80], [14, 40]]) {
       assert.match(visible, /Save only/)
       assert.match(visible, /Save and apply/)
       assert.match(visible, /Back/)
+      assert.match(visible, /Choose clients/)
       assert.match(visible, /^[\x20-\x7e\n]*$/)
       const body = visible.split("\n").slice(7)
       details.push(body.slice(0, body.findIndex((line) => /[ >]Save only/.test(line))).join(""))
@@ -323,4 +566,95 @@ test("when the full consent summary cannot fit, Enter cannot apply unseen change
   assert.doesNotMatch(result.output, /Model selection saved/)
   assert.equal(await fs.readFile(f.client, "utf8"), f.originalClient)
   assert.equal(await fs.readFile(f.config, "utf8"), f.original)
+})
+
+test("terminal color distinguishes checks from focus throughout selection and review", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  const down = "\u001b[B"
+  const steps: Array<[string, string]> = [
+    ["Enter: review", " " + down + down], ["> [ ] Gamma", "\r"],
+    ["Save and apply", down.repeat(3) + "\r"], ["Space: toggle", " "],
+    ["> [ ] claude-code-cli", "\u0003"],
+  ]
+  const size = [14, 40]
+  const plain = await f.run(["models", "select"], steps, size)
+  const styled = await f.run(["models", "select"], steps, size, true)
+  assert.equal(plain.code, 0, plain.output)
+  assert.equal(styled.code, 0, styled.output)
+  assert.doesNotMatch(plain.output, /\u001b\[[\d;]*m/)
+  assert.equal(stripVTControlCharacters(styled.output), stripVTControlCharacters(plain.output))
+  assert.match(styled.output, /> \u001b\[32m\[x\] \[default\] Twins \(alpha\)\u001b\[0m/)
+  assert.match(styled.output, /> \[ \] Gamma/)
+  assert.match(styled.output, /\u001b\[1mReview model selection\u001b\[22m/)
+  assert.match(styled.output, /\u001b\[33mRemoved: alpha\u001b\[0m/)
+  assert.match(styled.output, /\u001b\[1m[^\r\n]*Save only/)
+  assert.match(styled.output, /\u001b\[3mCtrl-C: cancel\u001b\[23m/)
+  assert.match(styled.output, /\u001b\[1mChoose clients\u001b\[22m/)
+  assert.match(styled.output, /> \u001b\[32m\[x\] claude-code-cli\u001b\[0m/)
+  assert.match(styled.output, /> \[ \] claude-code-cli/)
+  assert.equal(await fs.readFile(f.config, "utf8"), f.original)
+  assert.equal(await fs.readFile(f.client, "utf8"), f.originalClient)
+})
+
+test("apply reports shared Codex results once and reserves override diagnostics for --details", async (t) => {
+  const f = await fixture(t)
+  const claude = path.join(f.home, ".claude")
+  await fs.mkdir(claude)
+  await fs.writeFile(path.join(claude, "settings.json"), JSON.stringify({ env: { ANTHROPIC_MODEL: "another-model" } }))
+  const args = ["models", "select", "gamma", "beta", "--apply"]
+  const compact = await f.run(args, undefined, undefined, true)
+  assert.equal(compact.code, 0, compact.output)
+  assert.match(compact.output, /Codex CLI and app +ok applied/)
+  assert.equal(compact.output.match(/ok applied/g)?.length, 1)
+  assert.match(compact.output, /Claude Code CLI +! overridden/)
+  assert.match(compact.output, /Copilot CLI +- skipped/)
+  assert.doesNotMatch(compact.output, /If applied to clients:|ANTHROPIC_MODEL|wire API Responses, models|\u001b/)
+  const detailed = await f.run([...args, "--details"])
+  assert.equal(detailed.code, 0, detailed.output)
+  assert.match(detailed.output, /Details[\s\S]*ANTHROPIC_MODEL/)
+  assert.equal(detailed.output.match(/ANTHROPIC_MODEL/g)?.length, 1)
+  assert.equal(await fs.readFile(f.config, "utf8"), f.original.replace("  - alpha", "  - gamma"))
+  assert.doesNotMatch(await fs.readFile(f.client, "utf8"), /\u001b/)
+})
+
+test("small terminals refuse picker input until the choices can be seen", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  const result = await f.run(["models", "select"], [["Ctrl-C: cancel", "\r\u0003"]], [8, 24], true)
+  assert.equal(result.code, 0, result.output)
+  const frames = result.output.split("\u001b[H\u001b[J").slice(1).map(stripVTControlCharacters)
+  assert.ok(frames.length > 0)
+  for (const frame of frames) {
+    assert.match(frame, /Enlarge the terminal/)
+    assert.doesNotMatch(frame, /Review model selection|Select models/)
+    const notice = frame.split("Ctrl-C: cancel")[0]
+    assert.ok(notice.split("\n").length < 8)
+  }
+
+  assert.equal(await fs.readFile(f.config, "utf8"), f.original)
+})
+
+test("a narrow save-only confirmation fits and distinguishes the next command", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  const result = await f.run(["models", "select"], [["Enter: review", "\r"], ["Save only", "\r"]], [14, 40], true)
+  assert.equal(result.code, 0, result.output)
+  const saved = result.output.slice(result.output.lastIndexOf("Model selection saved."))
+  assert.match(saved, /\u001b\[1mcopilot-relay setup\u001b\[22m/)
+  assert.doesNotMatch(saved, /Client setup|https:\/\//)
+  assert.ok(stripVTControlCharacters(saved).split(/\r?\n/).every((line) => displayWidth(line) <= 40), saved)
+  assert.equal(await fs.readFile(f.config, "utf8"), f.original)
+})
+
+test("the paged review explains a skipped target without printing raw diagnostics", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  await fs.unlink(f.client)
+  await fs.rmdir(path.dirname(f.client))
+  const result = await f.run(["setup", "codex-cli", "codex-app"], [["Ctrl-C: cancel", "\u001b[6~".repeat(3)], ["Ctrl-C: cancel", "\u0003"]], [14, 40], true)
+  assert.equal(result.code, 0, result.output)
+  const preview = stripVTControlCharacters(result.output).split("Cancelled.")[0]
+  assert.match(preview, /codex-cli: skipped/)
+  assert.match(preview, /codex-app: skipped/)
+  assert.match(preview, /Codex settings not found\./)
+  assert.doesNotMatch(preview, /has not run here|model_providers|inferenceModels|\/responses/)
+  assert.equal(await fs.readFile(f.config, "utf8"), f.original)
+  await assert.rejects(fs.stat(path.dirname(f.client)), { code: "ENOENT" })
 })

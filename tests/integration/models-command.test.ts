@@ -458,11 +458,14 @@ test("models hides non-chat models from the plain listing, shows them with --all
   assert.match(colored.rawStdout, /\u001b\[33m/)
   assert.doesNotMatch(all.rawStdout, /\u001b/)
 
-  // The notes under the table are gray, so the eye stays on the table.
+  // Hints lead to bold commands. Compatibility and billing caveats remain ordinary readable text.
   const listed = await harness.run(["models"], { NO_COLOR: undefined, FORCE_COLOR: "1" })
-  assert.match(listed.rawStdout, /^\u001b\[90m1 model that is not a chat model is hidden: copilot-relay models --all\u001b\[0m$/m)
-  assert.match(listed.rawStdout, /^\u001b\[90mInference, tool, and effort compatibility are not verified by this listing\.\u001b\[0m$/m)
-  assert.match(listed.rawStdout, /^\u001b\[90m\(a real request, so it consumes Copilot usage\)\.\u001b\[0m$/m)
+  assert.equal(stripVTControlCharacters(listed.rawStdout), plain.rawStdout)
+  assert.match(listed.rawStdout, /\u001b\[1mcopilot-relay models --all\u001b\[22m$/m)
+  assert.match(listed.rawStdout, /^Inference, tool, and effort compatibility are not verified by this listing\.$/m)
+  assert.match(listed.rawStdout, /^\u001b\[3mTest one with \u001b\[23m\u001b\[1mcopilot-relay models --deep --model <id>\u001b\[22m$/m)
+  assert.match(listed.rawStdout, /^\(a real request, so it consumes Copilot usage\)\.$/m)
+  assert.match(listed.rawStdout, /\u001b\[1mcopilot-relay models select\u001b\[22m\.$/m)
 
   // A search heading is bold, whether it finds the model or only the closest IDs.
   const found = await harness.run(["models", "ada"], { NO_COLOR: undefined, FORCE_COLOR: "1" })

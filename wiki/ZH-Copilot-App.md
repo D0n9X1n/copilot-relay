@@ -1,5 +1,7 @@
 # GitHub Copilot app 与 Copilot CLI
 
+[English](EN-Copilot-App.md)
+
 GitHub Copilot app 和 Copilot CLI 可以使用自定义模型提供方，GitHub 称之为 bring your own
 key（BYOK），目前是预览功能。中继通过 `GET /v1/models` 公布有序选择。转发的用量会记在中继日志与 `copilot-relay cache` 中。
 
@@ -27,9 +29,9 @@ GPT-6 Astra 和 Claude Opus 5.5 上，一次普通回复和一次五步工具调
 使用 Responses wire API 时，中继把 GPT 请求透传给 Copilot `/responses`，把 Claude 请求
 转换为原生 Messages，与 Codex 相同；见 [Codex](ZH-Codex.md)。
 
-## 配置 Copilot app
+## Copilot app
 
-打开 **Settings → Model providers**，添加一个提供方并填写：
+运行 `copilot-relay setup copilot-app --details` 查看每个所选 ID 应使用哪个 wire API。在应用内打开 **Settings → Model providers**，添加一个提供方并填写：
 
 | 字段 | 值 |
 | --- | --- |
@@ -51,11 +53,13 @@ API key 是 `~/.copilot-relay/config.yaml` 中 `apiKey` 的值，app 会把它�
 `Model token limits` 行记录它们；[配置说明](ZH-Configuration.md)中的“使用模型的完整 context
 和输出预算”解释了这些值，以及为什么输出需要在总 context 中留出空间。
 
-`copilot-relay setup copilot-app` 报告 `manual` 并给出兼容的 wire API 和 ID；不会写入 app 的私有存储或操作系统凭据。`start` 不配置这两个 Copilot 客户端。
+`copilot-relay setup copilot-app` 报告 `manual` ，因为需要在应用内保存提供方；不会写入 app 的私有存储或操作系统凭据。`start` 不配置这两个 Copilot 客户端。
 
 ## 配置 Copilot CLI
 
-运行 `copilot-relay setup copilot-cli` 将中继配置为提供方，列出兼容模型及其显示名称，并保留其他提供方。环境变量可能覆盖文件，请核对 setup 结果。默认文件是 `$COPILOT_HOME/providers.json`（通常为 `~/.copilot/providers.json`），可用 `COPILOT_PROVIDERS_CONFIG` 指定其他文件。setup 仅添加或更新自己管理的提供方和模型。兼容 Responses 的模型使用 Responses 提供方；仅兼容 Messages 的模型使用 Anthropic 提供方；有目录名称时显示该名称。若 `COPILOT_PROVIDER_BASE_URL` 冲突且未指定提供方文件，结果为 `overridden`，不是成功写入。
+运行 `copilot-relay setup copilot-cli` 将中继配置为提供方，列出兼容模型及其显示名称，并保留其他提供方。环境变量可能覆盖文件，请核对 setup 结果。默认文件是 `$COPILOT_HOME/providers.json`（通常为 `~/.copilot/providers.json`），可用 `COPILOT_PROVIDERS_CONFIG` 指定其他文件。setup 仅添加或更新自己管理的提供方和模型。兼容 Responses 的模型使用 Responses 提供方；仅兼容 Messages 的模型使用 Anthropic 提供方；有目录名称时显示该名称。如果结果为 `overridden`，可用 `copilot-relay setup copilot-cli --details` 查看具体覆盖项。未明确指定提供方文件时，`COPILOT_PROVIDER_BASE_URL` 优先：重试前请取消设置，或将 `COPILOT_PROVIDERS_CONFIG` 指向想使用的文件。`COPILOT_MODEL` 决定会话模型，可取消设置或用 `/model` 切换。
+
+重新启动 Copilot CLI，输入 `/model`，选择中继提供方下的模型，而非同名内置模型。
 
 也可在 shell 中手动设置；zsh 或 bash 示例：
 

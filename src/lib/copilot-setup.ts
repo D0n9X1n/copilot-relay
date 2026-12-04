@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto"
-import fs from "node:fs/promises"
-import path from "node:path"
 
 import type { CatalogModel } from "~/codex/catalog"
 import { readFileSnapshot } from "./atomic-file"
-import { prepareFiles, staticSetup, type PreparedSetup } from "./setup-files"
+import { checkClientProfile, prepareFiles, staticSetup, type PreparedSetup } from "./setup-files"
 
 export interface ProviderModels {
   responses: CatalogModel[]
@@ -12,17 +10,22 @@ export interface ProviderModels {
 }
 
 export const planCopilotApp = (baseUrl: string, models: ProviderModels): PreparedSetup => {
-  const instructions = ["Open Settings > Model providers and add a BYOK provider."]
+  const settings: string[] = []
   if (models.responses.length) {
-    instructions.push(`OpenAI-compatible, wire API Responses, base URL ${baseUrl}/v1, models: ${models.responses.map(({ id }) => id).join(", ")}.`)
+    settings.push(`Type: OpenAI-compatible (wire API: Responses), base URL: ${baseUrl}/v1`)
   }
 
   if (models.messages.length) {
-    instructions.push(`Anthropic, base URL ${baseUrl}, models: ${models.messages.map(({ id }) => id).join(", ")}.`)
+    settings.push(`Type: Anthropic, base URL: ${baseUrl}`)
   }
 
-  instructions.push("Enter your relay API key in the app (or a placeholder if unset). Save and refresh model discovery, then select and test the model. No private app storage was changed.")
-  return staticSetup({ path: "", status: "manual", detail: instructions.join(" ") })
+  const action = [
+    "If the relay is already connected, refresh that provider. App versions with discovery list models automatically.",
+    "Otherwise use Settings > Model providers > Add provider.",
+    ...settings,
+    "Enter your relay API key (a placeholder if unset), then save and refresh.",
+  ].join(" ")
+  return staticSetup({ path: "", status: "manual", summary: "Finish in the app.", action })
 }
 
 type JsonRecord = Record<string, unknown>
@@ -42,12 +45,13 @@ interface CopilotCliInput {
 
 export const planCopilotCli = async (input: CopilotCliInput): Promise<PreparedSetup> => {
   const { configPath, models } = input
-  if (!process.env.COPILOT_PROVIDERS_CONFIG && process.env.COPILOT_PROVIDER_BASE_URL) {
-    return staticSetup({ path: configPath, status: "overridden", detail: "COPILOT_PROVIDER_BASE_URL takes precedence. Unset it or explicitly set COPILOT_PROVIDERS_CONFIG, then retry. No files written." })
+  const unavailable = await checkClientProfile("Copilot CLI", configPath, input.force)
+  if (unavailable) {
+    return unavailable
   }
 
-  if (!input.force && !(await fs.stat(path.dirname(configPath)).catch(() => undefined))?.isDirectory()) {
-    return staticSetup({ path: configPath, status: "skipped", detail: "Copilot CLI has not run here." })
+  if (!process.env.COPILOT_PROVIDERS_CONFIG && process.env.COPILOT_PROVIDER_BASE_URL) {
+    return staticSetup({ path: configPath, status: "overridden", summary: "Another provider is selected in your shell.", detail: "COPILOT_PROVIDER_BASE_URL takes precedence. Unset it or explicitly set COPILOT_PROVIDERS_CONFIG, then retry. No files written." })
   }
 
   const failed = (detail: string) => staticSetup({ path: configPath, status: "failed", detail })
@@ -95,6 +99,6 @@ export const planCopilotCli = async (input: CopilotCliInput): Promise<PreparedSe
 
   const content = `${JSON.stringify({ ...parsed, providers: nextProviders, models: nextModels, [marker]: fingerprint(nextProviders, nextModels) }, null, 2)}\n`
   return prepareFiles(configPath, [{ snapshot, content, ownerOnly: true }], process.env.COPILOT_MODEL ? {
-    status: "overridden", detail: "COPILOT_MODEL selects the session model. Use /model to choose a saved relay model.",
+    status: "overridden", summary: "Your shell selects the starting model.", action: "Use /model in Copilot CLI to choose a saved model.", detail: "COPILOT_MODEL selects the session model. Use /model to choose a saved relay model.",
   } : undefined)
 }

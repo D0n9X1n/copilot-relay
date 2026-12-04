@@ -85,7 +85,7 @@ resolves runtime values, then `materializeMissingKeys` appends **only absent key
 to the original text. Comments, unknown scalar keys, ordering, quote spelling and
 existing line endings survive. Duplicate canonical keys/aliases, unsupported YAML
 and invalid known values fail before write-back; an empty required value is not
-a missing key. Fresh files use the package template. Retired model/setup keys fail before write-back; there is no migration.
+a missing key. Fresh files use the package template. Read-only commands can interpret the old two-model format without writing it. A start or confirmed save converts it only after protecting the original; mixed or malformed settings fail closed. See [Configuration](EN-Configuration.md) for recovery.
 
 `readFileSnapshot` / `writeFileSnapshot` in `src/lib/atomic-file.ts` resolve symlinks
 without replacing them, retain file mode, write a private temporary file and

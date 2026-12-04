@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto"
+
 import type { CatalogModel } from "~/codex/catalog"
 import { readFileSnapshot } from "./atomic-file"
+import { redactedMarker } from "./redact"
 import { prepareFiles, staticSetup, type PreparedSetup } from "./setup-files"
+import { printableCell } from "./terminal"
 
 interface ClaudeSettingsInput {
   configPath: string
@@ -11,6 +15,75 @@ interface ClaudeSettingsInput {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
+
+const contextLabel = (tokens: number): string => {
+  if (tokens >= 1_000_000) {
+    return "1M"
+  }
+
+  return tokens % 1_000 === 0 ? `${tokens / 1_000}K` : tokens.toLocaleString("en-US")
+}
+
+interface SavedOption {
+  model: string
+  label?: string
+  description?: string
+  behavesAs?: string
+}
+
+const validOption = (option: unknown): option is SavedOption => isRecord(option) && typeof option.model === "string"
+  && ["label", "description", "behavesAs"].every((key) => option[key] === undefined || typeof option[key] === "string")
+
+// Presentation matches accept only casing and a trailing client selector, never aliases or labels.
+const pickerId = (id: string): string => id.replace(/\[1m\]$/i, "").toLowerCase()
+const provenance = "Via Copilot Relay"
+const descriptionsKey = "COPILOT_RELAY_MANAGED_DESCRIPTIONS"
+
+// Track only generated text, bound to its model so reordering or giving a different row the
+// same description cannot transfer ownership. No extra fields go in the public picker options.
+const descriptionStamp = (id: string, description: string): string =>
+  createHash("sha256").update(JSON.stringify([id, description])).digest("hex")
+
+const catalogDescription = (capabilities: CatalogModel["capabilities"]): string => {
+  const { price, multiplier } = capabilities ?? {}
+  if (price !== undefined) {
+    return `${provenance} · $${price.input} input / $${price.output} output per 1M tokens`
+  }
+
+  return multiplier === undefined ? provenance : `${provenance} · ${multiplier}× premium request multiplier`
+}
+
+const catalogContextTag = /\s*(?:\(\d[\d,.]*(?:[KM](?: context)?| context)\)|\[1m\])/gi
+
+const buildPicker = (models: CatalogModel[], saved: SavedOption[], previousStamps: string, plain: (value?: string) => string) => {
+  const existing = new Map<string, SavedOption | undefined>()
+  for (const row of saved) {
+    const id = pickerId(row.model)
+    existing.set(id, existing.has(id) ? undefined : row)
+  }
+
+  const previous = new Set(previousStamps.split(" "))
+  const generated: string[] = []
+  const options = models.map(({ id, capabilities }) => {
+    const key = pickerId(id)
+    const row = existing.get(key)
+    let description = plain(row?.description)
+    if (!description || previous.has(descriptionStamp(key, description))) {
+      description = catalogDescription(capabilities)
+      generated.push(descriptionStamp(key, description))
+    }
+
+    const window = capabilities?.limits?.max_context_window_tokens
+    const name = plain(capabilities?.name).replace(catalogContextTag, "").trim() || id
+    return {
+      model: (window ?? 0) >= 1_000_000 ? `${id}[1m]` : id,
+      label: window === undefined ? name : `${name} (${contextLabel(window)} context)`,
+      description,
+      ...(row?.behavesAs && plain(row.behavesAs) === row.behavesAs && { behavesAs: row.behavesAs }),
+    }
+  })
+  return { options, stamps: generated.join(" ") }
+}
 
 const modelKeys = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]
 const providerKeys = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
@@ -31,11 +104,10 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
 
   const env = { ...(parsed.env as Record<string, unknown> | undefined) }
   const picker = { ...(parsed.modelPicker as Record<string, unknown> | undefined) }
-  const invalidOption = (option: unknown) => !isRecord(option) || typeof option.model !== "string"
-    || (option.label !== undefined && typeof option.label !== "string")
-  const managedEnv = [...modelKeys, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
+  const saved = picker.options === undefined ? [] : picker.options
+  const managedEnv = [...modelKeys, descriptionsKey, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
   if (
-    (picker.options !== undefined && (!Array.isArray(picker.options) || picker.options.some(invalidOption)))
+    !Array.isArray(saved) || !saved.every(validOption)
     || (picker.replaceBuiltInOptions !== undefined && typeof picker.replaceBuiltInOptions !== "boolean")
     || managedEnv.some((key) => env[key] !== undefined && typeof env[key] !== "string")
   ) {
@@ -49,19 +121,39 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
     ...["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", ...providerKeys].filter((key) => process.env[key]),
   ]
   if (conflicting.length) {
-    return staticSetup({ path: configPath, status: "overridden", detail: `Clear conflicting environment settings before setup: ${conflicting.join(", ")}. No files written.` })
+    return staticSetup({ path: configPath, status: "overridden", summary: "Your shell selects a different provider.", action: "Use --details to see which shell settings to clear, then run setup again.", detail: `Clear conflicting environment settings before setup: ${conflicting.join(", ")}. No files written.` })
   }
 
   if (parsed.apiKeyHelper || env.ANTHROPIC_API_KEY || env.ANTHROPIC_CUSTOM_HEADERS || providerKeys.some((key) => env[key])) {
-    return staticSetup({ path: configPath, status: "manual", detail: "Remove the other provider, API key, custom headers or key helper before changing the endpoint. No files written." })
+    return staticSetup({ path: configPath, status: "manual", summary: "Claude Code already uses another provider or key.", action: "Remove the conflicting setting before running setup again.", detail: "Remove the other provider, API key, custom headers or key helper before changing the endpoint. No files written." })
   }
 
-  const options = models.map(({ id, capabilities }) => ({
-    model: (capabilities?.limits?.max_context_window_tokens ?? 0) >= 1_000_000 ? `${id}[1m]` : id,
-    label: capabilities?.name?.trim() || id,
-  }))
+  const savedToken = env.ANTHROPIC_AUTH_TOKEN
+  const prior = typeof savedToken === "string" && savedToken !== token && savedToken !== "dummy" ? savedToken.trim() : ""
+  // Relay keys have at least 16 characters. Shorter foreign tokens can be ordinary words:
+  // protect the whole field, but don't treat a substring of a model name as a credential.
+  const secrets = [apiKey, prior.length >= 16 ? prior : undefined]
+    .filter((key): key is string => typeof key === "string" && key !== "")
+    .sort((a, b) => b.length - a.length)
+  const plain = (value = "") => {
+    const text = printableCell(value).trim()
+    return prior && text === prior ? redactedMarker : secrets.reduce((out, key) => out.replaceAll(key, redactedMarker), text)
+  }
+
+  if (models.some(({ id }) => !id || plain(id) !== id)) {
+    return failed("A selected model identifier is unsafe; left unchanged.")
+  }
+
+  const previousStamps = typeof env[descriptionsKey] === "string" ? env[descriptionsKey] : ""
+  const { options, stamps } = buildPicker(models, saved, previousStamps, plain)
   if (!options.length) {
     return staticSetup({ path: configPath, status: "skipped", detail: "No eligible models selected." })
+  }
+
+  if (stamps) {
+    env[descriptionsKey] = stamps
+  } else {
+    delete env[descriptionsKey]
   }
 
   env.ANTHROPIC_BASE_URL = baseUrl
@@ -108,6 +200,6 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
 
   const next = { ...parsed, model: options[0]!.model, modelPicker: { ...picker, replaceBuiltInOptions: true, options }, env }
   return prepareFiles(configPath, [{ snapshot, content: `${JSON.stringify(next, null, 2)}\n`, ownerOnly: true }], overrides.length ? {
-    status: "overridden", detail: `Settings that may override this picker or its budgets: ${overrides.join(", ")}.`,
+    status: "overridden", summary: "Other model settings can override your picks.", action: "Use --details to check those settings before restarting Claude Code.", detail: `Settings that may override this picker or its budgets: ${overrides.join(", ")}.`,
   } : undefined)
 }

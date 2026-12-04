@@ -1,6 +1,5 @@
 // A plan is an in-process capability: its public rows are safe to preview, but contain neither
 // credentials nor the originals used for compare-before-write.
-import fs from "node:fs/promises"
 import path from "node:path"
 
 import type { CatalogModel } from "~/codex/catalog"
@@ -8,14 +7,14 @@ import { planCodexSetup } from "~/codex/setup"
 import { selectCopilotEndpoint } from "~/copilot/endpoint"
 import type { CopilotModelCatalog } from "~/copilot/models"
 import type { AppConfig } from "./app-config"
-import { planClaudeDesktop } from "./claude-app"
+import { checkDesktopProfile, planClaudeDesktop } from "./claude-app"
 import { planClaudeConfig } from "./claude-settings"
 import { planCopilotApp, planCopilotCli } from "./copilot-setup"
 import { readProxyConfig } from "./config"
 import { getClaudeConfigPath, getCodexHome, getCopilotProvidersPath } from "./defaults"
 import { canonicalModelId, isClaudeModelId } from "./models"
 import { paths } from "./paths"
-import { SetupInputError, staticSetup, type FileOutcome, type PreparedSetup } from "./setup-files"
+import { carryVerification, checkClientProfile, SetupInputError, staticSetup, type FileOutcome, type PreparedSetup } from "./setup-files"
 import { printableCell } from "./terminal"
 
 export const setupTargets = ["claude-code-cli", "claude-code-app", "codex-cli", "codex-app", "copilot-cli", "copilot-app"] as const
@@ -31,6 +30,7 @@ export interface SetupContext {
   baseUrl: string
   catalog: CopilotModelCatalog | undefined
   force: boolean
+  namedTargets?: boolean
 }
 
 export interface ClientSetupPlan {
@@ -104,22 +104,46 @@ const prepareTarget = async (target: SetupTarget, context: SetupContext, models:
     return claude ? model.messages : model.responses
   }
 
-  const eligible = models.filter((model) => !reason(model))
-  const excluded = models.filter(reason).map((model) => `${model.id}: ${reason(model)}`).join("; ")
-  if (!eligible.length) {
-    return staticSetup({ path: configPath, status: "skipped", detail: excluded || "No models selected." })
+  const names: Record<SetupTarget, string> = {
+    "claude-code-cli": "Claude Code", "claude-code-app": "Claude Desktop", "copilot-cli": "Copilot CLI",
+    "copilot-app": "GitHub Copilot", "codex-cli": "Codex", "codex-app": "Codex",
   }
-
+  const client = names[target]
+  const eligible = models.filter((model) => !reason(model))
+  const excluded = models.filter(reason)
+  const labels = excluded.map((model) => model.capabilities?.name?.trim() || model.id)
+  const detail = excluded.map((model) => `${model.id}: ${reason(model)}`).join("; ")
   try {
-    let prepared: PreparedSetup
-    if (target === "claude-code-cli") {
-      if (!context.force && !(await fs.stat(path.dirname(configPath)).catch(() => undefined))?.isDirectory()) {
-        return staticSetup({ path: configPath, status: "skipped", detail: "Claude Code has not run here." })
+    if (target === "claude-code-app") {
+      const unavailable = await checkDesktopProfile(Boolean(context.namedTargets || context.force))
+      if (unavailable) {
+        return unavailable
+      }
+    }
+
+    if (configPath && (!eligible.length || target === "claude-code-cli")) {
+      const unavailable = await checkClientProfile(client, configPath, context.force)
+      if (unavailable) {
+        return unavailable
+      }
+    }
+
+    if (!eligible.length) {
+      let summary = "No models selected."
+      if (excluded.length) {
+        const subject = labels.length === 1 ? labels[0] : "these models"
+        const unverified = excluded.some((model) => !model.capabilities?.supportedEndpoints) || context.catalog?.baseUrl !== context.appConfig.copilotBaseUrl
+        summary = unverified ? `Could not check whether ${client} can use ${subject}.` : `${client} can’t use ${subject} through this relay.`
       }
 
+      return staticSetup({ path: configPath, status: "skipped", summary, action: "Choose another model with copilot-relay models select.", detail: detail || summary })
+    }
+
+    let prepared: PreparedSetup
+    if (target === "claude-code-cli") {
       prepared = await planClaudeConfig({ ...context, configPath, models: eligible, apiKey: context.appConfig.apiKey })
     } else if (target === "claude-code-app") {
-      prepared = planClaudeDesktop(context.baseUrl, eligible)
+      prepared = planClaudeDesktop(context.baseUrl, eligible, context.appConfig.apiKey)
     } else if (codex) {
       prepared = await planCodexSetup({ ...context, apiKey: context.appConfig.apiKey, catalogPath: paths.codexCatalogPath, codexHome: getCodexHome(), models: eligible })
     } else if (target === "copilot-app") {
@@ -131,18 +155,25 @@ const prepareTarget = async (target: SetupTarget, context: SetupContext, models:
       prepared = await planCopilotCli({ ...context, apiKey: context.appConfig.apiKey, configPath, models: eligible })
     }
 
-    return withDetail(prepared, excluded)
+    return withOmissions(prepared, labels, detail)
   } catch (error) {
     return staticSetup({ path: configPath, status: "failed", detail: error instanceof SetupInputError ? error.message : "Could not safely read the client settings." })
   }
 }
 
-const withDetail = (prepared: PreparedSetup, detail: string): PreparedSetup => {
-  if (!detail) {
+const withOmissions = (prepared: PreparedSetup, labels: string[], detail: string): PreparedSetup => {
+  if (!labels.length || prepared.status === "skipped" || prepared.status === "failed") {
     return prepared
   }
 
-  const append = (row: FileOutcome) => ({ ...row, detail: [row.detail, detail].filter(Boolean).join(" ") })
+  const append = (row: FileOutcome): FileOutcome => {
+    if (row.status === "failed" || row.status === "skipped") {
+      return row
+    }
+
+    return carryVerification(row, { ...row, omittedModels: [...(row.omittedModels ?? []), ...labels], detail: [row.detail, detail].filter(Boolean).join(" ") })
+  }
+
   return { ...append(prepared), apply: async () => append(await prepared.apply()) }
 }
 
@@ -157,7 +188,14 @@ export const planClientSetup = async (targets: readonly SetupTarget[], context: 
     const { apiKey } = context.appConfig
     const clean = (text: string) => safeText(text, apiKey)
 
-    return { target, path: clean(outcome.path), status: outcome.status, ...(outcome.detail && { detail: clean(outcome.detail) }) }
+    return carryVerification(outcome, {
+      target, path: clean(outcome.path), status: outcome.status,
+      ...(outcome.summary && { summary: clean(outcome.summary) }),
+      ...(outcome.action && { action: clean(outcome.action) }),
+      ...(outcome.omittedModels?.length && { omittedModels: outcome.omittedModels.map(clean) }),
+      ...(outcome.backups?.length && { backups: outcome.backups.map(({ original, copy }) => ({ original: clean(original), copy: clean(copy) })) }),
+      ...(outcome.detail && { detail: clean(outcome.detail) }),
+    })
   }
 
   for (const target of new Set(targets)) {

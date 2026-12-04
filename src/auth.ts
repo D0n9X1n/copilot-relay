@@ -2,7 +2,7 @@
 import { defineCommand } from "citty"
 
 import { setupProxyAuth } from "~/lib/auth"
-import { readAppConfig } from "~/lib/app-config"
+import { readSelectionDocument } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
 import { log } from "~/lib/log"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
@@ -17,7 +17,7 @@ export const auth = defineCommand({
     description: "Run GitHub device auth and cache credentials for copilot-relay.",
   },
   async run() {
-    const appConfig = await readAppConfig()
+    const { config: appConfig } = await readSelectionDocument()
 
     // Before the first GitHub call: device login is how a user behind a proxy first signs in.
     configureUpstreamDispatcher(appConfig.upstreamProxy)

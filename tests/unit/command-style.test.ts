@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util"
 
 // paths.ts resolves the home directory when it is imported, and status and cache import it.
 const { renderStatus, toStatusConfig } = await import("../../src/status")
-const { renderSetupOutcomes } = await import("../../src/setup")
+const { renderSetupReport } = await import("../../src/setup")
 const { renderCacheReport } = await import("../../src/lib/cache-report")
 const { renderCopilotUsage, parseCopilotUsage } = await import("../../src/lib/usage")
 const { renderReplay } = await import("../../src/replay")
@@ -28,6 +28,7 @@ const config = toStatusConfig({
 })
 const running = {
   baseUrl: "http://127.0.0.1:4142",
+  clientSetup: { choice: "saved" as const, picked: [], unpicked: [], previous: [] },
   config,
   configPath: "/home/u/.copilot-relay/config.yaml",
   daemonVersion: "0.8.1",
@@ -62,10 +63,48 @@ test("status bolds its title, section labels and the command to run, and grays d
   assert.ok(stopped.includes(`Start it with: ${bold("copilot-relay start")}`))
 })
 
-test("setup, usage, cache and replay bold their title and column names", () => {
-  const setup = renderSetupOutcomes([{ target: "codex-cli", path: "/x/config.toml", status: "applied" }], "http://127.0.0.1:4142", true, true)
-  assert.equal(setup[0], `${bold("Client setup")} · http://127.0.0.1:4142`)
-  assert.ok(setup[2].startsWith(`  ${bold("CLIENT")}`))
+test("client picks stay green independently of their marked disk checks, with other clients muted", () => {
+  const status: Parameters<typeof renderStatus>[0] = {
+    ...running,
+    clientSetup: {
+      choice: "saved", picked: [
+        { target: "codex-cli", state: "changed" }, { target: "codex-app", state: "match" },
+        { target: "copilot-cli", state: "unreadable" },
+      ], unpicked: ["claude-code-cli", "claude-code-app", "copilot-app"], previous: [],
+    },
+  }
+  const lines = renderStatus(status, true, true)
+  assert.deepEqual(lines.map(stripVTControlCharacters), renderStatus(status, false, true))
+  assert.ok(lines.includes(bold("Selected clients")))
+  const split = lines.indexOf(bold("Not selected"))
+  assert.notEqual(split, -1)
+  const selected = lines.slice(0, split).join("\n")
+  for (const name of ["Codex CLI", "Codex app", "Copilot CLI"]) {
+    assert.ok(selected.includes(`\u001b[32m[x] ${name}\u001b[0m`), name)
+  }
+
+  assert.match(selected, /\u001b\[33m! Changed since setup\u001b\[0m/)
+  assert.match(selected, /\u001b\[32m✓ Files match setup\u001b\[0m/)
+  assert.match(selected, /\u001b\[31m✗ Could not read settings\u001b\[0m/)
+  assert.doesNotMatch(selected, /GitHub Copilot app|Claude Desktop|Claude Code CLI/)
+  assert.match(selected, /Check file permissions/)
+  assert.doesNotMatch(selected, /copilot-relay setup/)
+  assert.ok(lines.slice(split + 1).some((line) => line.includes(gray("Claude Code CLI, Claude Desktop, GitHub Copilot app"))))
+})
+
+test("a setup retry names only the picked clients that need it in one bold command", () => {
+  const lines = renderStatus({
+    ...running, clientSetup: { choice: "saved", picked: [
+      { target: "codex-cli", state: "missing" }, { target: "claude-code-cli", state: "selection-changed" },
+      { target: "copilot-cli", state: "match" },
+    ], unpicked: ["codex-app"], previous: [] },
+  }, true, true)
+  assert.deepEqual(lines.filter((line) => line.includes("copilot-relay setup")), [`  ${bold("copilot-relay setup codex-cli claude-code-cli")}`])
+})
+
+test("setup, usage, cache and replay emphasize their headings", () => {
+  const setup = renderSetupReport([{ target: "codex-cli", path: "/x/config.toml", status: "applied" }], "http://127.0.0.1:4142", { color: true, unicode: true })
+  assert.ok(setup.includes(bold("Next steps")))
 
   const usage = renderCopilotUsage(parseCopilotUsage({ copilot_plan: "business", quota_reset_date: "2026-12-01", quota_snapshots: {} }), true, true)
   assert.equal(usage[0], `${bold("Copilot plan")} · business · resets 2026-12-01`)

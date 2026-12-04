@@ -80,7 +80,7 @@ export const paths = {
 }
 
 export async function ensurePaths(): Promise<void> {
-  await fs.mkdir(paths.appDir, { recursive: true })
+  await fs.mkdir(paths.appDir, { recursive: true, mode: 0o700 })
 
   // GitHub tokens are plain text and safe to migrate here. Copilot token
   // migration is handled in auth.ts because that cache has a JSON schema.

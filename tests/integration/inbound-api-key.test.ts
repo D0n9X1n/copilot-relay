@@ -272,23 +272,25 @@ const statusOf = async (url: string, init?: RequestInit): Promise<number> => {
   return response.status
 }
 
-test("a relay with an apiKey admits only keyed clients and applies a rotated key without a restart", { timeout: 240_000 }, async (t) => {
+test("a converted relay with an apiKey admits only keyed clients and applies a rotated key without a restart", { timeout: 240_000 }, async (t) => {
   const upstream = await fakeCopilot(t)
   const port = await freePort()
   const home = await relayHome({ tokens: true })
   const baseUrl = `http://127.0.0.1:${port}`
 
-  await fs.writeFile(home.configPath, [
+  const original = [
     "host: 127.0.0.1",
     `port: ${port}`,
     `apiKey: ${firstKey}`,
     `copilotBaseUrl: ${upstream.baseUrl}`,
     "logLevel: info",
-    "models:",
-    "  - gpt-fixture-chat",
-    "  - claude-opus-5.5",
+    "gpt_model: GPT-fixture-chat",
+    "opusModel: claude-opus-5.5",
+    "codexSetup: true",
+    "claude_setup: true",
     "",
-  ].join("\n"))
+  ].join("\n")
+  await fs.writeFile(home.configPath, original)
   // A 0644 config.yaml holding the key, as an existing install can have: startup and the reload
   // that rotates the key each log the mode warning. Windows has no POSIX mode bits.
   if (process.platform !== "win32") {
@@ -313,6 +315,15 @@ test("a relay with an apiKey admits only keyed clients and applies a rotated key
 
   // The watcher's first poll logs this after the listener and the pid file.
   await waitFor(relay, async () => (await reloads()) >= 1)
+
+  const announcements = relay.output().split("\n").filter((line) => /backups[/\\]/.test(line))
+  assert.equal(announcements.length, 1)
+  const [backup] = announcements
+  assert.ok(path.isAbsolute(backup), "the original path is copyable on a line of its own")
+  assert.equal(await fs.readFile(backup, "utf8"), original)
+  const saved = await fs.readFile(home.configPath, "utf8")
+  assert.match(saved, /^models:\n  - gpt-fixture-chat\n  - claude-opus-5.5$/m)
+  assert.doesNotMatch(saved, /^(gpt_model|opusModel|codexSetup|claude_setup):/m)
 
   // Open probes answer without the key; protected routes refuse a request without it.
   assert.equal(await statusOf(`${baseUrl}/healthz`), 200)

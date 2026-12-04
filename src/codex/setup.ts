@@ -1,10 +1,9 @@
-import fs from "node:fs/promises"
 import path from "node:path"
 
 import { parse, TomlError } from "smol-toml"
 
 import { readFileSnapshot } from "~/lib/atomic-file"
-import { prepareFiles, SetupInputError, staticSetup, type PreparedSetup } from "~/lib/setup-files"
+import { checkClientProfile, prepareFiles, SetupInputError, type PreparedSetup } from "~/lib/setup-files"
 import { buildCodexCatalog, readCodexVendorFiles, type CatalogModel } from "./catalog"
 
 export const codexProviderId = "copilot-relay"
@@ -417,8 +416,9 @@ export const editCodexConfig = (text: string, input: CodexConfigInput): string =
 
 export const planCodexSetup = async (input: CodexSetupInput): Promise<PreparedSetup> => {
   const configPath = path.join(input.codexHome, "config.toml")
-  if (!input.force && !(await fs.stat(input.codexHome).catch(() => undefined))?.isDirectory()) {
-    return staticSetup({ path: configPath, status: "skipped", detail: "Codex has not run here." })
+  const unavailable = await checkClientProfile("Codex", configPath, input.force)
+  if (unavailable) {
+    return unavailable
   }
 
   const config = await readFileSnapshot(configPath)
@@ -455,7 +455,7 @@ export const planCodexSetup = async (input: CodexSetupInput): Promise<PreparedSe
   return prepareFiles(configPath, [
     { snapshot: catalog, content },
     { snapshot: config, content: next, ownerOnly: true },
-  ], overrides.length ? { status: "overridden", detail: `The active Codex profile overrides ${overrides.join(", ")}; inspect the profile before launching Codex.` } : undefined)
+  ], overrides.length ? { status: "overridden", summary: "Your active Codex profile uses different settings.", action: "Check the model and provider in your active Codex profile.", detail: `The active Codex profile overrides ${overrides.join(", ")}; inspect the profile before launching Codex.` } : undefined)
 }
 
 export const applyCodexSetup = async (input: CodexSetupInput): Promise<CodexSetupResult> => {

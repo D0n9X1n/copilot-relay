@@ -13,6 +13,7 @@ import {
   printableCell,
   renderTable,
   unicodeEnabled,
+  wrapText,
   type TableColumn,
 } from "../../src/lib/terminal"
 
@@ -294,4 +295,9 @@ test("formatTokens shortens to one decimal with K, M and B", () => {
     [0, 812, 999, 1000, 42_100, 999_950, 309_700_000, 1_200_000_000].map(formatTokens),
     ["0", "812", "999", "1K", "42.1K", "1M", "309.7M", "1.2B"],
   )
+})
+
+test("wrapText keeps words together when possible and preserves every grapheme of long IDs", () => {
+  assert.deepEqual(wrapText("Saving the config file", 10), ["Saving the", "config", "file"])
+  assert.deepEqual(wrapText("Path: 界😀long/path", 8), ["Path:", "界😀long", "/path"])
 })

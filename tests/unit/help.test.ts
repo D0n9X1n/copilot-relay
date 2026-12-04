@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import test from "node:test"
+import { stripVTControlCharacters } from "node:util"
 
 import { wrapHelp } from "../../src/lib/help"
 import { displayWidth } from "../../src/lib/terminal"
@@ -84,6 +85,38 @@ test("every command's --help fits 80 columns, in CI or not, with no backticks or
         assert.ok(displayWidth(line) <= 80, `${label}: ${displayWidth(line)} columns: ${line}`)
         assert.doesNotMatch(line, / $/, `${label}: trailing space: ${line}`)
       }
+    }
+  }
+})
+
+test("help styles headings, command names and the optional hint, not their descriptions", () => {
+  const run = (env: NodeJS.ProcessEnv, args = ["--help"]) => {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "src/main.ts", ...args], {
+      cwd: new URL("../..", import.meta.url), encoding: "utf8",
+      env: { ...process.env, NO_COLOR: undefined, FORCE_COLOR: undefined, ...env },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+
+  const color = run({ FORCE_COLOR: "1" })
+  for (const env of [{}, { NO_COLOR: "", FORCE_COLOR: "1" }, { TERM: "dumb" }]) {
+    assert.equal(stripVTControlCharacters(color), run(env))
+  }
+
+  assert.match(color, /^\u001b\[1mCOMMANDS\u001b\[22m$/m)
+  assert.match(color, /^ +\u001b\[1mstop\u001b\[22m +Stop all detected copilot-relay server instances\.$/m)
+  assert.match(color, /\u001b\[1mcopilot-relay <command> --help\u001b\[22m\u001b\[3m for more information about a command\.\u001b\[23m/)
+  const probe = run({ FORCE_COLOR: "1" }, ["models", "--help"])
+  assert.match(probe, /\u001b\[1m--deep\u001b\[22m +Send real inference probes/)
+  assert.equal(stripVTControlCharacters(probe), run({}, ["models", "--help"]))
+  // The same executable must leave machine-readable streams byte-identical under force.
+  for (const args of [["cache", "--json"], ["completion", "bash"]]) {
+    const plain = run({}, args)
+    assert.equal(run({ FORCE_COLOR: "1" }, args), plain)
+    assert.doesNotMatch(plain, /\u001b/)
+    if (args[1] === "--json") {
+      assert.ok(Array.isArray(JSON.parse(plain)))
     }
   }
 })

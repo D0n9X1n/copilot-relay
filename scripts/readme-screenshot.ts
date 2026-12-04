@@ -38,6 +38,7 @@ const cubeColor = (index: number): string => {
 
 interface Style {
   bold: boolean
+  italic?: boolean
   fill?: string
 }
 
@@ -54,6 +55,8 @@ const applySgr = (style: Style, parameters: Array<number>): Style => {
       next.bold = true
     } else if (code === 22) {
       next.bold = false
+    } else if (code === 3 || code === 23) {
+      next.italic = code === 3
     } else if (code === 39) {
       next.fill = undefined
     } else if (code === 38 && parameters[index + 1] === 5) {
@@ -86,7 +89,9 @@ const lineSpans = (line: string): string => {
     } else if (part !== "") {
       const fill = style.fill === undefined ? "" : ` fill="${style.fill}"`
       const weight = style.bold ? " font-weight=\"bold\"" : ""
-      spans += fill === "" && weight === "" ? escapeXml(part) : `<tspan${fill}${weight}>${escapeXml(part)}</tspan>`
+      const italic = style.italic ? " font-style=\"italic\"" : ""
+      const attributes = fill + weight + italic
+      spans += attributes === "" ? escapeXml(part) : `<tspan${attributes}>${escapeXml(part)}</tspan>`
     }
   }
 
@@ -106,8 +111,9 @@ export const terminalSvg = (lines: Array<string>, title: string): string => {
   const dots = ["#ff5f57", "#febc2e", "#28c840"]
     .map((color, index) => `<circle cx="${padding + index * 20}" cy="${titleBar / 2}" r="6" fill="${color}"/>`)
     .join("")
+  // Chromium defaults SVG text to nowrap even under a whitespace-preserving group.
   const text = lines
-    .map((line, index) => `<text x="${padding}" y="${titleBar + padding + index * lineHeight}">${lineSpans(line)}</text>`)
+    .map((line, index) => `<text x="${padding}" y="${titleBar + padding + index * lineHeight}" style="white-space: pre">${lineSpans(line)}</text>`)
     .join("\n    ")
 
   // The title bar fills the top of the window, and the border is drawn last so nothing covers it.
@@ -148,7 +154,7 @@ const catalog = [
 const repoRoot = fileURLToPath(new URL("..", import.meta.url))
 
 const main = async (): Promise<void> => {
-  const lines = ["\u001b[1m$\u001b[22m copilot-relay models", "", ...renderModelRows(catalog, 24, true), "", ...renderSelectionGuide(selected, catalog)]
+  const lines = ["\u001b[1m$\u001b[22m copilot-relay models", "", ...renderModelRows(catalog, 24, true), "", ...renderSelectionGuide(selected, catalog, true)]
   const target = path.join(repoRoot, ".github/assets/models.svg")
 
   await fs.mkdir(path.dirname(target), { recursive: true })

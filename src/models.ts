@@ -2,14 +2,14 @@ import { defineCommand } from "citty"
 
 import { selectCopilotEndpoint } from "~/copilot/endpoint"
 import { loadStandaloneModelCatalog, type CopilotModelCatalog } from "~/copilot/models"
-import { readSelectionDocument, RemovedConfigKeysError, type AppConfig } from "~/lib/app-config"
+import { readSelectionDocument, ConfigValidationError, type AppConfig } from "~/lib/app-config"
 import { setupProxyAuth, signInLines } from "~/lib/auth"
 import { readProxyConfig, type ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
 import { consola } from "consola"
 
 import { flushLogs, log, registerLogSecret, scrubLogSecrets, setLogLevel, withoutConsoleLogging } from "~/lib/log"
-import { boldText, colorDepth, colorText, heading, printableCell, terminalText, withoutHiddenCharacters } from "~/lib/terminal"
+import { boldText, colorDepth, heading, italicText, printableCell, terminalText, withoutHiddenCharacters } from "~/lib/terminal"
 import { probeModels } from "~/lib/model-probe"
 import { probeReason } from "~/lib/model-probe-output"
 import {
@@ -83,7 +83,7 @@ const listingHeading = (search: string, result: ModelSearch, total: number, all:
 
   if (result.models.length === 0) {
     // The hint takes its own line, so a long search term cannot push it past 80 columns.
-    return `No upstream model matches "${label}".\nList them all with copilot-relay models --all.`
+    return `No upstream model matches "${label}".\n${italicText("List them all with ", color)}${boldText("copilot-relay models --all", color)}.`
   }
 
   return `No upstream model matches "${label}". ${boldText("Closest IDs", color)} (${result.models.length}):`
@@ -260,25 +260,22 @@ export const models = defineCommand({
         lines.push("", ...renderModelRows(result.models, depth), "")
       }
 
-      // The notes under the table are muted, so the eye stays on the table above them.
       const hidden = listed.length - shown.length
       if (search === "" && hidden > 0) {
-        lines.push(colorText(hidden === 1
-          ? "1 model that is not a chat model is hidden: copilot-relay models --all"
-          : `${hidden} models that are not chat models are hidden: copilot-relay models --all`, "muted", color), "")
+        const note = hidden === 1 ? "1 model that is not a chat model is hidden" : `${hidden} models that are not chat models are hidden`
+        lines.push(`${italicText(`${note}: `, color)}${boldText("copilot-relay models --all", color)}`, "")
       }
 
       if (result.models.length > 0) {
+        const command = `copilot-relay models --deep --model ${result.chosen?.id ?? "<id>"}`
         lines.push(
-          ...[
-            "Inference, tool, and effort compatibility are not verified by this listing.",
-            `Test one with copilot-relay models --deep --model ${result.chosen?.id ?? "<id>"}`,
-            "(a real request, so it consumes Copilot usage).",
-          ].map((note) => colorText(note, "muted", color)),
+          "Inference, tool, and effort compatibility are not verified by this listing.",
+          italicText("Test one with ", color) + boldText(printableCell(command), color),
+          "(a real request, so it consumes Copilot usage).",
         )
       }
 
-      lines.push("", ...renderSelectionGuide(appConfig.models.map((id) => printableCell(canonicalModelId(id, catalog.models))), listed).map(printableCell))
+      lines.push("", ...renderSelectionGuide(appConfig.models.map((id) => printableCell(canonicalModelId(id, catalog.models))), listed, color))
       // Table cells were made printable and scrubbed by the table before any cut, and every other
       // line holding user, catalog or config text was built from printable strings. Each line is
       // scrubbed once more as a backstop; hidden characters are removed but the table's color stays.
@@ -289,7 +286,7 @@ export const models = defineCommand({
       }
     } catch (error) {
       let detail = "Check configuration, authentication, and upstream connectivity."
-      if (error instanceof ModelsUsageError || error instanceof RemovedConfigKeysError) {
+      if (error instanceof ModelsUsageError || error instanceof ConfigValidationError) {
         detail = error.message
       } else if (error instanceof HTTPError) {
         // The client wraps local aborts in synthetic HTTP responses that carry a

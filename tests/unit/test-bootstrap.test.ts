@@ -88,7 +88,7 @@ test("a process a test starts keeps its stdout", async () => {
 
 // Shell-exported client paths must never win over the private home, including in a child test.
 test("the bootstrap replaces every inherited client profile location", async () => {
-  const keys = ["HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "LOCALAPPDATA", "XDG_CONFIG_HOME", "COPILOT_PROVIDERS_CONFIG"]
+  const keys = ["HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "COPILOT_PROVIDERS_CONFIG"]
   const outside = path.join(os.tmpdir(), "not-the-private-home")
   const env = Object.fromEntries(keys.map((key) => [key, outside]))
   const { stdout } = await runProbe("paths.mjs", `console.log(JSON.stringify(${JSON.stringify(keys)}.map((key) => process.env[key])))`, env)

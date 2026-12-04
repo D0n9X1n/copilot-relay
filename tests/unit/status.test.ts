@@ -42,6 +42,7 @@ const { checkDeep, hasVersionMismatch, readModels, relayListener, renderStatus, 
 const { findRelayOnPort, readRelayPidFileEntry, writeRelayPidFile } =
   await import("../../src/lib/lifecycle")
 const { paths } = await import("../../src/lib/paths")
+const { setupTargets } = await import("../../src/lib/client-setup")
 const { appVersion } = await import("../../src/lib/version")
 const { displayWidth } = await import("../../src/lib/terminal")
 type RelayStatus = Awaited<
@@ -69,18 +70,23 @@ const baseConfig = toStatusConfig({
   webSearchBackend: undefined,
 })
 
-test("fresh status reports a default selection and unknown receipts without creating relay files", async () => {
+test("fresh status reports no saved client choices and keeps historical JSON without creating relay files", async () => {
   const { collectStatus } = await import("../../src/status")
   const result = await collectStatus({ deep: false })
   const lookup = discoveryCalls.pop()
   assert.ok(lookup?.args.join(" ").includes(String(result.config.port)))
   await assert.rejects(fs.stat(paths.appDir), { code: "ENOENT" })
   assert.ok(result.config.models.length > 0)
-  assert.equal(result.setup["copilot-app"], "unknown")
-  assert.match(renderStatus(result).join("\n"), /copilot-app\s+unknown/)
+  assert.deepEqual(result.setup, Object.fromEntries(setupTargets.map((target) => [target, "unknown"])))
+  assert.equal(result.clientSetup.choice, "unrecorded")
+  assert.deepEqual(result.clientSetup.picked, [])
+  const text = renderStatus(result).join("\n")
+  assert.match(text, /No client selection saved/)
+  assert.doesNotMatch(text, /unknown|Not selected|Previously set up/i)
 })
 
 const baseStatus: RelayStatus = {
+  clientSetup: { choice: "unrecorded", picked: [], unpicked: [], previous: [] },
   config: baseConfig,
   setup: {},
   configPath: "/home/u/.copilot-relay/config.yaml",
@@ -104,6 +110,71 @@ const runningStatus: RelayStatus = {
 }
 
 const render = (status: RelayStatus): string => renderStatus(status).join("\n")
+
+test("an unreadable choice never calls clients unpicked; a confirmed empty choice does", () => {
+  const clientSetup: RelayStatus["clientSetup"] = { choice: "saved", picked: [], unpicked: [...setupTargets], previous: [] }
+  const empty = renderStatus({ ...baseStatus, clientSetup }, false, false, 24)
+  assert.match(empty.join("\n"), /No clients selected/)
+  const quiet = empty.slice(empty.indexOf("Not selected") + 1)
+  for (const name of ["Claude Code CLI", "Claude Desktop", "Codex CLI", "Codex app", "Copilot CLI", "GitHub Copilot app"]) {
+    assert.ok(quiet.some((line) => line.includes(name)), name)
+  }
+
+  const damaged = renderStatus({ ...baseStatus, clientSetup: { ...clientSetup, choice: "unreadable" } }, true, false).join("\n")
+  assert.match(damaged, /\u001b\[31mx Could not read saved client selection/)
+  assert.doesNotMatch(damaged, /No clients selected|Not selected|GitHub Copilot app|copilot-relay setup/)
+  assert.match(damaged, /Check .*client-picks\.json/)
+})
+
+test("file drift gets an inspection hint even when a different client needs setup", () => {
+  const lines = renderStatus({
+    ...runningStatus,
+    clientSetup: { choice: "saved", picked: [
+      { target: "codex-cli", state: "changed" }, { target: "copilot-cli", state: "missing" },
+    ], unpicked: [], previous: [] },
+  }, false, false)
+  assert.ok(lines.includes("  Review changed settings."))
+  assert.deepEqual(lines.filter((line) => line.includes("copilot-relay setup")), ["  copilot-relay setup copilot-cli"])
+})
+
+test("each picked client keeps its disk state in plain text, even in a narrow ASCII terminal", () => {
+  const checks = [
+    ["match", "Files match setup"], ["changed", "Changed since setup"], ["missing", "File missing"],
+    ["unreadable", "Could not read settings"], ["profile-changed", "Profile changed"], ["selection-changed", "Relay settings changed"],
+    ["unverified", "Not verified"], ["import-ready", "Ready to import"], ["in-app", "Check in app"],
+    ["overridden", "Overridden"], ["failed", "Setup failed"],
+  ] as const
+  for (const [state, label] of checks) {
+    const status: RelayStatus = {
+      ...runningStatus,
+      clientSetup: { choice: "saved", picked: [{ target: "claude-code-app", state }], unpicked: ["copilot-app"], previous: [] },
+    }
+    for (const width of [24, 40, 80]) {
+      const lines = renderStatus(status, false, false, width)
+      const selected = lines.indexOf("Selected clients")
+      const quiet = lines.indexOf("Not selected")
+      assert.ok(selected >= 0 && selected < quiet)
+      const detail = lines.slice(selected + 1, quiet).join(" ").replace(/\s+/g, " ")
+      assert.ok(detail.includes("[x] Claude Desktop"), detail)
+      assert.ok(detail.includes(label), detail)
+      if (["missing", "unverified", "selection-changed", "profile-changed", "failed"].includes(state)) {
+        assert.match(detail, /copilot-relay setup claude-code-app/)
+      } else if (state === "changed") {
+        assert.match(detail, /Review changed settings/)
+        assert.doesNotMatch(detail, /copilot-relay setup|repair/i)
+      } else if (state === "unreadable") {
+        assert.match(detail, /Check file permissions/)
+      }
+
+      assert.doesNotMatch(detail, /GitHub Copilot app|broken|\u001b/i)
+      assert.ok(lines.slice(quiet + 1).some((line) => line.includes("GitHub Copilot app")))
+      for (const line of lines.slice(selected)) {
+        assert.ok(displayWidth(line) <= width, `${width}: ${line}`)
+        assert.doesNotMatch(line, /[^\x20-\x7e]/)
+      }
+    }
+  }
+})
 
 // Why: status answers "is it up and usable" first. A heading names the build and address, state
 // rows lead with a mark so they read without color, and the paths and config follow under their own
@@ -187,6 +258,8 @@ test("status JSON command stays uncolored even when color is forced", async (t) 
     assert.equal(report.running, false)
     assert.equal(process.exitCode, 1)
     assert.equal(report.config.port, 4199)
+    assert.equal(report.clientSetup.choice, "unrecorded")
+    assert.equal(report.setup["codex-cli"], "unknown")
   } finally {
     if (originalForce === undefined) {
       delete process.env.FORCE_COLOR
@@ -994,7 +1067,38 @@ test("status command output never contains the configured apiKey", async (t) => 
   }
 })
 
-test("status names stale and current targets after a reorder and advises setup without changing health codes", async () => {
+test("consecutive status checks reread only the picked client's state and never repair its files", async () => {
+  const { collectStatus } = await import("../../src/status")
+  const { readClientPicks, saveClientPicks } = await import("../../src/lib/client-status")
+  const { getCopilotProvidersPath } = await import("../../src/lib/defaults")
+  const providers = getCopilotProvidersPath()
+  const choice = await readClientPicks()
+  await saveClientPicks(choice, setupTargets, ["copilot-cli"])
+  await fs.writeFile(paths.configPath, "port: 4199\n")
+  await fs.mkdir(path.dirname(providers), { recursive: true })
+  try {
+    await fs.writeFile(providers, "{}")
+    const before = await collectStatus({ deep: false })
+    assert.deepEqual(before.clientSetup.picked, [{ target: "copilot-cli", state: "unverified" }])
+    assert.match(render(before), /\[x\] Copilot CLI\s+! Not verified/)
+    await fs.writeFile(providers, "{broken")
+    const after = await collectStatus({ deep: false })
+    assert.deepEqual(after.clientSetup, {
+      choice: "saved", picked: [{ target: "copilot-cli", state: "unreadable" }],
+      unpicked: setupTargets.filter((target) => target !== "copilot-cli"), previous: [],
+    })
+    assert.match(render(after), /\[x\] Copilot CLI\s+\S+ Could not read settings/)
+    assert.deepEqual(before.setup, after.setup)
+    assert.equal(await fs.readFile(providers, "utf8"), "{broken")
+    assert.equal(resolveExitCode({ ...after, running: true, health: { ok: true } }), 0)
+  } finally {
+    await fs.rm(choice.snapshot.requestedPath)
+    await fs.rm(providers, { force: true })
+    await fs.rm(paths.configPath)
+  }
+})
+
+test("old receipts stay historical after a reorder and imply neither picks nor health", async () => {
   const { collectStatus } = await import("../../src/status")
   const { recordSetupSelection } = await import("../../src/lib/setup-receipt")
   const original = ["first", "second"]
@@ -1007,7 +1111,8 @@ test("status names stale and current targets after a reorder and advises setup w
   const before = await collectStatus({ deep: false })
   assert.equal(before.setup["claude-code-cli"], "current")
   assert.equal(before.setup["codex-cli"], "current")
-  assert.doesNotMatch(render(before), /copilot-relay setup/)
+  assert.equal(before.clientSetup.choice, "unrecorded")
+  assert.deepEqual(before.clientSetup.picked, [])
 
   await setModels(reordered)
   await recordSetupSelection("codex-cli", reordered)
@@ -1016,9 +1121,10 @@ test("status names stale and current targets after a reorder and advises setup w
   assert.equal(after.setup["claude-code-cli"], "stale")
   assert.equal(after.setup["codex-cli"], "current")
   const output = render(after)
-  assert.match(output, /^ {4}claude-code-cli\s+stale$/m)
-  assert.match(output, /^ {4}codex-cli\s+current$/m)
-  assert.match(output, /Selection changed; run copilot-relay setup/)
+  assert.match(output, /No client selection saved/)
+  assert.match(output, /Previously set up: Claude Code CLI, Codex CLI/)
+  assert.doesNotMatch(output, /\[x\]|Not selected|Files match setup|stale|unknown/)
+  assert.match(output, /copilot-relay setup/)
 
   assert.equal(resolveExitCode(after), 1)
   assert.equal(resolveExitCode({ ...after, running: true, health: { ok: true } }), 0)
@@ -1033,7 +1139,7 @@ test.after(async () => {
   assert.deepEqual(signalCalls, [])
 
   // Each port lookup asked about 4199 only and never scanned every process.
-  assert.equal(discoveryCalls.length, 7)
+  assert.equal(discoveryCalls.length, 9)
   for (const { file, args } of discoveryCalls) {
     if (process.platform === "win32") {
       assert.equal(file, "powershell.exe")

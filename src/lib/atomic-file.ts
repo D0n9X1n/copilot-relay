@@ -103,6 +103,15 @@ const resolveTarget = async (filePath: string, remainingLinks = 40): Promise<str
   }
 }
 
+export const decodeFileText = (bytes: Buffer): string => {
+  const raw = bytes.toString("utf8")
+  if (raw.includes("�") && !Buffer.from(raw, "utf8").equals(bytes)) {
+    throw new Error("File is not valid UTF-8.")
+  }
+
+  return raw
+}
+
 const readStableSnapshot = async (filePath: string): Promise<FileSnapshot> => {
   const requestedPath = path.resolve(filePath)
   const resolvedPath = await resolveTarget(requestedPath)
@@ -125,7 +134,7 @@ const readStableSnapshot = async (filePath: string): Promise<FileSnapshot> => {
   let raw: string
   let after: Stats
   try {
-    raw = await fs.readFile(resolvedPath, "utf8")
+    raw = decodeFileText(await fs.readFile(resolvedPath))
     after = await fs.lstat(resolvedPath)
   } catch (error) {
     if (isMissing(error)) {

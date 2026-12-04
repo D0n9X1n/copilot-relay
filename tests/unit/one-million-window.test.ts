@@ -19,7 +19,6 @@ for (const key of Object.keys(process.env)) {
 }
 
 const { planClaudeConfig } = await import("../../src/lib/claude-settings")
-const { planClaudeDesktop } = await import("../../src/lib/claude-app")
 const { planClientSetup, applyClientSetup } = await import("../../src/lib/client-setup")
 const { paths } = await import("../../src/lib/paths")
 const { readAppConfig } = await import("../../src/lib/app-config")
@@ -73,9 +72,14 @@ for (const { label, window } of cases) {
       models: [{ id: "gpt-fixture", capabilities }],
     })
     assert.equal((await plan.apply()).status, "applied")
-    const settings = JSON.parse(await fs.readFile(configPath, "utf8")) as { model?: string }
+    const settings = JSON.parse(await fs.readFile(configPath, "utf8"))
+    const model = oneMillion ? "gpt-fixture[1m]" : "gpt-fixture"
+    const context = oneMillion ? "1M" : label
 
-    assert.equal(settings.model, oneMillion ? "gpt-fixture[1m]" : "gpt-fixture")
+    assert.equal(settings.model, model)
+    assert.deepEqual(settings.modelPicker.options, [{
+      model, label: window === undefined ? model : `gpt-fixture (${context} context)`, description: "Via Copilot Relay",
+    }])
   })
 
   test(`the Codex catalog lists the bare selection with its own limits at a ${label} window`, async () => {
@@ -90,12 +94,16 @@ for (const { label, window } of cases) {
     assert.equal(entry.max_context_window, window)
   })
 
-  test(`the Claude app marks 1M support from the prompt limit at a ${label} window`, () => {
-    const plan = planClaudeDesktop("http://localhost:4142", [{ id: "claude-sonnet-fixture", capabilities }])
-    assert.equal(plan.status, "manual")
-    const gateway = plan.detail?.match(/\{.*\}/)?.[0]
-    assert.ok(gateway)
-    const [entry] = JSON.parse(gateway).inferenceModels
+  test(`the Desktop import marks 1M support from the prompt limit at a ${label} window`, async () => {
+    const baseUrl = "http://localhost:4142"
+    const model = "claude-sonnet-fixture"
+    const catalog = { baseUrl, models: new Map([[model, { ...capabilities, supportedEndpoints: ["/v1/messages"] }]]) }
+    const appConfig = { ...await readAppConfig(), apiKey: "", copilotBaseUrl: baseUrl, claudeUpstreamApi: "auto" as const, models: [model] }
+    const [row] = await applyClientSetup(await planClientSetup(["claude-code-app"], { baseUrl, appConfig, catalog, force: true }))
+    assert.equal(row.status, "manual")
+    const gateway = JSON.parse(await fs.readFile(row.path, "utf8"))
+    assert.deepEqual(gateway.inference.credential, { kind: "static", apiKey: "dummy" })
+    const [entry] = gateway.models.list
     assert.equal(entry.name, "claude-sonnet-fixture")
     assert.equal(entry.supports1m, oneMillion ? true : undefined)
     assert.equal(entry.prefer1m, oneMillion ? true : undefined)
