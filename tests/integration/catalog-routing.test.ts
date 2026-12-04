@@ -572,10 +572,10 @@ test("provider reload cannot change an admitted Responses search final pass", as
   assert.equal(config.copilotBaseUrl, "https://new-provider.invalid")
 })
 
-for (const stream of [false, true]) {
+for (const [id, stream] of [["grok-task-model", false], ["vendor/model:v2", true]] as const) {
   test(`an unavailable optional model is named in its ${stream ? "stream" : "response"} without retrying GPT`, async () => {
-    runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: "xai-tool-model" }
-    const config = configFor("xai-tool-model", { supportedEndpoints: ["/chat/completions"] })
+    runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: id }
+    const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
     config.modelCatalog = { baseUrl, models: new Map([...config.modelCatalog!.models, ["main", { supportedEndpoints: ["/chat/completions"] }]]) }
     const sent: string[] = []
     await withRecordedTransport({
@@ -589,16 +589,17 @@ for (const stream of [false, true]) {
       const rejected = await post(config, { model: "grok", stream })
       const text = await rejected.text()
       assert.equal(rejected.status, stream ? 200 : 404)
-      assert.match(text, /xai-tool-model/)
+      assert.ok(text.includes(`(model=${id})`), text)
       if (stream) {
         assert.match(text, /event: error/)
+        assert.ok(text.includes(`request_id=${rejected.headers.get("x-copilot-relay-request-id")}`))
       } else {
         assert.match(text, /model_not_found/)
       }
 
-      assert.deepEqual(sent, ["xai-tool-model"])
+      assert.deepEqual(sent, [id])
       await assertReply(await post(config), "main", false)
-      assert.deepEqual(sent, ["xai-tool-model", "main"])
+      assert.deepEqual(sent, [id, "main"])
     })
   })
 }
@@ -778,38 +779,48 @@ test("invalid messages keep the same response for required and optional slots", 
   })
 })
 
-test("optional model errors redact credential-shaped IDs and echoed credentials without losing the provider code", async () => {
-  const id = "sk-optional-fixture"
-  runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: id }
-  const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
-  await withRecordedTransport({
-    fetch: async () => Response.json({ error: { code: "model_not_supported", message: "Denied for sk-optional-fixture", details: { token: "fixture-only" } } }, { status: 404 }),
-    refresh: async () => {},
-  }, async () => {
-    const response = await post(config, { model: "grok" })
-    const text = await response.text()
-    assert.equal(response.status, 404)
-    assert.match(text, /model_not_supported/)
-    assert.match(text, /model=\[redacted\]/)
-    assert.doesNotMatch(text, /sk-optional-fixture|fixture-only/)
+for (const [kind, id] of [
+  ["credential", "sk-optional-fixture"],
+  ["namespaced credential", "vendor/sk-optional-fixture"],
+  ["registered token", "vendor/fixture-only"],
+  ["credential with a control character", "vendor/s\u001b[0mk-optional-fixture"],
+  ["gateway URL", "https:gateway.invalid/private-fixture"],
+]) {
+  test(`optional model errors redact a ${kind} and echoed credentials without losing the provider code`, async () => {
+    runtimeState.modelRouting = { gptModel: "main", opusModel: "other", grokModel: id }
+    const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
+    await withRecordedTransport({
+      fetch: async () => Response.json({ error: { code: "model_not_supported", message: "Denied for sk-optional-fixture", details: { token: "fixture-only" } } }, { status: 404 }),
+      refresh: async () => {},
+    }, async () => {
+      const response = await post(config, { model: "grok" })
+      const text = await response.text()
+      assert.equal(response.status, 404)
+      assert.match(text, /model_not_supported/)
+      assert.match(text, /model=\[redacted\]/)
+      assert.doesNotMatch(text, /sk-optional-fixture|fixture-only|private-fixture/)
+    })
   })
-})
+}
 
-test("a provider rejection with a top-level code retains its details and the selected optional model", async () => {
+test("a provider rejection with a top-level code keeps its details alongside the Claude error", async () => {
   const id = "alternate"
   runtimeState.modelRouting = { gptModel: "main", opusModel: "other", geminiModel: id }
   const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
-  const details = [{ reason: "not_entitled" }]
+  const details = { feature: "inference" }
   await withRecordedTransport({
-    fetch: async () => Response.json({ code: "model_not_supported", details }, { status: 403 }),
+    fetch: async () => Response.json({ code: "model_not_supported", details }, { status: 403, headers: { "x-request-id": "provider-fixture" } }),
     refresh: async () => {},
   }, async () => {
     const response = await post(config, { model: "gemini" })
-    const body = await response.json() as { code: string; details: unknown }
+    const body = await response.json() as { code: string; details: unknown; type: string; error: { type: string; message: string } }
     assert.equal(response.status, 403)
+    assert.equal(response.headers.get("x-request-id"), "provider-fixture")
     assert.equal(body.code, "model_not_supported")
     assert.deepEqual(body.details, details)
-    assert.match(JSON.stringify(body), /model=alternate/)
+    assert.equal(body.type, "error")
+    assert.equal(body.error.type, "api_error")
+    assert.match(body.error.message, /model=alternate/)
   })
 })
 

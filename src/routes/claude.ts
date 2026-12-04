@@ -86,9 +86,15 @@ const safeErrorText = (text: string): string => {
   return credentialPattern.test(value) ? redactedMarker : value
 }
 
+// The "sk-" inside "task-model" is not a credential prefix.
+const modelCredential = new RegExp(`(?<![A-Za-z0-9])${credentialPattern.source}`)
+
 const safeModelLabel = (model: string): string => {
-  const label = safeErrorText(model)
-  return /^[\w.\[\]-]{1,128}$/.test(label) ? label : redactedMarker
+  if (model.length > 128 || printableCell(model) !== model || /https?:/i.test(model) || modelCredential.test(model)) {
+    return redactedMarker
+  }
+
+  return /^[\w.\[\]-]+(?:[/:][\w.\[\]-]+)*$/.test(model) ? model : redactedMarker
 }
 
 const modelErrorResponse = (model: string, text: string, response: Response): Response => {
@@ -100,6 +106,11 @@ const modelErrorResponse = (model: string, text: string, response: Response): Re
   try {
     const body = JSON.parse(text, (_key, value: unknown) => typeof value === "string" ? safeErrorText(value) : value)
     if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+      if (!Object.hasOwn(body, "error")) {
+        body.type ??= "error"
+        body.error = { type: "api_error", message: body.message }
+      }
+
       const details = typeof body.error === "object" && body.error !== null && !Array.isArray(body.error) ? body.error : body
       details.message = typeof details.message === "string" ? `${details.message} (${label})` : message
       return Response.json(body, init)
