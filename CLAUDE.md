@@ -139,8 +139,6 @@ Set **both `HOME` and `USERPROFILE`**, and `CODEX_HOME` and `CLAUDE_CONFIG_DIR` 
 
 Integration tests mock upstream Copilot. They must never call the real service.
 
-**Diagnosing regressions:** Reproduce the failure with the smallest input that shows it. Compare the same input on a known-good revision and the failing revision, then trace the first difference that explains what the caller sees. Add a regression test that fails before the fix and passes after it.
-
 ## Public API
 
 Claude Code-compatible routes plus the Responses route Codex uses: `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models`, `GET /healthz`, `GET|HEAD /api/hello`, and `POST /v1/responses` (Codex CLI and the Codex app; a passthrough to Copilot `/responses` that changes only the fields Copilot rejects, or a translation to native Messages for Claude models, see `wiki/EN-Codex.md`). Unknown routes return 500 and log the payload for later compatibility work. Do not add routes outside this surface without a deliberate product decision. `/api/hello` is Claude Code's reachability probe, answered statically by `src/server.ts` — the client sends it, so it is part of the surface rather than scaffolding to remove.
