@@ -1,11 +1,35 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { normalizeResponsesToolSchema } from "../../src/copilot/tool-schema"
+import { normalizeGeminiChatTools, normalizeResponsesToolSchema } from "../../src/copilot/tool-schema"
+import type { Tool } from "../../src/copilot/types"
 import {
   artifactFieldPattern,
   artifactToolSchema,
 } from "../fixtures/artifact-tool"
+
+test("Gemini preserves ordinary schemas, conflicting item constraints, and keyword-shaped literal data", () => {
+  const literal = { type: "array", items: { type: "string" }, enum: ["a"] }
+  const parameters = { type: "object", properties: {
+    example: { type: "object", default: literal, examples: [literal] },
+    constrained: { ...literal, items: { type: "string", enum: ["b"] } },
+    mixed: { ...literal, enum: ["a", ["b"]] },
+    union: { type: ["object", "null"], anyOf: [{ const: null }], not: { const: null } },
+  } }
+  const tools: Tool[] = [{ type: "function", function: { name: "keep", parameters } }]
+  assert.equal(normalizeGeminiChatTools(tools), tools)
+
+  const choices = { ...literal, description: "Ordered colors.", enum: [["red", "blue"]] }
+  const colorTool: Tool = { type: "function", function: { name: "choose", parameters: { properties: { choices } } } }
+  const original = structuredClone(colorTool)
+  const result = normalizeGeminiChatTools([...tools, colorTool])
+  assert.equal(result[0], tools[0])
+  assert.deepEqual(result[1]!.function.parameters, { properties: { choices: {
+    type: "array", items: literal.items, description: 'Ordered colors.\n\n{enum: [["red","blue"]]}',
+  } } })
+  assert.deepEqual(colorTool, original)
+  assert.equal(normalizeGeminiChatTools(result), result)
+})
 
 test("omits rejected Artifact patterns without changing other constraints or the input", () => {
   const original = structuredClone(artifactToolSchema)

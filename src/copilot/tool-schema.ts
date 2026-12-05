@@ -1,3 +1,5 @@
+import type { Tool } from "./types"
+
 const schemaMapKeywords = new Set([
   "$defs",
   "definitions",
@@ -92,15 +94,15 @@ function mapRecord(
 }
 
 // Copy-on-write, like mapRecord. Holes and the length are kept, as Array.prototype.map keeps them.
-function mapArray(values: Array<unknown>): Array<unknown> {
-  let copy: Array<unknown> | undefined
+function mapArray<T>(values: Array<T>, map: (value: T) => T): Array<T> {
+  let copy: Array<T> | undefined
   for (let index = 0; index < values.length; index++) {
     if (!(index in values)) {
       continue
     }
 
-    const value = values[index]
-    const mapped = normalizeSchemaValue(value)
+    const value = values[index]!
+    const mapped = map(value)
     if (!copy && Object.is(mapped, value)) {
       continue
     }
@@ -118,12 +120,21 @@ function mapArray(values: Array<unknown>): Array<unknown> {
   return copy
 }
 
-function normalizeSchemaValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return mapArray(value)
-  }
+type Schema = Record<string, unknown>
 
-  return isRecord(value) ? normalizeResponsesToolSchema(value) : value
+function mapSchemaChildren(schema: Schema, normalize: (node: Schema) => Schema): Schema {
+  const visit = (value: unknown): unknown => isRecord(value) ? normalize(value) : value
+  return mapRecord(schema, (key, value) => {
+    if (schemaMapKeywords.has(key) && isRecord(value)) {
+      return mapRecord(value, (_name, child) => visit(child))
+    }
+
+    if (nestedSchemaKeywords.has(key)) {
+      return Array.isArray(value) ? mapArray(value, visit) : visit(value)
+    }
+
+    return value
+  })
 }
 
 // Responses rejects these otherwise valid Claude regex constraints. Adapt only what is sent
@@ -132,23 +143,91 @@ function normalizeSchemaValue(value: unknown): unknown {
 export function normalizeResponsesToolSchema(
   schema: Record<string, unknown>,
 ): Record<string, unknown> {
-  return mapRecord(schema, (key, value) => {
-    if (
-      key === "pattern"
-      && typeof value === "string"
-      && hasUnsupportedPatternFeatures(value)
-    ) {
-      return removed
-    }
+  const children = mapSchemaChildren(schema, normalizeResponsesToolSchema)
+  if (typeof children.pattern !== "string" || !hasUnsupportedPatternFeatures(children.pattern)) {
+    return children
+  }
 
-    if (schemaMapKeywords.has(key) && isRecord(value)) {
-      return mapRecord(value, (_name, nested) => normalizeSchemaValue(nested))
-    }
-
-    if (nestedSchemaKeywords.has(key)) {
-      return normalizeSchemaValue(value)
-    }
-
-    return value
-  })
+  return mapRecord(children, (key, value) => key === "pattern" ? removed : value)
 }
+
+const nullableType = (type: unknown, name: string): boolean =>
+  Array.isArray(type) && type.length === 2 && type.includes(name) && type.includes("null")
+
+function geminiArrayEnum(schema: Schema): Schema {
+  const { enum: choices, items, type, description } = schema
+  if (!Array.isArray(choices) || choices.length === 0 || !isRecord(items)
+    || (type !== "array" && !nullableType(type, "array"))
+    || (description !== undefined && typeof description !== "string")) {
+    return schema
+  }
+
+  const notes: string[] = []
+  let element = items
+  if (choices.every(Array.isArray)) {
+    // An enum of entire sequences is not an enum of their elements. Keep it as guidance on the wire.
+    notes.push(`enum: ${JSON.stringify(choices)}`)
+  } else if (!Object.hasOwn(items, "enum") && !Object.hasOwn(items, "const") && choices.every((choice) =>
+    items.type === "integer" ? Number.isInteger(choice) :
+      ["string", "number", "boolean"].includes(typeof choice) && typeof choice === items.type)) {
+    element = { ...items, enum: choices }
+  } else {
+    return schema
+  }
+
+  if (type !== "array") {
+    notes.push(`type: ${JSON.stringify(type)}`)
+  }
+
+  const result: Schema = { ...schema, type: "array", items: element }
+  delete result.enum
+  if (notes.length) {
+    const hint = `{${notes.join(", ")}}`
+    result.description = description ? `${description}\n\n${hint}` : hint
+  }
+
+  return result
+}
+
+const stringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string")
+
+function geminiObjectUnion(schema: Schema): Schema {
+  const { anyOf, required, type, ...annotations } = schema
+  if (!Array.isArray(anyOf) || !anyOf.length || (type !== "object" && !nullableType(type, "object"))
+    || (required !== undefined && !stringList(required))
+    || Object.keys(annotations).some((key) => key !== "description" && key !== "title")) {
+    return schema
+  }
+
+  const alternatives: Schema[] = []
+  let acceptsNull = false
+  for (const arm of anyOf) {
+    if (!isRecord(arm) || !isRecord(arm.properties) || (arm.type !== undefined && arm.type !== "object")
+      || (arm.required !== undefined && !stringList(arm.required))
+      || Object.keys(arm).some((key) => !["properties", "type", "required", "description", "title"].includes(key))) {
+      return schema
+    }
+
+    // An untyped properties/required branch matches null; a typed object branch does not.
+    acceptsNull ||= arm.type === undefined
+    const branch = { ...arm, type: "object" }
+    alternatives.push(required ? { ...branch, required: [...new Set([...(arm.required ?? []), ...required])] } : branch)
+  }
+
+  if (type !== "object" && acceptsNull) {
+    alternatives.push({ type: "null" })
+  }
+
+  return { ...annotations, anyOf: alternatives }
+}
+
+function normalizeGeminiToolSchema(schema: Schema): Schema {
+  const children = mapSchemaChildren(schema, normalizeGeminiToolSchema)
+  return children.anyOf === undefined ? geminiArrayEnum(children) : geminiObjectUnion(children)
+}
+
+export const normalizeGeminiChatTools = (tools: Tool[]): Tool[] => mapArray(tools, (tool) => {
+  const parameters = normalizeGeminiToolSchema(tool.function.parameters)
+  return parameters === tool.function.parameters ? tool : { ...tool, function: { ...tool.function, parameters } }
+})

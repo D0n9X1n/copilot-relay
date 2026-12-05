@@ -153,6 +153,81 @@ const assertReply = async (response: Response, id: string, stream: boolean) => {
   }
 }
 
+test("Gemini chat advertises scalar item choices without turning whole-array choices into item choices", async () => {
+  const model = "gemini-4-neon"
+  runtimeState.modelRouting = { models: [model] }
+  const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
+  const color = { type: ["array", "null"], items: { type: "integer" }, enum: [10, 20, 30] }
+  const pairs = { type: "array", items: { type: "integer" }, enum: [[10, 20], [20, 30]] }
+  const input_schema = { type: "object", properties: { color, pairs } }
+  const seen: RecordedRequest[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      seen.push(request)
+      return reply(request)
+    },
+    refresh: async () => assert.fail("Unexpected refresh"),
+  }, async () => assertReply(await post(config, { tools: [{ name: "choose", input_schema }] }), model, false))
+
+  assert.deepEqual(seen.map((request) => request.path), ["/chat/completions"])
+  assert.deepEqual(JSON.parse(seen[0]!.body!).tools[0].function.parameters.properties, {
+    color: { type: "array", items: { type: "integer", enum: [10, 20, 30] }, description: '{type: ["array","null"]}' },
+    pairs: { type: "array", items: { type: "integer" }, description: "{enum: [[10,20],[20,30]]}" },
+  })
+})
+
+test("Gemini chat keeps nullable object alternatives and their required fields inside anyOf", async () => {
+  const model = "gemini-4-neon"
+  runtimeState.modelRouting = { models: [model] }
+  const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
+  const left = { properties: { kind: { const: "left" }, text: { type: "string" } }, required: ["text"] }
+  const right = { properties: { kind: { const: "right" } } }
+  const items = { type: ["object", "null"], required: ["kind"], anyOf: [left, right] }
+  const input_schema = { type: "object", properties: { routes: { type: "array", items } } }
+  const seen: RecordedRequest[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      seen.push(request)
+      return reply(request)
+    },
+    refresh: async () => assert.fail("Unexpected refresh"),
+  }, async () => assertReply(await post(config, { tools: [{ name: "route", input_schema }] }), model, false))
+
+  const actual = JSON.parse(seen[0]!.body!).tools[0].function.parameters.properties.routes.items
+  assert.deepEqual(actual, { anyOf: [
+    { ...left, type: "object", required: ["text", "kind"] },
+    { ...right, type: "object", required: ["kind"] },
+    { type: "null" },
+  ] })
+})
+
+test("chat schema compatibility stays on the selected upstream and does not leak into a Responses retry", async () => {
+  const value = { type: "array", items: { type: "integer" }, enum: [1, 2] }
+  const input_schema = { type: "object", properties: { value } }
+  for (const model of ["claude-opus-5.5", "gemini-4-neon"]) {
+    runtimeState.modelRouting = { models: [model] }
+    const config = configFor(model, { supportedEndpoints: ["/chat/completions", "/responses"] })
+    const paths: string[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        paths.push(request.path)
+        const tool = JSON.parse(request.body!).tools[0]
+        if (model === "gemini-4-neon" && request.path === "/chat/completions") {
+          assert.deepEqual(tool.function.parameters.properties.value, { type: "array", items: { type: "integer", enum: [1, 2] } })
+          return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
+        }
+
+        const parameters = request.path === "/responses" ? tool.parameters : tool.function.parameters
+        assert.deepEqual(parameters, input_schema)
+        return reply(request)
+      },
+      refresh: async () => assert.fail("Unexpected refresh"),
+    }, async () => assertReply(await post(config, { tools: [{ name: "choose", input_schema }] }), model, false))
+
+    assert.deepEqual(paths, model === "gemini-4-neon" ? ["/chat/completions", "/responses"] : ["/chat/completions"])
+  }
+})
+
 for (const id of skippedModels) {
   for (const endpoint of ["/chat/completions", "/responses"] as const) {
     for (const stream of [false, true]) {

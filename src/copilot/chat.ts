@@ -12,6 +12,7 @@ import {
 } from "~/lib/models"
 import { boundModelOutputTokens, getCachedCopilotModel, resolveModelReasoningEffort } from "~/copilot/models"
 import { requireCopilotEndpoint } from "~/copilot/endpoint"
+import { buildChatRequestPayload, type ChatCompletionsRequestPayload } from "./chat-payload"
 import { markDiscardedResponse } from "~/lib/request-trace"
 import { collectChatCompletionStream, normalizeChatCompletionStream, type ChatStreamEvent } from "~/copilot/stream"
 import {
@@ -39,9 +40,6 @@ import {
   type ResponsesRequestPayload,
 } from "./responses"
 
-const usesMaxCompletionTokens = (modelId: string): boolean =>
-  modelId.startsWith("gpt-5")
-
 const continuePrefillPrompt =
   "Continue the assistant response from the previous assistant message."
 
@@ -61,52 +59,6 @@ interface CreateChatCompletionsOptions {
   requestedThinking?: string
   signal?: AbortSignal
   timeoutMs?: number
-}
-
-const maxUserLength = 64
-
-export const sanitizeUserIdentifier = (
-  user: string | null | undefined,
-): string | undefined => {
-  if (!user) {
-    return undefined
-  }
-
-  return user.slice(0, maxUserLength)
-}
-
-type ChatCompletionsRequestPayload = Omit<
-  ChatCompletionsPayload,
-  "max_tokens"
-> & {
-  max_tokens?: number | null
-  max_completion_tokens?: number | null
-}
-
-const buildRequestPayload = (
-  payload: ChatCompletionsPayload,
-): ChatCompletionsRequestPayload => {
-  if (
-    !usesMaxCompletionTokens(payload.model)
-    || payload.max_tokens === null
-    || payload.max_tokens === undefined
-  ) {
-    const sanitizedPayload = {
-      ...payload,
-      user: sanitizeUserIdentifier(payload.user),
-    }
-
-    return sanitizedPayload
-  }
-
-  // GPT-5-class Copilot endpoints reject max_tokens and require the newer
-  // max_completion_tokens field; older models still use max_tokens.
-  return {
-    ...payload,
-    max_tokens: undefined,
-    max_completion_tokens: payload.max_tokens,
-    user: sanitizeUserIdentifier(payload.user),
-  }
 }
 
 // Copilot's Claude-family models reject a conversation that does not end with a
@@ -293,10 +245,8 @@ export const createChatCompletions = async (
   const provider = getCopilotProviderContext(config)
   const enableVision = messagesIncludeImage(compatiblePayload.messages)
   const initiator = options.initiator ?? "agent"
-  const requestPayload = buildRequestPayload(compatiblePayload)
-
   // Undefined only when the model advertises no effort support and none was requested.
-  const effectiveEffortLabel = requestPayload.reasoning_effort ?? "omitted"
+  const effectiveEffortLabel = compatiblePayload.reasoning_effort ?? "omitted"
 
   log.info(
     sanitizeTerminalString([
@@ -325,6 +275,7 @@ export const createChatCompletions = async (
     }))
   }
 
+  const requestPayload = buildChatRequestPayload(compatiblePayload)
   const response = await fetchCopilot(
     provider,
     "/chat/completions",
