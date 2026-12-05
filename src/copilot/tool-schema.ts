@@ -151,13 +151,13 @@ export function normalizeResponsesToolSchema(
   return mapRecord(children, (key, value) => key === "pattern" ? removed : value)
 }
 
-const nullableType = (type: unknown, name: string): boolean =>
+const isNullableType = (type: unknown, name: string): boolean =>
   Array.isArray(type) && type.length === 2 && type.includes(name) && type.includes("null")
 
 function geminiArrayEnum(schema: Schema): Schema {
   const { enum: choices, items, type, description } = schema
   if (!Array.isArray(choices) || choices.length === 0 || !isRecord(items)
-    || (type !== "array" && !nullableType(type, "array"))
+    || (type !== "array" && !isNullableType(type, "array"))
     || (description !== undefined && typeof description !== "string")) {
     return schema
   }
@@ -189,13 +189,13 @@ function geminiArrayEnum(schema: Schema): Schema {
   return result
 }
 
-const stringList = (value: unknown): value is string[] =>
+const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string")
 
 function geminiObjectUnion(schema: Schema): Schema {
   const { anyOf, required, type, ...annotations } = schema
-  if (!Array.isArray(anyOf) || !anyOf.length || (type !== "object" && !nullableType(type, "object"))
-    || (required !== undefined && !stringList(required))
+  if (!Array.isArray(anyOf) || !anyOf.length || (type !== "object" && !isNullableType(type, "object"))
+    || (required !== undefined && !isStringList(required))
     || Object.keys(annotations).some((key) => key !== "description" && key !== "title")) {
     return schema
   }
@@ -204,7 +204,7 @@ function geminiObjectUnion(schema: Schema): Schema {
   let acceptsNull = false
   for (const arm of anyOf) {
     if (!isRecord(arm) || !isRecord(arm.properties) || (arm.type !== undefined && arm.type !== "object")
-      || (arm.required !== undefined && !stringList(arm.required))
+      || (arm.required !== undefined && !isStringList(arm.required))
       || Object.keys(arm).some((key) => !["properties", "type", "required", "description", "title"].includes(key))) {
       return schema
     }

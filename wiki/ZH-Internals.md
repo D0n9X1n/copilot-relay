@@ -48,7 +48,8 @@ src/
     responses.ts              Responses API 翻译、prompt_cache_key
     native.ts                 原生 Claude 传输及签名 WebSearch 历史
     stream.ts                 共用聚合逻辑与完整流校验
-    tool-schema.ts            仅用于 Responses 的工具 schema 兼容处理
+    chat-payload.ts           聊天请求的出站格式与用户标识符截断
+    tool-schema.ts            Responses 和 Gemini 聊天接口的工具 schema 兼容处理
     types.ts                  上游 payload 类型
 
   lib/
@@ -466,11 +467,12 @@ pattern 后，上游的下一层校验仍会拒绝前瞻断言。
 中继只从发往上游的副本中省略这些 pattern，保留受支持的 pattern 和其他 schema
 字段。转义后的字面字符，以及字符类中形似环视断言的文本，均保持不变。
 遍历仅针对承载 schema 的关键字，不会改写 `default`、`const`、`enum`、
-`examples` 中的字面数据，也不会改写属性名。原始 Claude schema 和
-`/chat/completions` 路径保持不变；客户端工具校验仍执行原始约束。所有使用 Responses
+`examples` 中的字面数据，也不会改写属性名。聊天接口不删除这些 pattern。客户端仍按原始 Claude schema 校验工具参数。所有使用 Responses
 的流式、非流式以及 WebSearch 模型调用都经过同一适配。规范化是写时复制的：不需要改动的
 schema 作为同一个对象发送，省略 pattern 时只复制通往它的路径上的对象，因此较长的工具
 列表不会在每个请求中重建。
+
+`gemini-4-neon` 使用 `/chat/completions` 时，`buildChatRequestPayload` 会转换两种工具声明。对于数组，如果枚举值是与元素类型相符的标量，且元素没有 `const` 或 `enum`，中继会把枚举移到 `items`。如果每个枚举值都是一个完整数组，中继只把这些选项写入描述，不将其作为元素约束。对于经过转换的可空数组，发往上游的类型是 `array`，描述中保留原始类型。对于支持的对象联合类型，中继把 `type` 和 `required` 移入 `anyOf` 的各个分支；只有原声明接受 `null` 时才保留该选项。转换不改变工具调用参数或返回值。回退到 `/responses` 时仍从原始声明开始。
 
 `src/copilot/responses.ts` 中的 `translateTools` 还会在每个 Responses 函数工具上
 显式设置 `strict: false`。省略该字段时，上游可能把兼容的 schema 规范化为严格模式，
@@ -884,8 +886,8 @@ key 本身是一个 SHA-256 摘要：来自 user id 时为 `cr-` 加 32 位十�
 
 **但这并不等于整个请求做了匿名化。**
 `buildResponsesRequestPayload` 在设置 `prompt_cache_key` 的同时，还会单独设置
-`user: sanitizeUserIdentifier(payload.user)`。`src/copilot/chat.ts` 里的
-`sanitizeUserIdentifier` 只是把字符串截断到 64 个字符 —— 它不做哈希 —— 因此
+`user: sanitizeUserIdentifier(payload.user)`。`src/copilot/chat-payload.ts` 中的
+`sanitizeUserIdentifier` 将字符串截断到 64 个字符，不做哈希，因此
 Claude Code 发来的那个标识符会原样出现在同一个请求的 `user` 字段里转发到上游。
 `/chat/completions` 路径也是同样的转发方式。
 
