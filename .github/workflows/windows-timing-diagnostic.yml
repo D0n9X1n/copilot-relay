@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12.15'
+          python-version: '3.12.10'
       - uses: actions/setup-node@v4
         with:
           node-version: '26.14.0'
@@ -32,14 +32,15 @@ jobs:
           git show -s --format=%H
           node --version
           python --version
-      - run: npm ci --no-audit --no-fund
+      - id: dependencies
+        run: npm ci --no-audit --no-fund
       - name: Full unit suite
         shell: pwsh
         run: |
           if ('${{ matrix.mode }}' -eq 'standard') { npm run test:unit } else { node --import ./scripts/test-bootstrap.mjs --import tsx --test --test-concurrency=1 'tests/unit/**/*.test.ts' }
           exit $LASTEXITCODE
       - name: Full integration suite
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         shell: pwsh
         run: |
           if ('${{ matrix.mode }}' -eq 'standard') { npm run test:integration } else { node --import ./scripts/test-bootstrap.mjs --import tsx --test --test-concurrency=1 'tests/integration/**/*.test.ts' }
