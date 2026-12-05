@@ -1,0 +1,46 @@
+name: Windows timing comparison
+on:
+  push:
+    branches: [ci/v092-windows-timing]
+    paths: [.github/workflows/windows-timing-diagnostic.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Windows Node 26 / ${{ matrix.mode }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [standard, serial]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5147215c66041269c59c8ab1f3c4bd1af803f42d
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.15'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.14.0'
+      - name: Identify immutable source and toolchain
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '5147215c66041269c59c8ab1f3c4bd1af803f42d') { throw 'Unexpected source revision' }
+          git show -s --format=%H
+          node --version
+          python --version
+      - run: npm ci --no-audit --no-fund
+      - name: Full unit suite
+        shell: pwsh
+        run: |
+          if ('${{ matrix.mode }}' -eq 'standard') { npm run test:unit } else { node --import ./scripts/test-bootstrap.mjs --import tsx --test --test-concurrency=1 'tests/unit/**/*.test.ts' }
+          exit $LASTEXITCODE
+      - name: Full integration suite
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          if ('${{ matrix.mode }}' -eq 'standard') { npm run test:integration } else { node --import ./scripts/test-bootstrap.mjs --import tsx --test --test-concurrency=1 'tests/integration/**/*.test.ts' }
+          exit $LASTEXITCODE
