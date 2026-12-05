@@ -139,6 +139,15 @@ Set **both `HOME` and `USERPROFILE`**, and `CODEX_HOME` and `CLAUDE_CONFIG_DIR` 
 
 Integration tests mock upstream Copilot. They must never call the real service.
 
+### Reviewing tool-schema changes
+
+Test what the **complete tool declaration** accepts, not just how a rewritten property looks on the wire. For any deliberate loss of validation (for example, moving an enum into a description), show that it does not make another branch or parameter reject a previously valid call. Two regression cases to keep in `tests/unit/tool-schema.test.ts`:
+
+- **Exclusive alternatives:** Give a `oneOf` two array branches: one with integer `items` and `enum: [[1]]`, the other with `maxItems: 0`. Before rewriting, `[]` matches only the second. If removing the enum makes it match both, `oneOf` now rejects it. Check `not` and `if` when the adapter descends into predicates, too.
+- **Referenced items:** Make `a` an optional array with integer items and array-level `enum: [1,2]`. Let `n` use `$ref` to `#/properties/a/items`. With `a` absent, `{"n":3}` is valid. Moving the enum onto `items` must not narrow `n`. Copying the schema object does not isolate references *within* that copy.
+
+Keep an unsupported declaration unchanged when a rewrite cannot preserve these cases. In `tests/integration/catalog-routing.test.ts`, use a mock upstream to check the intended model and route, another model, and a `/responses` retry using the original declaration. A provider accepting the schema or CI passing without the counterexamples is not proof that the inputs remain valid.
+
 ## Public API
 
 Claude Code-compatible routes plus the Responses route Codex uses: `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models`, `GET /healthz`, `GET|HEAD /api/hello`, and `POST /v1/responses` (Codex CLI and the Codex app; a passthrough to Copilot `/responses` that changes only the fields Copilot rejects, or a translation to native Messages for Claude models, see `wiki/EN-Codex.md`). Unknown routes return 500 and log the payload for later compatibility work. Do not add routes outside this surface without a deliberate product decision. `/api/hello` is Claude Code's reachability probe, answered statically by `src/server.ts` — the client sends it, so it is part of the surface rather than scaffolding to remove.
