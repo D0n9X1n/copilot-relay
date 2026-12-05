@@ -874,8 +874,7 @@ Copilot `/responses` 测试观察到，省略该 key 时缓存读取会掉到 0�
 
 `buildResponsesRequestPayload` 派生一个按会话的 key：
 
-- 优先使用客户端会话 id（Claude Code 会发送稳定的 `metadata.user_id`，在
-  `payload.user` 上体现）；
+- 优先对完整的客户端会话 id（即 `metadata.user_id`，对应 `payload.user`）做哈希。两个 id 即使前 64 个字符相同，也不能仅仅因为转发的 `user` 字段相同而共用一个 key；
 - 没有 user id 时，退化为 system prompt 的哈希。
 
 key 本身是一个 SHA-256 摘要：来自 user id 时为 `cr-` 加 32 位十六进制字符，来自 system prompt
@@ -1009,12 +1008,11 @@ system 回合，会把缓存读取限制在工具加原始 system prompt；只�
 因此，当上游解析为 Claude 模型、`selectCopilotEndpoint` 选中 `/chat/completions` 且没有
 `/responses` 回退时，`translateClaudeMessagesToOpenAI` 把每条会话中途的 system 消息按原位置
 发送为包含 `<system-reminder>…</system-reminder>` 的 `role: "user"` 回合，即 Claude Code
-传递大部分 harness 上下文所用的形式。`src/routes/claude.ts` 中的 `translationEndpoint` 在
-请求和 token 计数中都把该端点传给 `translateToOpenAI`。若 `createChatCompletions` 可能把
-`responsesRetryCodes` 中的失败改在 `/responses` 上重试，它就不传端点，因为重试会重新发送
-同一份翻译后的 payload。这只发生在 `auto` 模式下：模型目录中没有端点元数据的 Claude 模型，
-或目录条目列出 `/chat/completions` 和 `/responses` 但没有 `/v1/messages` 的 Claude 模型。
-这些请求与 v0.4.4 一样保留 `role: "system"`，也不带缓存标记。在默认的
+传递大部分 harness 上下文所用的形式。`src/routes/claude.ts` 中的 `translationOptions` 在请求和本地
+计数时分别传递首选端点与是否允许回退。在 `auto` 模式下，若 Claude 模型的端点元数据缺失，或目录
+只列出 Chat 和 Responses 而没有原生 Messages，Chat 请求可以回退。这时两次尝试中的操作者消息
+都保留 `role: "system"`；只有发往 Chat 的请求携带显式断点。非 Claude 模型采用同样的断点处理，
+并始终保留 system 角色。在默认的
 `claudeUpstreamApi: chat-completions` 下，Claude 模型从不回退。校验和 effort 选择先基于
 原始消息执行。GPT 模型保留 `role: "system"`：
 每次请求都以 `role: "system"` 发送提醒时，`/responses` 上的 gpt-6-astra 每个热请求仍有
@@ -1025,8 +1023,7 @@ system 回合，会把缓存读取限制在工具加原始 system prompt；只�
 回合的权限到达。上述测量只涉及缓存，不涉及模型如何权衡后来的操作者指令。
 `claudeUpstreamApi: messages` 会保留 system 角色。
 
-Chat Completions 没有 `cache_control`。在同一路由上，relay 给包含各断点所在块的那条翻译后
-消息设置 `copilot_cache_control: { "type": "ephemeral" }`，即 VS Code Copilot Chat 发送的
+Chat Completions 没有 `cache_control`。对所有模型，relay 在发往 Copilot Chat 的请求中给带断点的翻译后消息设置 `copilot_cache_control: { "type": "ephemeral" }`，即 VS Code Copilot Chat 发送的
 字段（`src/claude/translate.ts` 中的 `markMessageBreakpoints`）。`handleUserMessage` 把每个
 `tool_result` 变成单独的 tool 消息，所以带标记的工具结果标记它自己的 tool 消息。合并为一条
 消息的块共用该消息的标记，所以较早块上的断点会移到该消息末尾。这适用于 system prompt、

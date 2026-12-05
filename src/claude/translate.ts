@@ -43,10 +43,10 @@ export function translateModelName(model: string): string {
 }
 
 export interface TranslateToOpenAIOptions {
-  // The endpoint the request will reach; unset when createChatCompletions may retry it
-  // on /responses. Only a Claude model sent to /chat/completions with no such fallback
-  // gets in-place reminder turns and copilot_cache_control marks.
+  // The first upstream attempt determines the wire hints. The possibility of a Responses
+  // retry separately determines whether it is safe to change Claude's system-message roles.
   endpoint?: CopilotEndpoint
+  responsesFallback?: boolean
   // The model admission routed, in wire spelling. Given, it is sent as is and the payload's model is
   // not routed again.
   upstreamModel?: string
@@ -67,12 +67,11 @@ export function translateToOpenAI(
 
   validateClaudeMessages(payload.messages)
 
-  const messages = translateClaudeMessagesToOpenAI(
-    payload.messages,
-    payload.system,
-    mapper,
-    options.endpoint === "/chat/completions" && isClaudeModelId(model),
-  )
+  const chat = options.endpoint === "/chat/completions"
+  const messages = translateClaudeMessagesToOpenAI(payload.messages, payload.system, mapper, {
+    forwardBreakpoints: chat,
+    useClaudeReminders: chat && !options.responsesFallback && isClaudeModelId(model),
+  })
 
   return {
     model,
@@ -175,26 +174,44 @@ const systemTextBlocks = (content: Array<ClaudeSystemContentBlock>): Array<Claud
 const holdsOnlyToolChanges = (content: string | Array<ClaudeSystemContentBlock>): boolean =>
   Array.isArray(content) && content.length > 0 && systemTextBlocks(content).length === 0
 
+// Copilot's Chat client budgets four explicit breakpoints. Keep the established Claude-only
+// encoding intact; on other Chat paths, retain the latest distinct marked messages.
+const maxChatBreakpoints = 4
+
 function translateClaudeMessagesToOpenAI(
   claudeMessages: Array<ClaudeMessage>,
   system: string | Array<ClaudeTextBlock> | undefined,
   toolNameMapper: ClaudeToolNameMapper,
-  claudeChatRoute: boolean,
+  { forwardBreakpoints, useClaudeReminders }: { forwardBreakpoints: boolean; useClaudeReminders: boolean },
 ): Array<Message> {
   const translated = handleSystemPrompt(system)
 
   // System blocks join into one message, so a breakpoint on any block marks the end of
   // the whole prompt.
-  if (claudeChatRoute && hasCacheBreakpoint(system)) {
+  if (forwardBreakpoints && hasCacheBreakpoint(system)) {
     markCacheBreakpoint(translated.at(-1))
   }
 
   for (const message of claudeMessages) {
     const start = translated.length
-    translated.push(...translateClaudeMessage(message, toolNameMapper, claudeChatRoute))
+    translated.push(...translateClaudeMessage(message, toolNameMapper, useClaudeReminders))
 
-    if (claudeChatRoute) {
+    if (forwardBreakpoints) {
       markMessageBreakpoints(message, translated, start)
+    }
+  }
+
+  if (forwardBreakpoints && !useClaudeReminders && translated.length > maxChatBreakpoints) {
+    let kept = 0
+    for (let i = translated.length - 1; i >= 0; i--) {
+      const message = translated[i]!
+      if (message.copilot_cache_control) {
+        if (kept === maxChatBreakpoints) {
+          delete message.copilot_cache_control
+        } else {
+          kept++
+        }
+      }
     }
   }
 

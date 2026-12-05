@@ -78,6 +78,24 @@ for (const model of ["gpt-5.5", "gpt-5.6-sol", "gpt-6-astra"]) {
   })
 }
 
+test("translated Responses hashes the full session ID independently of the limited wire user", () => {
+  const shared = "x".repeat(64)
+  const keys = new Set<string | null | undefined>()
+  for (const model of ["claude-opus-5.5", "gpt-6.2-astra", "gemini-4-neon", "grok-4.7", "future-catalog-model"]) {
+    const request = (suffix: string) => buildResponsesRequestPayload(basePayload({ model, user: shared + suffix }), "low")
+    const first = request("-first")
+    const second = request("-second")
+    assert.equal(first.user, shared)
+    assert.equal(second.user, shared)
+    assert.match(first.prompt_cache_key ?? "", /^cr-[a-f0-9]{32}$/)
+    assert.notEqual(first.prompt_cache_key, second.prompt_cache_key, model)
+    assert.equal(first.prompt_cache_key, request("-first").prompt_cache_key)
+    keys.add(first.prompt_cache_key)
+  }
+
+  assert.equal(keys.size, 1)
+})
+
 test("session cache keys do not encode the upstream model", () => {
   const keys = ["gpt-5.5", "gpt-5.6-sol", "gpt-6-astra"].map((model) =>
     buildResponsesRequestPayload(basePayload({ model, user: "session-AAA" }), "low").prompt_cache_key,

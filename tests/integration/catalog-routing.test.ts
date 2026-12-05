@@ -824,6 +824,50 @@ test("catalog Responses preserves cache key and prefix across appended turns and
   assert.equal(sent[1].reasoning.effort, "high")
 })
 
+test("cache metadata follows the negotiated route for every catalog model without changing the conversation", async () => {
+  const mark = { type: "ephemeral" }
+  const system = [{ type: "text" as const, text: "Fixed instructions", cache_control: mark }]
+  const shared = "s".repeat(64)
+  const history = [{ role: "user" as const, content: "First turn" }]
+  const next = [...history, { role: "assistant" as const, content: "OK" }, { role: "user" as const, content: "Next turn" }]
+  for (const model of ["claude-opus-5.5", "gpt-6.2-astra", "gemini-4-neon", "grok-4.7", "future-catalog-model"]) {
+    const sent = new Map<string, Array<Record<string, any>>>()
+    runtimeState.modelRouting = { models: [model] }
+    for (const endpoint of ["/chat/completions", "/responses"]) {
+      const bodies: Array<Record<string, any>> = []
+      const config = configFor(model, { supportedEndpoints: [endpoint] })
+      config.claudeUpstreamApi = "auto"
+      await withRecordedTransport({
+        fetch: async (request) => {
+          assert.equal(request.path, endpoint)
+          bodies.push(JSON.parse(request.body!))
+          return reply(request)
+        },
+        refresh: async () => assert.fail("Unexpected refresh"),
+      }, async () => {
+        for (const [messages, suffix] of [[history, "a"], [next, "a"], [next, "b"]] as const) {
+          const response = await post(config, {
+            system, messages, metadata: { user_id: shared + suffix },
+          })
+          assert.equal(response.status, 200, await response.text())
+        }
+      })
+      sent.set(endpoint, bodies)
+    }
+
+    const [firstChat, nextChat] = sent.get("/chat/completions")!
+    assert.deepEqual(firstChat!.messages[0], { role: "system", content: "Fixed instructions", copilot_cache_control: mark })
+    assert.deepEqual(nextChat!.messages.slice(0, firstChat!.messages.length), firstChat!.messages)
+    const [first, appended, other] = sent.get("/responses")!
+    assert.deepEqual(appended!.input.slice(0, first!.input.length), first!.input)
+    assert.equal(first!.prompt_cache_key, appended!.prompt_cache_key)
+    assert.notEqual(appended!.prompt_cache_key, other!.prompt_cache_key)
+    assert.equal(appended!.user, shared)
+    assert.equal(other!.user, shared)
+    assert.equal(JSON.stringify(sent.get("/responses")).includes("copilot_cache_control"), false)
+  }
+})
+
 for (const stream of [false, true]) {
   test(`a Chat-pinned Claude model without Chat reports a policy conflict before ${stream ? "SSE" : "JSON"}`, async () => {
     const id = "claude-responses-only"
