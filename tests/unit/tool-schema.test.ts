@@ -31,6 +31,41 @@ test("Gemini preserves ordinary schemas, conflicting item constraints, and keywo
   assert.equal(normalizeGeminiChatTools(result), result)
 })
 
+test("Gemini preserves the only oneOf branch that accepts an empty array", () => {
+  const parameters = { type: "object", properties: { values: { oneOf: [
+    { type: "array", items: { type: "integer" }, enum: [[1]] },
+    { type: "array", maxItems: 0 },
+  ] } } }
+  const tools: Tool[] = [{ type: "function", function: { name: "choose", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+  // For [] both array types and maxItems: 0 pass, and there are no items to check.
+  // Only the first branch's whole-array enum rules it out. oneOf needs exactly one match.
+  const matchingBranches = (schema: typeof parameters) => schema.properties.values.oneOf.filter((arm) =>
+    arm.enum === undefined || arm.enum.some((choice) => choice.length === 0)).length
+  assert.equal(matchingBranches(parameters), 1)
+  assert.equal(matchingBranches(wire), 1, "[] must still match exactly one branch")
+})
+
+test("Gemini preserves an integer accepted through a sibling reference", () => {
+  const parameters = { type: "object", properties: {
+    a: { type: "array", items: { type: "integer" }, enum: [1, 2] },
+    n: { $ref: "#/properties/a/items" },
+  } }
+  const tools: Tool[] = [{ type: "function", function: { name: "choose", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+  // With a omitted, {n: 3} is constrained only by n's reference, not by a's enum.
+  const argument = { n: 3 }
+  const acceptsN = (schema: typeof parameters) => {
+    assert.equal(schema.properties.n.$ref, "#/properties/a/items")
+    const target: { type: string; enum?: number[] } = schema.properties.a.items
+    assert.equal(target.type, "integer")
+    return target.enum === undefined || target.enum.includes(argument.n)
+  }
+
+  assert.equal(acceptsN(parameters), true)
+  assert.equal(acceptsN(wire), true, "{n: 3} must still be accepted when a is absent")
+})
+
 test("omits rejected Artifact patterns without changing other constraints or the input", () => {
   const original = structuredClone(artifactToolSchema)
   const normalized = normalizeResponsesToolSchema(artifactToolSchema)
