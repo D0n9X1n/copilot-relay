@@ -12,19 +12,25 @@ const helpWidth = 80
 const visibleWidth = (text: string): number =>
   displayWidth(stripVTControlCharacters(text).replaceAll("`", ""))
 
+interface WrapToken {
+  text: string
+  spaceBefore: boolean
+}
+
 // Greedy word wrap: each continuation line starts with indent, and a word longer than the line
 // stays whole rather than being split.
-const wrapWords = (prefix: string, words: string[], indent: string, width: number): string[] => {
+const wrapTokens = (prefix: string, tokens: WrapToken[], indent: string, width: number): string[] => {
   const lines: string[] = []
   let current = prefix
   let empty = true
 
-  for (const word of words) {
-    const candidate = empty ? current + word : `${current} ${word}`
+  for (const token of tokens) {
+    const separator = !empty && token.spaceBefore ? " " : ""
+    const candidate = current + separator + token.text
 
     if (!empty && visibleWidth(candidate) > width) {
       lines.push(current)
-      current = indent + word
+      current = indent + token.text
     } else {
       current = candidate
     }
@@ -36,6 +42,21 @@ const wrapWords = (prefix: string, words: string[], indent: string, width: numbe
 
   return lines
 }
+
+const wrapWords = (prefix: string, words: string[], indent: string, width: number): string[] =>
+  wrapTokens(
+    prefix,
+    words.map((text) => ({ text, spaceBefore: true })),
+    indent,
+    width,
+  )
+
+// Usage lines list subcommands separated by `|` with no spaces, so wrapping may break after `|`.
+const usageTokens = (words: string[]): WrapToken[] =>
+  words.flatMap((word) => {
+    const parts = word.split(/(?<=\|)/).filter((part) => part !== "")
+    return parts.map((text, index) => ({ text, spaceBefore: index === 0 }))
+  })
 
 // A table row is a name, a gap of two or more spaces, then its description. A long description
 // wraps under its own column; any other long line wraps under its own indent.
@@ -56,8 +77,9 @@ const wrapLine = (line: string, width: number): string[] => {
   const indent = /^\s*/.exec(line)?.[0] ?? ""
   const usage = stripVTControlCharacters(line).trimStart().startsWith("USAGE ")
   const hanging = usage ? indent + " ".repeat("USAGE ".length) : indent
+  const words = line.trim().split(/ +/)
 
-  return wrapWords(indent, line.trim().split(/ +/), hanging, width)
+  return usage ? wrapTokens(indent, usageTokens(words), hanging, width) : wrapWords(indent, words, hanging, width)
 }
 
 // Spaces at the end of a line, including those before a closing color span or backtick, as citty

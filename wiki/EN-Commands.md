@@ -44,10 +44,11 @@ the same either way, and `--json` output is never styled.
 | `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
 | `usage` | Shows the Copilot plan and quota | GitHub |
 | `cache` | Reports prompt-cache hit rates from local logs | Nothing |
+| `logs` | Follows today's local log file from its last ten lines | Nothing |
 | `replay` | Replays a debug capture offline | Nothing |
 | `completion` | Prints a shell completion script | Nothing |
 
-`auth`, `stop`, `status`, ordinary `models`, `cache`, `usage` and `completion --models` can read `config.yaml` but do not rewrite it. If the file uses a supported older format, they interpret it in memory. `replay` and `completion <SHELL>` do not read the file.
+`auth`, `stop`, `status`, ordinary `models`, `cache`, `usage` and `completion --models` can read `config.yaml` but do not rewrite it. If the file uses a supported older format, they interpret it in memory. `logs`, `replay` and `completion <SHELL>` do not read the file.
 
 `start` and `restart` can create the file or fill in missing defaults. They back up a valid legacy file before converting it, as does a confirmed save in `models select` or `setup`. Merely opening or cancelling a review does neither. An invalid document is not rewritten. For backup and restore, see [Configuration](EN-Configuration.md).
 
@@ -388,6 +389,20 @@ from the `completion` entries in `~/.copilot-relay/logs/`.
 The default summary includes configured models even when there was no eligible completion in the window, as well as observed models no longer configured. In `--json`, an unobserved configured model has `"route": null` and `"hitRate": null`; it did **not** record a cache miss. An observed row with only missing measurements also has an unknown rate, but its route is known. When only some calls reported usage, the rate uses only their measured tokens; the text report indicates coverage. A measured rate of zero is different from no measurement.
 
 `--hourly` and `--daily` are sparse: they do not invent empty buckets or routes. They cannot be combined. `--timeline` plots one monochrome horizontal bar (0–100%) per observed local hour by default, or per observed local day with `--daily`, using token-weighted rates across filtered models and routes with explicit numeric rates and `ok` / `below` / `-` goal status; `--timeline --json` emits the exact same JSON array as `--hourly --json` or `--daily --json`. `--goal` defaults to `95`; only a known rate can be below goal. With no config file, the summary uses the fresh-install selection without creating a file; an unreadable config warns and leaves historical observations available. The command only reads existing config and logs; it does not create config, contact the relay or Copilot, or change any settings. Any report, an empty one included, exits `0`; invalid options or unreadable logs exit `1`. See [Prompt caching](EN-Prompt-Caching.md) for the calculation.
+
+## `logs`
+
+```sh
+copilot-relay logs
+```
+
+Follows today's local log file (`~/.copilot-relay/logs/copilot-relay.<local-date>.log`), printing its last ten lines and then new lines as they are appended. It has no options and prints no banner or extra formatting.
+
+On macOS and Linux it runs native `tail -n 10 -f`; on Windows it runs native PowerShell `Get-Content -LiteralPath ... -Encoding UTF8 -Tail 10 -Wait` with UTF-8 output. It resolves today's local calendar date once at startup and does not roll over automatically at local midnight; restart `copilot-relay logs` after midnight to follow the new day's file.
+
+It only reads today's log file: it does not read `config.yaml` or tokens, contact the relay or Copilot, or create or modify any file. If today's log file is empty, it waits for new lines. If today's log file does not exist yet, or if the path or its log directories are symlinks or non-regular files, it writes a message to stderr and exits `1` without creating anything.
+
+Press Ctrl+C to stop following (exits `0`). It also cleans up its follower process and exits `0` on `SIGTERM` or a closed downstream stdout pipe on POSIX, and exits `1` when today's log file is missing, unsafe, or unreadable, or when the platform follower cannot start or fails. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for the log format and search recipes.
 
 ## `replay`
 

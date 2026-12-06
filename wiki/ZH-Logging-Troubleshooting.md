@@ -21,8 +21,10 @@
 2. 跟踪当天日志：
 
    ```sh
-   tail -f ~/.copilot-relay/logs/copilot-relay.$(date +%F).log
+   copilot-relay logs
    ```
+
+   它会先打印当天本地日志文件的最后十行，并持续跟随新写入的行，按 Ctrl+C 退出。它在启动时解析一次当天本地日期，跨过本地零点后需要重新运行以跟踪新一天的文件。若要使用自定义参数直接跟踪文件，在 macOS/Linux 上可运行 `tail -f ~/.copilot-relay/logs/copilot-relay.$(date +%F).log`。
 
 3. 检查配置：
 

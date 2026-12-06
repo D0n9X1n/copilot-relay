@@ -38,10 +38,11 @@ copilot-relay models --help
 | `models` | 列出、搜索、测试或选择 Copilot 模型 | GitHub、Copilot |
 | `usage` | 显示 Copilot 套餐与配额 | GitHub |
 | `cache` | 从本地日志报告 prompt 缓存命中率 | 无 |
+| `logs` | 从最后十行起跟踪当天的本地日志文件 | 无 |
 | `replay` | 离线重放 debug 捕获 | 无 |
 | `completion` | 打印 shell 补全脚本 | 无 |
 
-`auth`、`stop`、`status`、普通 `models`、`cache`、`usage` 和 `completion --models` 可以读取 `config.yaml`，但不改写它。遇到支持的旧格式时，它们只在内存中按新格式解读。`replay` 和 `completion <SHELL>` 不读此文件。
+`auth`、`stop`、`status`、普通 `models`、`cache`、`usage` 和 `completion --models` 可以读取 `config.yaml`，但不改写它。遇到支持的旧格式时，它们只在内存中按新格式解读。`logs`、`replay` 和 `completion <SHELL>` 不读此文件。
 
 `start` 和 `restart` 可以创建文件或补齐缺失的默认值。转换有效的旧配置前会先备份；在 `models select` 或 `setup` 中确认保存时也是如此。仅打开或取消核对界面不会备份或转换，格式无效的文档也不会被改写。备份和恢复方法见[配置说明](ZH-Configuration.md)。
 
@@ -337,6 +338,20 @@ copilot-relay cache --timeline
 默认汇总不仅保留当前窗口中实际出现、现已不在配置里的模型，也会列出没有合格 completion 记录的所选模型。`--json` 中，未观测到的所选模型为 `"route": null`、`"hitRate": null`，**不是缓存未命中**。有调用但全部缺少测量数据时，命中率也未知，但路由已知。只有部分调用上报用量时，仅用已测量的 token 计算比率；文本报告会说明数据覆盖情况。实测为零与没有测量是两回事。
 
 `--hourly` 和 `--daily` 只列有记录的时段，不补空桶或虚构路由；二者不可同时使用。`--timeline` 默认按有记录的本地小时绘制单色水平条形图（固定 0–100% 刻度），搭配 `--daily` 时按有记录的本地日期绘制，按过滤后模型与路由的 token 加权计算命中率，并直接标出精确百分比和 `ok` / `below` / `-` 目标状态；`--timeline --json` 输出与 `--hourly --json` 或 `--daily --json` 完全一致的 JSON 数组。`--goal` 默认为 `95`，只有已知比率才可能低于目标。没有配置文件时，汇总使用全新安装的默认列表，不创建文件；配置不可读则提示并仅报告已观测数据。命令仅读取已有配置和日志，不创建配置、不连接中继或 Copilot、不修改设置。报告（包括空报告）退出 `0`，选项无效或日志不可读则退出 `1`。计算方法见 [Prompt 缓存](ZH-Prompt-Caching.md)。
+
+## `logs`
+
+```sh
+copilot-relay logs
+```
+
+跟踪当天的本地日志文件（`~/.copilot-relay/logs/copilot-relay.<local-date>.log`），先输出最后十行，再持续输出新追加的内容。它没有选项，也不打印横幅或额外格式。
+
+在 macOS 和 Linux 上它直接调用原生 `tail -n 10 -f`；在 Windows 上它调用原生 PowerShell `Get-Content -LiteralPath ... -Encoding UTF8 -Tail 10 -Wait` 并以 UTF-8 输出。它在启动时按本地日历日期解析一次当天日志路径，跨过本地零点不会自动切换；零点后需要重新运行 `copilot-relay logs` 以跟踪新一天的日志文件。
+
+它只读取当天日志文件：不读取 `config.yaml` 或 token，不联系中继或 Copilot，也不创建或修改任何文件。当天日志文件为空时，它会静默等待新日志写入。当天日志文件尚不存在，或路径及其日志目录是符号链接或非常规文件时，它向 stderr 输出提示并以 `1` 退出，不创建任何文件。
+
+按 Ctrl+C 停止跟踪（以 `0` 退出）。在 POSIX 上收到 `SIGTERM` 或下游 stdout 管道关闭时，它也会清理跟踪子进程并以 `0` 退出；当天日志缺失、不安全、不可读，或平台跟踪命令启动失败/异常退出时，以 `1` 退出。日志格式与检索命令见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## `replay`
 
