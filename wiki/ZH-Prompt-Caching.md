@@ -165,6 +165,8 @@ Claude Code 以 Messages API 的形式接收用量：`input_tokens` 表示未缓
 copilot-relay cache                      # 最近 24 小时，每个模型与路由一行
 copilot-relay cache --hourly             # 最近 24 小时的按小时趋势
 copilot-relay cache --daily              # 所有保留日志的按天趋势
+copilot-relay cache --timeline           # 最近 24 小时的单色按小时时间线
+copilot-relay cache --timeline --daily   # 所有保留日志的单色按天时间线
 copilot-relay cache --since 6h           # 一段时长，或 ISO 日期或时间
 copilot-relay cache --model opus         # 名称包含 "opus" 的模型，不区分大小写
 copilot-relay cache --goal 97.5          # 低于 97.5% 的命中率标记为 ✗（默认 95）
@@ -225,6 +227,19 @@ Prompt-cache hit rate by hour · last 24 h · goal 95%
 `2026-11-01 01:00 UTC-05:00`。不加 `--since` 时，汇总和
 按小时趋势覆盖最近 24 小时，按天趋势覆盖每个保留的日期。时长从现在往回计算；日期，或没有
 `Z` 和偏移量的时间，按本地时间解释。
+
+`--timeline` 把这些有记录的本地小时（搭配 `--daily` 时为本地日期）绘成固定 0–100% 刻度的单色水平条形图，每个有记录时段一行，按过滤后的所有模型与路由的 token 加权计算命中率。完整本地时间戳（含重复 DST 小时的 UTC 偏移量）从不截断，在窄终端上自动堆叠到条形图上方。每行给出截断后的精确百分比（实测零读取为 `0.00%`，已知零输入为 `n/a`，无缓存读取记录为 `unknown`）以及不依赖颜色的 `GOAL` 状态（`ok`、`below` 或 `-`），非 Unicode 环境下退回 ASCII 条形图。`--timeline --json` 输出与 `--hourly --json` 或 `--daily --json` 完全一致的 `CacheRow` 数组。
+
+```text
+Cache timeline (hourly) · goal 95% · last 24 h
+
+  HOUR              0%                 50%                100%  HIT RATE  GOAL
+  2026-10-03 12:00  │██████████████████████████████████████▊ │    97.03%  ok
+  2026-10-03 13:00  │██████████████████████████████████▊     │    87.15%  below
+  2026-10-03 15:00   ········································    unknown  -
+  2026-10-03 16:00   –                                               n/a  -
+  2026-10-03 17:00  │                                        │     0.00%  below
+```
 
 `--json` 为每一行打印一个对象，包含 `bucket`、`model`、`route`、`requests`、
 `unknownCacheRequests`、`zeroCacheReadRequests`、`totalInputTokens`、

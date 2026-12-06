@@ -369,12 +369,14 @@ keep every decimal GitHub sent; `--json` prints them as GitHub sent them.
 ```sh
 copilot-relay cache
 copilot-relay cache --hourly --since 2d
+copilot-relay cache --timeline
 ```
 
 | Option | Description |
 | --- | --- |
 | `--hourly` | Show the trend by local hour. Covers the last 24 hours unless --since is given. |
 | `--daily` | Show the trend by local day. Covers every retained day unless --since is given. |
+| `--timeline` | Show a monochrome hit-rate timeline by observed local hour, or by day with --daily. |
 | `--since` | Start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the summary covers the last 24 hours. |
 | `--model` | Only count models whose name contains this text, ignoring case. |
 | `--json` | Print the rows as a JSON array. |
@@ -385,7 +387,7 @@ from the `completion` entries in `~/.copilot-relay/logs/`.
 
 The default summary includes configured models even when there was no eligible completion in the window, as well as observed models no longer configured. In `--json`, an unobserved configured model has `"route": null` and `"hitRate": null`; it did **not** record a cache miss. An observed row with only missing measurements also has an unknown rate, but its route is known. When only some calls reported usage, the rate uses only their measured tokens; the text report indicates coverage. A measured rate of zero is different from no measurement.
 
-`--hourly` and `--daily` are sparse: they do not invent empty buckets or routes. They cannot be combined. `--goal` defaults to `95`; only a known rate can be below goal. With no config file, the summary uses the fresh-install selection without creating a file; an unreadable config warns and leaves historical observations available. The command only reads existing config and logs; it does not create config, contact the relay or Copilot, or change any settings. Any report, an empty one included, exits `0`; invalid options or unreadable logs exit `1`. See [Prompt caching](EN-Prompt-Caching.md) for the calculation.
+`--hourly` and `--daily` are sparse: they do not invent empty buckets or routes. They cannot be combined. `--timeline` plots one monochrome horizontal bar (0–100%) per observed local hour by default, or per observed local day with `--daily`, using token-weighted rates across filtered models and routes with explicit numeric rates and `ok` / `below` / `-` goal status; `--timeline --json` emits the exact same JSON array as `--hourly --json` or `--daily --json`. `--goal` defaults to `95`; only a known rate can be below goal. With no config file, the summary uses the fresh-install selection without creating a file; an unreadable config warns and leaves historical observations available. The command only reads existing config and logs; it does not create config, contact the relay or Copilot, or change any settings. Any report, an empty one included, exits `0`; invalid options or unreadable logs exit `1`. See [Prompt caching](EN-Prompt-Caching.md) for the calculation.
 
 ## `replay`
 
