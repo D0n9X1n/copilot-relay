@@ -165,8 +165,8 @@ Claude Code 以 Messages API 的形式接收用量：`input_tokens` 表示未缓
 copilot-relay cache                      # 最近 24 小时，每个模型与路由一行
 copilot-relay cache --hourly             # 最近 24 小时的按小时趋势
 copilot-relay cache --daily              # 所有保留日志的按天趋势
-copilot-relay cache --timeline           # 最近 24 小时的单色按小时时间线
-copilot-relay cache --timeline --daily   # 所有保留日志的单色按天时间线
+copilot-relay cache --timeline           # 最近 24 小时的每小时总命中率及各模型命中率
+copilot-relay cache --timeline --daily   # 所有保留日志的每日总命中率及各模型命中率
 copilot-relay cache --since 6h           # 一段时长，或 ISO 日期或时间
 copilot-relay cache --model opus         # 名称包含 "opus" 的模型，不区分大小写
 copilot-relay cache --goal 97.5          # 低于 97.5% 的命中率标记为 ✗（默认 95）
@@ -228,18 +228,11 @@ Prompt-cache hit rate by hour · last 24 h · goal 95%
 按小时趋势覆盖最近 24 小时，按天趋势覆盖每个保留的日期。时长从现在往回计算；日期，或没有
 `Z` 和偏移量的时间，按本地时间解释。
 
-`--timeline` 把这些有记录的本地小时（搭配 `--daily` 时为本地日期）绘成固定 0–100% 刻度的单色水平条形图，每个有记录时段一行，按过滤后的所有模型与路由的 token 加权计算命中率。完整本地时间戳（含重复 DST 小时的 UTC 偏移量）从不截断，在窄终端上自动堆叠到条形图上方。每行给出截断后的精确百分比（实测零读取为 `0.00%`，已知零输入为 `n/a`，无缓存读取记录为 `unknown`）以及不依赖颜色的 `GOAL` 状态（`ok`、`below` 或 `-`），非 Unicode 环境下退回 ASCII 条形图。`--timeline --json` 输出与 `--hourly --json` 或 `--daily --json` 完全一致的 `CacheRow` 数组。
+`--timeline` 使用相同的时间桶和筛选条件。先看时间戳所在行的 token 加权总命中率，再看下方缩进行中各个模型跨路由的命中率。模型名旁的数字是缓存用量已知的调用的输入 token 总数；没有调用报告缓存用量时留空。所有行使用相同的 0–100% 刻度。在窄终端上，完整时间戳（包括时钟回拨时重复小时的 UTC 偏移量）会换行，不会截断。
 
-```text
-Cache timeline (hourly) · goal 95% · last 24 h
+启用颜色时，同一份报告中各时段的同一模型使用相同的标签颜色。达到目标的命中率为绿色，低于目标且相差不超过五个百分点为琥珀色，再低则为红色。使用 `NO_COLOR` 或把输出传给管道时，仍可依据数字及 `ok` / `below` / `-` 判断。`0.00%` 是实测零命中；`n/a` 表示已知输入量为零；`unknown` 表示没有报告缓存用量。`--timeline --json` 与 `--hourly --json` 或 `--daily --json` 返回完全相同的行。
 
-  HOUR              0%                 50%                100%  HIT RATE  GOAL
-  2026-10-03 12:00  │██████████████████████████████████████▊ │    97.03%  ok
-  2026-10-03 13:00  │██████████████████████████████████▊     │    87.15%  below
-  2026-10-03 15:00   ········································    unknown  -
-  2026-10-03 16:00   –                                               n/a  -
-  2026-10-03 17:00  │                                        │     0.00%  below
-```
+例如，模型 A 的 100 个输入 token 全部命中，而模型 B 的 900 个全部未命中，该小时的总命中率是 **10.00%**，不是两个百分比的算术平均值（50.00%）。下方两个模型行分别显示 **100.00%** 和 **0.00%**。
 
 `--json` 为每一行打印一个对象，包含 `bucket`、`model`、`route`、`requests`、
 `unknownCacheRequests`、`zeroCacheReadRequests`、`totalInputTokens`、

@@ -124,6 +124,146 @@ const eighthScore = (bar: string): number => {
   return total
 }
 
+const testBucket = "2026-10-03 12:00"
+const hourlyTimeline: CacheReportOptions = { view: "hourly", goal: 95, timeline: true }
+
+const timelineFixture = (model: string, total: number, read: number | null, bucket = testBucket): CacheRow => ({
+  bucket,
+  model,
+  route: "/responses",
+  requests: 1,
+  unknownCacheRequests: Number(read === null),
+  zeroCacheReadRequests: Number(read === 0),
+  totalInputTokens: total,
+  cacheReadTokens: read ?? 0,
+  uncachedInputTokens: total - (read ?? 0),
+  cacheWriteTokens: null,
+  hitRate: read !== null && total > 0 ? read / total : null,
+  belowGoal: read !== null && total > 0 && read / total < 0.95,
+})
+
+test("an unknown model's absent token count takes no extra columns when styled", () => {
+  const unknown = timelineFixture("short", 0, null, "2026-10-03 13:00")
+  for (const rows of [[unknown, timelineFixture("long-model-name", 1000, 960)], [unknown]]) {
+    for (const width of [20, 60, 80]) {
+      const plain = renderTimeline(rows, hourlyTimeline, false, true, width)
+      const styled = renderTimeline(rows, hourlyTimeline, true, true, width).map(stripVTControlCharacters)
+      const label = plain.find((line) => line.includes("● short"))
+      assert.ok(label)
+      assert.equal(styled.find((line) => line.includes("● short")), label)
+      assert.ok(styled.every((line) => displayWidth(line) <= width && line === line.trimEnd()))
+    }
+  }
+})
+
+test("the timeline distinguishes the goal, its five-point margin, known zero input and unreported caching", () => {
+  const rows = [
+    timelineFixture("a", 10_000, 9500),
+    timelineFixture("b", 10_000, 9499),
+    timelineFixture("c", 10_000, 9000),
+    timelineFixture("d", 10_000, 8999),
+    timelineFixture("e", 0, 0),
+    timelineFixture("f", 0, null),
+    timelineFixture("g", 1000, 1000),
+  ]
+  const palettes = [
+    { depth: 4, good: "32", near: "33", bad: "31", identity: /^[39][456]$/ },
+    { depth: 8, good: "38;5;34", near: "38;5;172", bad: "38;5;160", identity: /^38;5;\d+$/ },
+    { depth: 24, good: "38;2;22;163;74", near: "38;2;217;119;6", bad: "38;2;220;38;38", identity: /^38;2;\d+;\d+;\d+$/ },
+  ] as const
+  const sgr = (code: string, text: string): string => `\u001b[${code}m${text}\u001b[0m`
+
+  for (const { depth, good, near, bad, identity } of palettes) {
+    const lines = renderCacheReport(rows, hourlyTimeline, true, false, 80, depth)
+    const modelLines = lines.filter((line) => /\* [a-g]\b/.test(stripVTControlCharacters(line)))
+    assert.equal(modelLines.length, rows.length)
+    const identities = modelLines.map((line) => /\u001b\[([\d;]+)m\* [a-g]\u001b\[0m/.exec(line)?.[1] ?? "")
+    assert.ok(identities.every((code) => identity.test(code)))
+    assert.equal(new Set(identities.slice(0, 6)).size, 6)
+    assert.equal(identities[6], identities[0])
+
+    const measured = [
+      [0, "95.00%", good, "ok", good],
+      [1, "94.99%", near, "below", bad],
+      [2, "90.00%", near, "below", bad],
+      [3, "89.99%", bad, "below", bad],
+    ] as const
+    for (const [index, value, fill, goal, goalInk] of measured) {
+      assert.ok(modelLines[index].includes(`\u001b[${fill}m#`), value)
+      assert.ok(modelLines[index].includes(sgr(fill, value)), value)
+      assert.ok(modelLines[index].endsWith(sgr(goalInk, goal)), goal)
+    }
+
+    assert.ok(modelLines[4].includes(sgr("90", "0")))
+    assert.ok(modelLines[4].includes(sgr("90", "n/a")))
+    assert.ok(modelLines[5].includes(sgr("90", "unknown")))
+    assert.match(stripVTControlCharacters(modelLines[5]), /\* f +\.+ +unknown +-$/)
+    assert.ok(modelLines[6].includes(sgr("90", "1K")))
+    const plain = lines.map(stripVTControlCharacters).join("\n")
+    assert.match(plain, /^[\x20-\x7e\n]+$/)
+    assert.match(plain, /unknown = no cache_read_input_tokens logged/)
+    assert.match(plain, /n\/a = known caching with 0 input\s+tokens/)
+    assert.equal(lines.at(-1), [sgr(good, "# at or above 95%"), sgr(near, "# within 5 points"), sgr(bad, "# further below")].join("  "))
+  }
+})
+
+test("a below-goal model fits even when its hour meets the goal", () => {
+  const rows = [timelineFixture("claude-opus-5.5", 10_000, 9900), timelineFixture("gpt-5.5", 100, 50)]
+  for (const width of [40, 60, 80]) {
+    const lines = renderTimeline(rows, hourlyTimeline, false, true, width)
+    assertInOrder(lines.join("\n"), [testBucket, "98.51%", "claude-opus-5.5", "99.00%", "gpt-5.5", "50.00%"])
+    for (const line of lines) {
+      assert.ok(displayWidth(line) <= width, `${displayWidth(line)} > ${width}: ${line}`)
+    }
+  }
+})
+
+test("model-name truncation adds only ASCII characters in the ASCII timeline", () => {
+  const rows = [timelineFixture("gpt-5.5-2026-04-23", 100, 99)]
+  const lines = renderTimeline(rows, hourlyTimeline, false, false, 80)
+  assert.match(lines.join("\n"), /\* gpt-5\.5-2026-04>/)
+  assert.match(lines.join("\n"), /^[\x20-\x7e\n]+$/)
+})
+
+test("narrow numeric rows keep the same visible text with or without styling", () => {
+  const rows = [timelineFixture("one", 100, 0), timelineFixture("two", 100, 100)]
+  for (const width of [10, 11, 12]) {
+    const plain = renderTimeline(rows, hourlyTimeline, false, false, width)
+    const styled = renderTimeline(rows, hourlyTimeline, true, false, width).map(stripVTControlCharacters)
+    assert.deepEqual(styled, plain)
+    assert.ok(plain.every((line) => displayWidth(line) <= width))
+  }
+})
+
+test("stacked bucket labels preserve literal dollar signs and emphasize each wrapped piece", () => {
+  const rows = [timelineFixture("gpt", 100, 90, "bucket $$1 $&")]
+  assert.ok(renderTimeline(rows, hourlyTimeline, false, true, 40).includes("  bucket $$1 $&"))
+
+  const repeated = [timelineFixture("gpt", 100, 90, "2026-11-01 01:00 UTC-04:00")]
+  const lines = renderTimeline(repeated, hourlyTimeline, true, true, 16)
+  for (const part of ["2026-11-01 01:00", "UTC-04:00"]) {
+    assert.ok(lines.some((line) => line.includes(`\u001b[1m${part}\u001b[22m`)), part)
+  }
+})
+
+test("a retained timeline can exceed the number of arguments accepted in a single function call", () => {
+  const rows = Array.from({ length: 65_000 }, (_, index) => timelineFixture("m", 100, 95, String(index)))
+  const lines = renderTimeline(rows, hourlyTimeline, false, false, 80)
+  assert.equal(lines.filter((line) => line.includes("* m ")).length, rows.length)
+  assert.ok(lines.some((line) => line.trimStart().startsWith("64999 ") && line.includes("95.00%")))
+})
+
+test("a model observed on multiple routes gets one weighted row, separate from the hour total", () => {
+  const rows = [
+    timelineFixture("model-a", 100, 100),
+    { ...timelineFixture("model-a", 900, 0), route: "/chat/completions" as const },
+    timelineFixture("model-b", 1000, 1000),
+  ]
+  const text = renderTimeline(rows, hourlyTimeline).join("\n")
+  assertInOrder(text, [testBucket, "55.00%", "● model-a", "10.00%", "● model-b", "100.00%"])
+  assert.equal(countOccurrences(text, "● model-a"), 1)
+})
+
 test("resolveCacheOptions defaults --timeline to hourly, supports --daily, and preserves filters and errors", () => {
   assert.deepEqual(resolveArgs({ goal: "95", timeline: true }), {
     view: "hourly",
@@ -272,7 +412,7 @@ test("buildCacheTimeline aggregates ordered trend rows by token weight without r
   ])
 })
 
-test("timeline renders monochrome horizontal bars with concise title, 0-100% scale, ok/below/- goal column, and distinct zero/n/a/unknown", async () => {
+test("timeline renders unstyled horizontal bars with concise title, 0-100% scale, ok/below/- goal column, and distinct zero/n/a/unknown", async () => {
   await writeLogs({
     [dated("2026-10-03")]: entries(
       // 11:00 local (05:35Z): tiny non-zero rate 0.35% => non-empty sliver.
@@ -349,7 +489,7 @@ test("timeline renders monochrome horizontal bars with concise title, 0-100% sca
   const line17 = lineFor("2026-10-03 17:00")
   const line18 = lineFor("2026-10-03 18:00")
 
-  // Monochrome goal statuses and exact values.
+  // Plain-text goal statuses and exact values.
   assert.match(line11, /0\.35%\s+below$/)
   assert.match(line12, /10\.00%\s+below$/)
   assert.match(line13, /0\.00%\s+below$/)
@@ -462,7 +602,11 @@ test("timeline preserves full DST-disambiguated repeated hours in order without 
         "2026-11-01 02:00",
       ])
       assertInOrder(text, ["90.00%", "80.00%", "25.00%", "50.00%"])
-      assert.ok(!text.includes("70.00%"), `Models inside repeated hour must be weighted together:\n${text}`)
+      const firstHour = text.slice(text.indexOf("01:00 UTC-04:00"), text.indexOf("01:00 UTC-05:00"))
+      const secondHour = text.slice(text.indexOf("01:00 UTC-05:00"), text.indexOf("02:00", text.indexOf("01:00 UTC-05:00")))
+      assertInOrder(firstHour, ["80.00%", "● claude-opus-5.5", "90.00%", "● gpt-5.5", "70.00%"])
+      assertInOrder(secondHour, ["25.00%", "● claude-opus-5.5", "25.00%"])
+      assert.ok(!secondHour.includes("gpt-5.5"))
 
       for (const line of lines) {
         assert.ok(displayWidth(line) <= width, `Width ${width} overflow (${displayWidth(line)}): ${line}`)
@@ -588,7 +732,7 @@ test("timeline supports --daily, --since, --model, --goal, wrapping long filters
   }
 })
 
-test("timeline supports ASCII fallback, monochrome styling parity, stacked narrow layout, and ultra-narrow numeric fallback", async () => {
+test("timeline supports ASCII, styled and plain data parity, stacked narrow layout, and compact metrics", async () => {
   await writeLogs({
     [dated("2026-10-03")]: entries(
       completion("2026-10-03T06:35:00.000Z", "path=/v1/messages http_status=200 body=complete model=claude-opus-5-5 terminal=true input_tokens=0 cache_read_input_tokens=100"),
@@ -608,14 +752,20 @@ test("timeline supports ASCII fallback, monochrome styling parity, stacked narro
   }
   const rows = await buildCacheReport(options)
 
-  // Styling adds bold emphasis only (monochrome, no red/green/gray SGR codes) with identical plain text.
+  // Styling preserves every data row. Only the explanatory color key is additional.
   const plainUnicode = renderTimeline(rows, options, false, true, 80)
-  const styledUnicode = renderTimeline(rows, options, true, true, 80)
-
   assert.ok(plainUnicode.every((line) => !line.includes("\u001b")))
-  assert.ok(styledUnicode.some((line) => line.includes("\u001b[1m")))
-  assert.doesNotMatch(styledUnicode.join("\n"), /\u001b\[(?:3[0-7]|9[0-7])m/)
-  assert.deepEqual(styledUnicode.map((line) => stripVTControlCharacters(line)), plainUnicode)
+  for (const depth of [4, 8, 24] as const) {
+    const styled = renderCacheReport(rows, options, true, true, 80, depth)
+    const explanation = stripVTControlCharacters(styled.at(-1)!)
+    assert.equal(explanation, "■ at or above 95%  ■ within 5 points  ■ further below")
+    assert.deepEqual(styled.slice(0, -1).map(stripVTControlCharacters), plainUnicode)
+    const modelRows = styled.filter((line) => line.includes("● gpt-5.5"))
+    assert.ok(modelRows.length > 1)
+    const codes = modelRows.map((line) => /\u001b\[([0-9;]+)m● gpt-5\.5/.exec(line)?.[1])
+    assert.ok(codes[0])
+    assert.ok(codes.every((code) => code === codes[0]))
+  }
 
   // ASCII mode uses strictly printable ASCII characters, |/#/: bars, . unknown, - n/a, and ok/below/-.
   const plainAscii = renderTimeline(rows, options, false, false, 80)

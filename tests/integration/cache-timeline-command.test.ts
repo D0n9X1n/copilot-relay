@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { stripVTControlCharacters } from "node:util"
 
 import type { CacheRow } from "../../src/lib/cache-report"
 import { testHomeEnv } from "../fixtures/test-home.mjs"
@@ -84,7 +85,7 @@ const childEnv = (
   unicode: boolean,
   extra: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv => {
-  const cleaned = stripEnvKeys(base, ["TZ", "NO_COLOR", ...terminalEncodingKeys, ...Object.keys(extra)])
+  const cleaned = stripEnvKeys(base, ["TZ", "NO_COLOR", "FORCE_COLOR", ...terminalEncodingKeys, ...Object.keys(extra)])
   const env: NodeJS.ProcessEnv = {
     ...cleaned,
     TZ: defaultTz,
@@ -95,7 +96,9 @@ const childEnv = (
   }
 
   for (const [key, value] of Object.entries(extra)) {
-    if (value !== undefined) {
+    if (value === undefined) {
+      delete env[key]
+    } else {
       env[key] = value
     }
   }
@@ -233,6 +236,21 @@ test("cache --timeline charts weighted hourly buckets with 10.00%, n/a, unknown,
   assert.ok(!result.stdout.includes("50.00%"), result.stdout)
   assert.ok(!result.stdout.includes(localDateLabel(olderDay)), result.stdout)
   assert.match(result.stdout, /1 call that logged no cache_read_input_tokens/)
+})
+
+test("cache --timeline selects the requested color depth on an ASCII pipe and honors NO_COLOR", async () => {
+  for (const [force, pattern] of [["1", /\u001b\[9[456]m\* /], ["2", /\u001b\[38;5;\d+m\* /], ["3", /\u001b\[38;2;\d+;\d+;\d+m\* /]] as const) {
+    const result = await run(["cache", "--timeline"], { columns: 80, unicode: false, env: { NO_COLOR: undefined, FORCE_COLOR: force } })
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, pattern)
+    assert.match(result.stdout, /# at or above 95%/)
+    assert.match(stripVTControlCharacters(result.stdout), /^[\x20-\x7e\r\n]+$/)
+  }
+
+  const disabled = await run(["cache", "--timeline"], { columns: 80, unicode: false, env: { FORCE_COLOR: "3", NO_COLOR: "1" } })
+  assert.equal(disabled.code, 0, disabled.stderr)
+  assert.doesNotMatch(disabled.stdout, /\u001b\[|# at or above/)
+  assert.match(disabled.stdout, /\* gpt-5\.5/)
 })
 
 test("cache --timeline --json emits the exact same rows as explicit --hourly/--daily --json", async () => {
