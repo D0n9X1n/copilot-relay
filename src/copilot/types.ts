@@ -128,7 +128,7 @@ export interface Message {
   name?: string
   tool_calls?: Array<ToolCall>
   tool_call_id?: string
-  // Copilot's chat-route cache breakpoint; the relay sets it only for Claude models on /chat/completions.
+  // Copilot Chat's per-message breakpoint. The Responses serializer does not forward it.
   copilot_cache_control?: { type: "ephemeral" }
 }
 

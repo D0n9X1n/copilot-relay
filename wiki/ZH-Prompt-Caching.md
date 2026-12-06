@@ -31,7 +31,7 @@ Claude Code 可能标记别的块。
 | --- | --- | --- |
 | `/v1/messages` | Claude Code 的 `cache_control`，原样转发 | 保持 `role: "system"` |
 | `/chat/completions`，请求无法回退到 `/responses` 的 Claude 模型 | 在每条容纳带标记块的消息上设置 `copilot_cache_control` | 作为包含 `<system-reminder>` 的 `role: "user"` 回合，留在原位置 |
-| `/chat/completions`，可以回退的请求，或不是 Claude 的模型 | 无 | 保持 `role: "system"` |
+| `/chat/completions`，可以回退的请求，或不是 Claude 的模型 | 在客户端标记的消息中，取最后至多四条不同的消息，设置 `copilot_cache_control` | 保持 `role: "system"` |
 | `/responses` | 有来源时发送 `prompt_cache_key` | 保持 `role: "system"` |
 
 在每条路由上，中继都会先从顶层 system prompt 中删除 Claude Code 的计费归属行。只含这一行的块会被
@@ -39,11 +39,12 @@ Claude Code 可能标记别的块。
 
 ### `/chat/completions`
 
-Chat Completions 没有 `cache_control`。对请求无法回退到 `/responses` 的 Claude 模型，中继在容纳
-每个带标记块的翻译后消息上设置 `copilot_cache_control: { "type": "ephemeral" }`。合并进同一条
-消息的块共用该消息的标记，所以较早块上的标记会移到该消息末尾。
+对所有发往 Copilot Chat 的模型，中继把客户端的断点映射到翻译后的消息，标为
+`copilot_cache_control: { "type": "ephemeral" }`。合并到同一条消息的块共用一个标记。除原有的
+Claude 专用 Chat 路径外，只保留最后至多四条不同消息上的标记。中继不会给未标记的提示或工具
+定义添加标记。发送提示不保证缓存命中。
 
-在同一路由上，对话中途的 system 消息作为包含 `<system-reminder>…</system-reminder>` 的
+仅当 Claude 的 Chat 请求不能回退到 Responses 时，对话中途的 system 消息才作为包含 `<system-reminder>…</system-reminder>` 的
 `role: "user"` 回合发送，留在原位置。用 claude-opus-5.5 测量时，每个请求都带一条新的
 `role: "system"` 消息，会把缓存读取限制在工具加最初的 system prompt；user 回合不会。见
 [内部实现](ZH-Internals.md)中的“Chat 路由：system 回合与缓存断点”。代价是权威：之后的运维指令
@@ -52,16 +53,16 @@ Chat Completions 没有 `cache_control`。对请求无法回退到 `/responses` 
 
 Claude 请求只有在 `auto` 模式下才能回退：模型在目录中没有端点元数据，或其目录条目列出了
 `/chat/completions` 和 `/responses` 但没有 `/v1/messages`。Copilot 对 `/chat/completions` 回答
-`unsupported_api_for_model` 时，中继把同一份翻译后的载荷发给 `/responses`，所以这份载荷保持
-`role: "system"`，也不带缓存标记。不是 Claude 的模型也按同样方式翻译。在默认的
+`unsupported_api_for_model` 时，重试仍保留 `role: "system"`，但会将历史记录序列化为 Responses
+格式，不发送 Chat 专用标记。非 Claude 模型的 Chat 请求回退到 Responses 时也遵循这条规则。在默认的
 `claudeUpstreamApi: chat-completions` 下，Claude 模型从不回退。
 
 ### `/responses`
 
 中继不向 `/responses` 发送缓存标记。它发送 `prompt_cache_key`，一个用 SHA-256 派生的缓存路由提示：
 
-- 来自请求的 `user` 标识符时，为 `cr-` 加 32 位十六进制字符；中继从 Claude Code 的
-  `metadata.user_id` 取得该标识符；
+- 有 `metadata.user_id` 时，对**完整**标识符做哈希，取 `cr-` 加 32 位十六进制字符；单独发送的
+  `user` 字段有 64 个字符的上限，但计算哈希前不截断；
 - 没有 `user` 标识符时，来自 system prompt 文本，为 `cr-sys-` 加 32 位十六进制字符；
 - 两者都没有时，不发送 key。
 

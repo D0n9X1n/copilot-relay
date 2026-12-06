@@ -264,14 +264,12 @@ const writeClaudeStreamEvents = async (
   }
 }
 
-// translateToOpenAI shapes Claude chat-route history only for a request that can
-// reach nothing but /chat/completions. When createChatCompletions may retry an
-// unsupported_api_for_model failure on /responses, it resends the same translated
-// payload, so that history keeps its original roles and carries no chat marks.
-const translationEndpoint = (config: ProxyEnv["Variables"]["config"], model: string) => {
-  const selection = selectCopilotEndpoint(config, normalizeCopilotModelId(model))
-  return selection.endpoint && !selection.responsesFallback ? selection.endpoint : undefined
-}
+// Use the same route decision for inference and local token counting. Chat-only hints
+// disappear in the Responses serializer; role changes, in contrast, would survive a retry.
+const translationOptions = (config: ProxyEnv["Variables"]["config"], upstreamModel: string) => ({
+  ...selectCopilotEndpoint(config, normalizeCopilotModelId(upstreamModel)),
+  upstreamModel,
+})
 
 // upstreamModel is the model admission routed and validated; execution never routes the client's
 // name again, so a catalog refreshed during admission cannot send it somewhere else.
@@ -313,7 +311,7 @@ const handleClaudeMessageRequest = async (
     { ...decisionPayload, model: upstreamModel },
     undefined,
     toolNameMapper,
-    { endpoint: translationEndpoint(config, upstreamModel), upstreamModel },
+    translationOptions(config, upstreamModel),
   )
   // Stream the preamble while waiting for a search call or terminal; an earlier ordinary tool does not rule search out.
   const canStreamWebSearchDecision = shouldLetModelDecideWebSearch && !!writeEvent
@@ -780,10 +778,7 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
     // Count the tools the route sends, tools defined by value included.
     const countPayload = foldClaudeToolChanges(routePayload)
     // Count what the selected route sends, including reminder turns on the Claude chat route.
-    const openAIPayload = translateToOpenAI(countPayload, undefined, undefined, {
-      endpoint: translationEndpoint(c.get("config"), routedModel),
-      upstreamModel: routedModel,
-    })
+    const openAIPayload = translateToOpenAI(countPayload, undefined, undefined, translationOptions(c.get("config"), routedModel))
     const upstreamModel = getCachedCopilotModel(c.get("config"), openAIPayload.model)
     const hasDiscoveredTokenizer =
       upstreamModel?.tokenizer !== undefined && isSupportedTokenizer(upstreamModel.tokenizer)

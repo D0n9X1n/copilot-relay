@@ -1059,8 +1059,7 @@ neither guarantees a cache hit nor replaces a stable prompt prefix.
 
 `buildResponsesRequestPayload` derives a per-conversation key:
 
-- prefer the client conversation id (Claude Code sends a stable
-  `metadata.user_id`, surfaced as `payload.user`);
+- hash the complete client conversation id (`metadata.user_id`, surfaced as `payload.user`). Two ids that differ only after character 64 must not share a key merely because their forwarded `user` fields match;
 - fall back to a hash of the system prompt when there is no user id.
 
 The key itself is a SHA-256 digest: `cr-` plus 32 hex characters from a user id,
@@ -1215,13 +1214,12 @@ When the resolved upstream model is a Claude model and `selectCopilotEndpoint` p
 `/chat/completions` with no `/responses` fallback, `translateClaudeMessagesToOpenAI` therefore
 sends each mid-conversation system message as a `role: "user"` turn holding
 `<system-reminder>…</system-reminder>` in its original position, the form Claude Code uses for
-most harness context. `translationEndpoint` in `src/routes/claude.ts` passes that endpoint to
-`translateToOpenAI` for both requests and token counts. It passes none when
-`createChatCompletions` may retry a `responsesRetryCodes` failure on `/responses`,
-because the retry resends the same translated payload. That happens only in `auto` mode, for a
-Claude model with no endpoint metadata in the model catalog, or whose catalog entry lists
-`/chat/completions` and `/responses` but not `/v1/messages`. Those requests keep
-`role: "system"` and carry no cache marks, as in v0.4.4. With the default
+most harness context. `translationOptions` in `src/routes/claude.ts` passes the first
+endpoint and the fallback decision separately for requests and token counts. A Claude
+Chat request can fall back in `auto` mode when its endpoint metadata is absent, or when
+it advertises Chat and Responses but not native Messages. Its operator turns retain
+`role: "system"` on both attempts; explicit breakpoints appear only on the Chat wire.
+The same separation applies to non-Claude Chat models, which always keep system roles. With the default
 `claudeUpstreamApi: chat-completions`, a Claude model never falls back. Validation and effort
 selection run on the original messages first. GPT models keep `role: "system"`: with the
 reminder sent as `role: "system"` on every request, gpt-6-astra on `/responses` read
@@ -1234,7 +1232,7 @@ leading system prompt, but a later operator instruction arrives with user-turn a
 measurements cover caching, not how the model weighs a later operator instruction.
 `claudeUpstreamApi: messages` keeps the system role.
 
-Chat Completions has no `cache_control`. On the same route the relay sets
+Chat Completions has no `cache_control`. On every model's Copilot Chat attempt the relay sets
 `copilot_cache_control: { "type": "ephemeral" }`, the field VS Code Copilot Chat sends, on the
 translated message that holds each breakpoint's block (`markMessageBreakpoints` in
 `src/claude/translate.ts`). `handleUserMessage` turns each `tool_result` into its own tool

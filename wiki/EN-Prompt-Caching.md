@@ -39,7 +39,7 @@ Which route a request takes depends on the model, its catalog entry and
 | --- | --- | --- |
 | `/v1/messages` | Claude Code's `cache_control`, forwarded as sent | Kept as `role: "system"` |
 | `/chat/completions`, Claude model whose request cannot fall back to `/responses` | `copilot_cache_control` on each message that holds a marked block | Sent as a `role: "user"` turn holding `<system-reminder>`, in its original position |
-| `/chat/completions`, a request that can fall back, or a model that is not Claude | None | Kept as `role: "system"` |
+| `/chat/completions`, a request that can fall back, or a model that is not Claude | `copilot_cache_control` on up to the last four distinct client-marked messages | Kept as `role: "system"` |
 | `/responses` | `prompt_cache_key`, when there is a source for it | Kept as `role: "system"` |
 
 On every route, the relay first removes Claude Code's billing attribution line from
@@ -49,13 +49,13 @@ blocks keep their `cache_control`. See "Claude Code's billing line" in
 
 ### `/chat/completions`
 
-Chat Completions has no `cache_control`. For a Claude model whose request cannot
-fall back to `/responses`, the relay sets
-`copilot_cache_control: { "type": "ephemeral" }` on the translated message that
-holds each marked block. Blocks that join into one message share its mark, so a mark
-on an earlier block moves to the end of that message.
+For any model sent to Copilot Chat, the relay maps client breakpoints to
+`copilot_cache_control: { "type": "ephemeral" }` on the translated messages. Blocks
+joined into one message share its mark. Except on the established Claude-only Chat
+path, at most the last four distinct marked messages are sent. The relay does not
+add marks to unmarked prompts or tool definitions. A hint does not guarantee a hit.
 
-On the same route, a mid-conversation system message is sent as a `role: "user"`
+Only on Claude Chat without a Responses fallback, a mid-conversation system message is sent as a `role: "user"`
 turn holding `<system-reminder>…</system-reminder>`, in its original position.
 Measured with claude-opus-5.5, a new `role: "system"` message on every request
 capped cache reads at the tools plus the original system prompt, and a user turn did
@@ -67,9 +67,9 @@ weighs that instruction. `claudeUpstreamApi: messages` keeps the system role.
 A Claude request can fall back only in `auto` mode, for a model with no endpoint
 metadata in the catalog, or whose catalog entry lists `/chat/completions` and
 `/responses` but not `/v1/messages`. When Copilot answers `/chat/completions` with
-`unsupported_api_for_model`, the relay sends the same translated payload to
-`/responses`, so that payload keeps `role: "system"` and carries no cache marks. A
-model that is not Claude is translated the same way. With the default
+`unsupported_api_for_model`, the retry keeps `role: "system"` but serializes the
+history in Responses format, without the Chat-only marks. The same rule applies
+when a non-Claude Chat request retries on Responses. With the default
 `claudeUpstreamApi: chat-completions`, a Claude model never falls back.
 
 ### `/responses`
@@ -77,8 +77,8 @@ model that is not Claude is translated the same way. With the default
 The relay sends no cache marks to `/responses`. It sends `prompt_cache_key`, a
 cache-routing hint derived with SHA-256:
 
-- `cr-` plus 32 hex characters, from the request's `user` identifier, which the
-  relay takes from Claude Code's `metadata.user_id`;
+- `cr-` plus 32 hex characters, from the **full** `metadata.user_id`. The 64-character
+  limit on the separate `user` field does not truncate the hash input;
 - `cr-sys-` plus 32 hex characters, from the system prompt text, when there is no
   `user` identifier;
 - no key when there is neither.

@@ -242,12 +242,7 @@ export function buildResponsesRequestPayload(
     temperature: payload.temperature,
     top_p: payload.top_p,
     user: sanitizeUserIdentifier(payload.user),
-    // Copilot /responses only returns prompt cache hits when a stable
-    // prompt_cache_key pins repeated requests to the same backend. Without it,
-    // cached_tokens randomly drops to 0 across turns even for identical
-    // prefixes (measured). Derive a per-conversation key so a Claude Code
-    // session keeps hitting its own warm cache while staying isolated from
-    // other sessions.
+    // Affinity is a routing hint, not a guarantee that upstream will reuse the prefix.
     prompt_cache_key: deriveResponsesCacheKey(payload),
     tools: translateTools(payload.tools),
     tool_choice: translateToolChoice(payload.tool_choice),
@@ -265,7 +260,8 @@ function deriveResponsesCacheKey(
   // Prefer the client-supplied conversation id (Claude Code sends a stable
   // metadata.user_id per session). Fall back to a hash of the system prompt so
   // even clients without a user id still route a stable prefix to one cache.
-  const user = sanitizeUserIdentifier(payload.user)
+  // The 64-character limit applies to the wire user, not to the source of the digest.
+  const user = payload.user
   if (user) {
     return `cr-${createHash("sha256").update(user).digest("hex").slice(0, 32)}`
   }

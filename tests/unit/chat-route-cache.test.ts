@@ -124,7 +124,33 @@ test("system turns keep the system role off the Claude chat route", () => {
   assert.deepEqual(routed.messages, expected)
 })
 
-test("cache breakpoints become copilot_cache_control only on the Claude chat route", () => {
+test("Chat cache hints follow the endpoint without changing operator roles or unmarked history", () => {
+  const mark = { type: "ephemeral" }
+  for (const model of ["gpt-6.2-astra", "gemini-4-neon", "grok-4.7", "future-catalog-model"]) {
+    let previous: Message[] = []
+    for (const turns of [1, 2]) {
+      const input = { ...claudeCodeTurn(turns), model }
+      const original = structuredClone(input)
+      const messages = translateToOpenAI(input, undefined, undefined, { ...chatRoute, upstreamModel: model }).messages
+      assert.deepEqual(messages[0]?.copilot_cache_control, mark, model)
+      assert.deepEqual(messages.at(-1), { role: "system", content: tokenReminder(turns), copilot_cache_control: mark })
+      assert.deepEqual(messages.slice(0, previous.length).map(unmarked), previous)
+      assert.deepEqual(input, original)
+      previous = messages.map(unmarked)
+    }
+  }
+})
+
+test("additional Chat routes keep the last four distinct caller-marked messages", () => {
+  const mark = { type: "ephemeral" }
+  const payload = claudeCode({ model: "gemini-4-neon", max_tokens: 16, messages: Array.from({ length: 6 }, (_, index) => ({
+    role: "user", content: [{ type: "text", text: String(index), cache_control: mark }],
+  })) })
+  const { messages } = translateToOpenAI(payload, undefined, undefined, chatRoute)
+  assert.deepEqual(messages.map((message) => message.copilot_cache_control), [undefined, undefined, mark, mark, mark, mark])
+})
+
+test("cache breakpoints map to Chat messages but not to Responses or an unknown endpoint", () => {
   const payload = claudeCode({
     model: "opus",
     max_tokens: 32,
@@ -146,7 +172,7 @@ test("cache breakpoints become copilot_cache_control only on the Claude chat rou
   assert.deepEqual(translated.messages.map((message) => message.copilot_cache_control), [{ type: "ephemeral" }, undefined, undefined, { type: "ephemeral" }])
   assert.deepEqual(payload, original)
 
-  for (const [model, options] of [["opus", {}], ["gpt-6-astra", chatRoute]] as const) {
+  for (const [model, options] of [["opus", {}], ["gpt-6-astra", { endpoint: "/responses" }]] as const) {
     const other = translateToOpenAI({ ...payload, model }, undefined, undefined, options)
     assert.ok(other.messages.every((message) => message.copilot_cache_control === undefined))
   }
@@ -384,7 +410,7 @@ for (const [supportedEndpoints, adapted] of autoModeCases) {
     // appends a user turn after a trailing system turn. The adapted reminder already is one.
     const expectedChat = adapted
       ? [{ role: "user", content: "Hi" }, { ...reminder("Operator note."), copilot_cache_control: { type: "ephemeral" } }]
-      : [{ role: "user", content: "Hi" }, { role: "system", content: "Operator note." }, { role: "user", content: "Continue based on the context above." }]
+      : [{ role: "user", content: "Hi" }, { role: "system", content: "Operator note.", copilot_cache_control: { type: "ephemeral" } }, { role: "user", content: "Continue based on the context above." }]
 
     assert.ok(chat?.path.endsWith("/chat/completions"))
     assert.deepEqual(chat.body.messages, expectedChat)
@@ -405,6 +431,7 @@ for (const [supportedEndpoints, adapted] of autoModeCases) {
       assert.equal(input.at(-1)?.role, "system")
       assert.ok(JSON.stringify(input.at(-1)).includes("Operator note."))
       assert.equal(JSON.stringify(retry.body).includes("<system-reminder>"), false)
+      assert.equal(JSON.stringify(retry.body).includes("copilot_cache_control"), false)
     }
   })
 }
@@ -554,12 +581,14 @@ test("a tool-only system turn adds no message, and its breakpoint marks the prev
     ],
   })
 
-  assert.deepEqual(translateToOpenAI(foldClaudeToolChanges(payload), undefined, undefined, chatRoute).messages, [
-    { role: "user", content: "Hi", copilot_cache_control: { type: "ephemeral" } },
-  ])
+  for (const model of ["opus", "gpt-6-astra"]) {
+    assert.deepEqual(translateToOpenAI(foldClaudeToolChanges({ ...payload, model }), undefined, undefined, chatRoute).messages, [
+      { role: "user", content: "Hi", copilot_cache_control: { type: "ephemeral" } },
+    ])
+  }
 
-  // Off the Claude chat route a tool-only turn does not become an empty system message either.
-  for (const [model, options] of [["gpt-6-astra", chatRoute], ["gpt-6-astra", { endpoint: "/responses" }], ["opus", {}]] as const) {
+  // Off Chat a tool-only turn adds neither a message nor a breakpoint.
+  for (const [model, options] of [["gpt-6-astra", { endpoint: "/responses" }], ["opus", {}]] as const) {
     assert.deepEqual(translateToOpenAI(foldClaudeToolChanges({ ...payload, model }), undefined, undefined, options).messages, [{ role: "user", content: "Hi" }])
   }
 })
@@ -655,6 +684,13 @@ test("a request without tool changes serializes to the same upstream bytes as be
   ] as const) {
     const chat = translateToOpenAI(foldClaudeToolChanges({ ...payload, model }), undefined, undefined, { endpoint })
     const body = endpoint === "/responses" ? buildResponsesRequestPayload(chat, "high") : chat
-    assert.equal(JSON.stringify(body), legacyUpstreamBytes[label], label)
+    // The only intentional wire difference from the recorded GPT Chat body is the client's
+    // explicit system breakpoint. Removing it must recover the exact recorded bytes.
+    if (label === "gpt-chat") {
+      assert.deepEqual(chat.messages[0]?.copilot_cache_control, { type: "ephemeral" })
+      assert.equal(JSON.stringify({ ...chat, messages: chat.messages.map(unmarked) }), legacyUpstreamBytes[label], label)
+    } else {
+      assert.equal(JSON.stringify(body), legacyUpstreamBytes[label], label)
+    }
   }
 })

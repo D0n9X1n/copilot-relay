@@ -81,7 +81,7 @@ const responsesInput = [
 const movedImageMessages = [
   { role: "user", content: question },
   assistantToolCall,
-  { role: "tool", tool_call_id: "toolu_test_1", content: "Loaded /tmp/test.png." },
+  { role: "tool", tool_call_id: "toolu_test_1", content: "Loaded /tmp/test.png.", copilot_cache_control: { type: "ephemeral" } },
   {
     role: "user",
     content: [
@@ -208,14 +208,17 @@ test("claude-opus-5.5 on the chat route keeps a tool-result image inside the too
   ])
 })
 
-test("the /responses retry of a refused chat request sends the tool-result image as input_image", async (t) => {
-  const requests = await relay(t, "gpt-5-mini", ["/chat/completions", "/responses"], true)
+for (const model of ["gpt-5-mini", "gemini-4-neon", "grok-4.7", "future-catalog-model"]) {
+  test(`${model} retries on Responses without Chat cache hints and keeps the tool-result image`, async (t) => {
+    const requests = await relay(t, model, ["/chat/completions", "/responses"], true)
 
-  assert.deepEqual(requests.map((request) => request.path), ["/chat/completions", "/responses"])
-  assert.deepEqual(requests[0]?.body.messages, movedImageMessages)
-  assert.deepEqual(requests[1]?.body.input, responsesInput)
+    assert.deepEqual(requests.map((request) => request.path), ["/chat/completions", "/responses"])
+    assert.deepEqual(requests[0]?.body.messages, movedImageMessages)
+    assert.deepEqual(requests[1]?.body.input, responsesInput)
+    assert.equal(JSON.stringify(requests[1]!.body).includes("copilot_cache_control"), false)
 
-  for (const request of requests) {
-    assert.equal(request.headers["copilot-vision-request"], "true")
-  }
-})
+    for (const request of requests) {
+      assert.equal(request.headers["copilot-vision-request"], "true")
+    }
+  })
+}
