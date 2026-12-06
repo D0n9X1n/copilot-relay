@@ -12,6 +12,8 @@
 // scan. process.execve replaces the process image and argv[0] is passed through unchanged, so
 // the pid, the command line `ps` shows, stdio and any service manager's supervision stay the same.
 
+import { log } from "~/lib/log"
+
 const semiSpaceFlag = "--max-semi-space-size"
 
 // Set on the relaunch. Its presence alone stops a second relaunch, whatever a preload did to
@@ -37,7 +39,7 @@ export type YoungGenerationOutcome =
   | YoungGenerationPlan
   | { kind: "applied" }
   | { kind: "deferred" }
-  | { kind: "failed"; reason: string; detail: string }
+  | { kind: "failed"; reason: string }
 
 type Execve = (file: string, args: Array<string>, env: NodeJS.ProcessEnv) => void
 
@@ -57,8 +59,8 @@ export interface ProcessSurface {
 // Node splits NODE_OPTIONS on spaces only, outside double quotes; a tab stays inside its token.
 // Quotes group characters and are removed, and a backslash escapes the next character in them.
 const nodeOptionTokens = (value: string): Array<string> =>
-  [...value.matchAll(/(?:[^ "]+|"(?:[^"\\]|\\.)*")+/g)].map((match) =>
-    match[0].replace(/"((?:[^"\\]|\\.)*)"/g, (_quoted, inner: string) => inner.replace(/\\(.)/g, "$1")))
+  [...value.matchAll(/(?:[^ "]+|"(?:[^"\\]|\\[\s\S])*")+/g)].map((match) =>
+    match[0].replace(/"((?:[^"\\]|\\[\s\S])*)"/g, (_quoted, inner: string) => inner.replace(/\\([\s\S])/g, "$1")))
 
 const hasSemiSpaceFlag = (env: NodeJS.ProcessEnv, execArgv: ReadonlyArray<string>): boolean =>
   execArgv.some((arg) => commandLineToken.test(arg))
@@ -165,14 +167,27 @@ export const applyYoungGeneration = (
       { ...surface.env, NODE_OPTIONS: plan.nodeOptions, [relaunchMarker]: String(mib) },
     )
   } catch (error) {
-    // The code names the cause in a startup line that fits 80 columns; the message is for the log.
+    // The code alone names the cause: the message can hold an executable path of any length.
     const code = (error as NodeJS.ErrnoException).code
-    const message = error instanceof Error ? error.message : String(error)
 
-    return { kind: "failed", reason: code ?? "error", detail: message }
+    return { kind: "failed", reason: typeof code === "string" ? code.slice(0, 40) : "unknown" }
   }
 
   return plan
+}
+
+/**
+ * Logs an outcome of applyYoungGeneration once. A failed relaunch logs at error level, with its
+ * error code, so it shows at any logLevel.
+ */
+export const reportYoungGeneration = (outcome: YoungGenerationOutcome, mib: number): void => {
+  if (outcome.kind === "failed") {
+    log.error(describeYoungGeneration(outcome, mib))
+    log.error(`Relaunch error code: ${outcome.reason}`)
+    return
+  }
+
+  log.info(describeYoungGeneration(outcome, mib))
 }
 
 /** The startup log line for an outcome of applyYoungGeneration. */
@@ -199,7 +214,7 @@ export const describeYoungGeneration = (outcome: YoungGenerationOutcome, mib: nu
     }
 
     case "failed": {
-      return `Young generation: Node default (relaunch failed: ${outcome.reason})`
+      return "Young generation: Node default (relaunch failed)"
     }
 
     case "relaunch": {

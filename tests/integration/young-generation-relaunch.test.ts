@@ -11,6 +11,13 @@ import { testHomeEnv } from "../fixtures/test-home.mjs"
 const entry = new URL("../../src/main.ts", import.meta.url)
 const cwd = fileURLToPath(new URL("../../", import.meta.url))
 
+// The runner's environment without the relaunch marker, which would make a child skip the very
+// relaunch a test checks.
+const runnerEnv = (): NodeJS.ProcessEnv => {
+  const { COPILOT_RELAY_YOUNG_GENERATION_MIB: _marker, ...rest } = process.env
+  return rest
+}
+
 interface Run {
   code: number
   output: string
@@ -73,7 +80,7 @@ const runRelay = async (
         cwd,
         // tsx compiles the relay without its disk cache, which can take over 10 seconds on Windows.
         timeout: 60_000,
-        env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1", NODE_OPTIONS: "", ...env },
+        env: { ...runnerEnv(), ...testHomeEnv(home), NO_COLOR: "1", NODE_OPTIONS: "", ...env },
       },
       (error, stdout, stderr) => {
         const code = error ? error.code : 0
@@ -181,66 +188,85 @@ test("an invalid youngGenerationMiB stops start before any relaunch", async () =
   })
 })
 
+// Runs `restart` with a refused execve and a stubbed process scan. With failStop, the scan
+// itself fails, as a stop that cannot discover processes does.
+const runFailedRestart = async (home: string, failStop: boolean): Promise<{ events: Array<string>; output: string }> => {
+  const script = `
+    import childProcess from "node:child_process";
+    import net from "node:net";
+    import { syncBuiltinESMExports } from "node:module";
+    import { promisify } from "node:util";
+    const events = [];
+    const print = () => console.log("EVENTS " + JSON.stringify(events));
+    process.on("exit", print);
+    process.execve = () => {
+      events.push("execve");
+      throw Object.assign(new Error("execve refused"), { code: "EACCES" });
+    };
+    // stop scans every process on the machine; this answers that nothing is running, or fails,
+    // and refuses every signal, so the test cannot reach a real relay.
+    const scan = () => {
+      events.push("stop-scan");
+      throw new Error("STOP_SCAN");
+    };
+    for (const name of ["execFile", "execFileSync", "spawn", "spawnSync", "exec", "execSync"]) {
+      childProcess[name] = scan;
+    }
+    childProcess.execFile[promisify.custom] = async () => {
+      events.push("stop-scan");
+      ${failStop ? 'throw Object.assign(new Error("scan failed"), { code: "EPERM" });' : 'return { stdout: "", stderr: "" };'}
+    };
+    process.kill = () => {
+      events.push("signal");
+      throw new Error("UNEXPECTED_SIGNAL");
+    };
+    syncBuiltinESMExports();
+    net.Socket.prototype.connect = () => {
+      events.push("network");
+      throw new Error("NETWORK_ACCESS_FORBIDDEN");
+    };
+    globalThis.fetch = async () => {
+      events.push("network");
+      throw new Error("NETWORK_ACCESS_FORBIDDEN");
+    };
+    process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(entry))}, "restart"];
+    await import(${JSON.stringify(entry.href)});
+  `
+  const output = await new Promise<string>((resolve) => {
+    execFile(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "--eval", script],
+      { cwd, timeout: 60_000, env: { ...runnerEnv(), ...testHomeEnv(home), NO_COLOR: "1", NODE_OPTIONS: "" } },
+      (_error, stdout, stderr) => resolve(stripVTControlCharacters(stdout + stderr)),
+    ).stdin?.end()
+  })
+  const line = output.split(/\r?\n/).find((text) => text.startsWith("EVENTS "))
+  assert.ok(line, output)
+
+  return { events: JSON.parse(line.slice("EVENTS ".length)) as Array<string>, output }
+}
+
 test("restart attempts the relaunch once, before it stops anything, and starts after a failed one", { skip: relaunchSkip }, async () => {
   await withHome("youngGenerationMiB: 4\n", async (home) => {
-    const script = `
-      import childProcess from "node:child_process";
-      import net from "node:net";
-      import { syncBuiltinESMExports } from "node:module";
-      import { promisify } from "node:util";
-      const events = [];
-      const print = () => console.log("EVENTS " + JSON.stringify(events));
-      process.on("exit", print);
-      process.execve = () => {
-        events.push("execve");
-        throw Object.assign(new Error("execve refused"), { code: "EACCES" });
-      };
-      // stop scans every process on the machine; this answers that nothing is running and
-      // refuses every signal, so the test cannot reach a real relay.
-      const scan = () => {
-        events.push("stop-scan");
-        throw new Error("STOP_SCAN");
-      };
-      for (const name of ["execFile", "execFileSync", "spawn", "spawnSync", "exec", "execSync"]) {
-        childProcess[name] = scan;
-      }
-      childProcess.execFile[promisify.custom] = async () => {
-        events.push("stop-scan");
-        return { stdout: "", stderr: "" };
-      };
-      process.kill = () => {
-        events.push("signal");
-        throw new Error("UNEXPECTED_SIGNAL");
-      };
-      syncBuiltinESMExports();
-      net.Socket.prototype.connect = () => {
-        events.push("network");
-        throw new Error("NETWORK_ACCESS_FORBIDDEN");
-      };
-      globalThis.fetch = async () => {
-        events.push("network");
-        throw new Error("NETWORK_ACCESS_FORBIDDEN");
-      };
-      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(entry))}, "restart"];
-      await import(${JSON.stringify(entry.href)});
-    `
-    const output = await new Promise<string>((resolve) => {
-      execFile(
-        process.execPath,
-        ["--import", "tsx", "--input-type=module", "--eval", script],
-        { cwd, timeout: 60_000, env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1", NODE_OPTIONS: "" } },
-        (_error, stdout, stderr) => resolve(stripVTControlCharacters(stdout + stderr)),
-      ).stdin?.end()
-    })
-    const line = output.split(/\r?\n/).find((text) => text.startsWith("EVENTS "))
-    assert.ok(line, output)
-    const events = JSON.parse(line.slice("EVENTS ".length)) as Array<string>
+    const { events, output } = await runFailedRestart(home, false)
 
     assert.equal(events.filter((event) => event === "execve").length, 1, output)
     assert.equal(events[0], "execve", output)
     assert.ok(events.includes("stop-scan"), `the stop ran after the failed relaunch: ${output}`)
     assert.ok(!events.includes("signal"), `no signal was sent: ${output}`)
-    assert.match(output, /relaunch failed: EACCES/)
+    assert.match(output, /Young generation: Node default \(relaunch failed\)/)
+    assert.match(output, /Relaunch error code: EACCES/)
+  })
+})
+
+test("a failed relaunch is reported at logLevel error even when the stop then fails", { skip: relaunchSkip }, async () => {
+  await withHome("youngGenerationMiB: 4\nlogLevel: error\n", async (home) => {
+    const { events, output } = await runFailedRestart(home, true)
+
+    assert.equal(events.filter((event) => event === "execve").length, 1, output)
+    assert.ok(!events.includes("signal"), `no signal was sent: ${output}`)
+    assert.match(output, /Relaunch error code: EACCES/)
+    assert.ok(output.indexOf("Relaunch error code: EACCES") < output.indexOf("scan failed") || !output.includes("scan failed"), output)
   })
 })
 

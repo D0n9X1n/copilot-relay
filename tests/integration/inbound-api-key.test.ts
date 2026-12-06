@@ -457,15 +457,12 @@ test("a relaunched relay keeps its pid and command line and runs with the semi-s
     "",
   ].join("\n"))
 
-  // Only this test's loaders: a limit or relaunch marker inherited from the runner would make the
-  // relay skip the relaunch, or report one it never made.
+  // Only this test's two loaders: a limit or relaunch marker inherited from the runner would make
+  // the relay skip the relaunch, or report one it never made.
   const { COPILOT_RELAY_YOUNG_GENERATION_MIB: _marker, ...inherited } = home.env
   home.env = {
     ...inherited,
-    NODE_OPTIONS: (home.env.NODE_OPTIONS ?? "")
-      .split(" ")
-      .filter((option) => !/^--max[-_]semi[-_]space[-_]size/.test(option))
-      .join(" "),
+    NODE_OPTIONS: `--import=tsx --import=${pathToFileURL(path.join(home.home, "network-loader.mjs")).href}`,
   }
 
   const relay = spawnRelay(home)

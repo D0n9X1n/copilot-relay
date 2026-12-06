@@ -143,6 +143,29 @@ test("a deferred start keeps Node's sizing and does not relaunch", () => {
   assert.match(describeYoungGeneration(outcome, 4), /next start applies the limit/)
 })
 
+test("only the error code is kept from a failed execve, never its message or path", () => {
+  const outcome = applyYoungGeneration(4, {}, surface({
+    execve: () => {
+      throw Object.assign(new Error(`execve /${"very-long/".repeat(40)}node failed`), { code: "E".repeat(100) })
+    },
+  }))
+
+  assert.deepEqual(outcome, { kind: "failed", reason: "E".repeat(40) })
+
+  const uncoded = applyYoungGeneration(4, {}, surface({
+    execve: () => {
+      throw new Error("no code")
+    },
+  }))
+  assert.deepEqual(uncoded, { kind: "failed", reason: "unknown" })
+})
+
+test("an escaped newline inside quotes stays in its NODE_OPTIONS token, as Node reads it", () => {
+  const nodeOptions = "--conditions=\"one\\\n --max-semi-space-size=9 tail\""
+
+  assert.equal(youngGenerationRelaunch(4, surface({ env: { NODE_OPTIONS: nodeOptions } })).kind, "relaunch")
+})
+
 test("a failed execve is reported and startup continues", () => {
   const outcome = applyYoungGeneration(4, {}, surface({
     execve: () => {
@@ -150,8 +173,8 @@ test("a failed execve is reported and startup continues", () => {
     },
   }))
 
-  assert.deepEqual(outcome, { kind: "failed", reason: "ENOENT", detail: "execve failed" })
-  assert.equal(describeYoungGeneration(outcome, 4), "Young generation: Node default (relaunch failed: ENOENT)")
+  assert.deepEqual(outcome, { kind: "failed", reason: "ENOENT" })
+  assert.equal(describeYoungGeneration(outcome, 4), "Young generation: Node default (relaunch failed)")
 })
 
 test("every startup line fits 80 columns with the console's prefix", () => {
@@ -163,14 +186,18 @@ test("every startup line fits 80 columns with the console's prefix", () => {
     { kind: "unsupported", reason: "needs Node 26.1 or later" },
     { kind: "unsupported", reason: "forked with IPC" },
     { kind: "deferred" },
-    { kind: "failed", reason: "ENAMETOOLONG", detail: "x".repeat(500) },
+    { kind: "failed", reason: "ERR_WORKER_UNSUPPORTED_OPERATION" },
     { kind: "relaunch", nodeOptions: "" },
   ] as const
 
+  // consola's widest console prefix is "[error] ".
   for (const outcome of outcomes) {
-    const line = `ℹ ${describeYoungGeneration(outcome, 64)}`
+    const line = `[error] ${describeYoungGeneration(outcome, 64)}`
     assert.ok(line.length <= 80, `${line.length}: ${line}`)
   }
+
+  const code = `[error] Relaunch error code: ${"E".repeat(200)}`.slice(0, "[error] Relaunch error code: ".length + 40)
+  assert.ok(code.length <= 80, `${code.length}: ${code}`)
 })
 
 test("every outcome has a startup log line that names its cause", () => {

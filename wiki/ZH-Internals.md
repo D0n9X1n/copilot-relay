@@ -1083,10 +1083,10 @@ relay 之前调用 `prepareStartup`。
 - **不会循环。** 仅凭标记变量就不会再次重新启动。第一次读取已经写回配置，所以格式
   转换不会运行两次。
 - **`execve` 失败不致命。** relay 只在 Node 26.1 及以上重新启动，那里失败会抛出错误；
-  relay 以 error 级别记录带错误码的 `relaunch failed`，任何 `logLevel` 都能看到，并保留
-  Node 的设置。
-- **每个命令只尝试一次。** `restart` 只调用一次 `prepareStartup`，并把结果交给
-  `startRelay`，所以失败的尝试不会在停止旧 relay 之后重试。
+  relay 以 error 级别记录 `relaunch failed` 和错误码（不含消息或路径），任何 `logLevel`
+  都能看到，并保留 Node 的设置。
+- **每个命令只尝试一次。** `restart` 只调用一次 `prepareStartup`，并在停止旧 relay
+  之前报告结果，所以失败的尝试既不会重试，也不会被失败的停止操作掩盖。
 - relay 不启动任何 Node 子进程，所以继承的 `NODE_OPTIONS` 不会影响别的进程。
 
 V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromString` 测得没有变化，

@@ -8,7 +8,7 @@ import { getRelayBaseUrl, isLoopbackHost } from "~/lib/address"
 import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
-import { applyYoungGeneration, describeYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
+import { applyYoungGeneration, reportYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
 import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
@@ -191,12 +191,8 @@ export async function startRelay(
   log.info(`Log level: ${appConfig.logLevel}`)
   log.info(`Default think effort: ${appConfig.thinkEffort}`)
   log.info(`Upstream timeout: ${appConfig.upstreamTimeoutSeconds}s`)
-  if (youngGeneration?.kind === "failed") {
-    // At error level, so a failed relaunch shows whatever logLevel is set.
-    log.error(describeYoungGeneration(youngGeneration, appConfig.youngGenerationMiB))
-    log.error(`Relaunch error: ${youngGeneration.detail}`)
-  } else if (youngGeneration !== undefined) {
-    log.info(describeYoungGeneration(youngGeneration, appConfig.youngGenerationMiB))
+  if (youngGeneration !== undefined) {
+    reportYoungGeneration(youngGeneration, appConfig.youngGenerationMiB)
   }
 
   if (appConfig.upstreamProxy !== undefined) {

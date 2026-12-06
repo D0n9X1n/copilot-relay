@@ -1299,10 +1299,12 @@ with `--max-semi-space-size=<n>` appended to `NODE_OPTIONS` and
   already written back by the first read, so a format conversion does not run
   twice.
 - **A failed `execve` is not fatal.** The relay relaunches only on Node 26.1 and
-  later, where a failure throws; it logs `relaunch failed` with the error code at
-  error level, so any `logLevel` shows it, and keeps Node's sizing.
-- **One attempt per command.** `restart` calls `prepareStartup` once and passes
-  its outcome to `startRelay`, so a failed attempt is not retried after the stop.
+  later, where a failure throws. It logs `relaunch failed` and the error code, never
+  the message or path, at error level, so any `logLevel` shows it, and keeps
+  Node's sizing.
+- **One attempt per command.** `restart` calls `prepareStartup` once and reports
+  the outcome before it stops the old relay, so a failed attempt is neither retried
+  nor hidden by a stop that fails.
 - The relay starts no Node child processes, so the inherited `NODE_OPTIONS`
   reaches nothing else.
 

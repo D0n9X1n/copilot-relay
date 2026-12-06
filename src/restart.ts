@@ -2,6 +2,7 @@
 import { defineCommand } from "citty"
 
 import { readProxyConfig } from "~/lib/config"
+import { reportYoungGeneration } from "~/lib/heap"
 import { cleanupLogs, log, setLogLevel } from "~/lib/log"
 import { stopExistingRelay } from "~/lib/lifecycle"
 import { prepareStartup, startRelay } from "./start"
@@ -16,6 +17,8 @@ export const restart = defineCommand({
     // Relaunches here, before anything is stopped, so the old relay is stopped exactly once.
     const { appConfig, youngGeneration } = await prepareStartup()
     setLogLevel(appConfig.logLevel)
+    // Reported before the stop, so a stop that fails cannot hide a failed relaunch.
+    reportYoungGeneration(youngGeneration, appConfig.youngGenerationMiB)
     await cleanupLogs(appConfig.logRetentionDays)
 
     // The same outcome line stop prints.
@@ -26,6 +29,6 @@ export const restart = defineCommand({
 
     log.info("Starting copilot-relay")
 
-    await startRelay(appConfig, youngGeneration)
+    await startRelay(appConfig)
   },
 })
