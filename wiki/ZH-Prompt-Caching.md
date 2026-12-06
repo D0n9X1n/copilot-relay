@@ -105,6 +105,54 @@ Claude Code 以 Messages API 的形式接收用量：`input_tokens` 表示未缓
 或被编辑、被压缩的历史。缓存什么、条目何时过期由 Copilot 决定，所以稳定的前缀让命中成为可能，
 而不是必然。
 
+## 各模型的缓存命中率实测（2026-12-06 UTC）
+
+**只统计两次后续请求，37 个聊天模型中有 26 个从缓存读取了超过 90% 的输入 token。计入首次请求后，没有模型超过 90%。** 这是一次受控测试的结果，不代表日常流量的预期命中率，也不是与旧版本的对比。
+
+本次测试在独立的中继实例上运行[缓存试验版本 `8a31497`](https://github.com/D0n9X1n/copilot-relay/commit/8a31497591ac9f210d7e79b004c93edd95978b04)，覆盖当时 Copilot 目录 45 个条目中的全部 37 个聊天模型。每个模型从新会话开始，请求带有约 4,600 个 token 的合成前缀（按 `o200k_base` 估算），此后保留前缀，连续追加两个短回合。客户端均请求 `/v1/messages`；表中列出实际返回用量的上游路由。全部 111 次调用都报告了输入 token 数和缓存读取数。
+
+每个百分比都是对应请求的**缓存读取 token 总数除以输入 token 总数**，四舍五入到小数点后两位。「两次后续请求」列保留全部热请求，包括读取数为零的请求。例如，Grok 4.7 的两次后续请求分别命中 98.28% 和 0%，合计为 49.08%。表中的零是实际测得的零，不是缺少计数。`gpt-5.3-codex` 的第一次后续请求报告输入 token 总数为零，无法单独计算命中率；热请求的合计命中率来自第二次后续请求（4,654 个输入 token 中有 4,480 个命中）。
+
+| Copilot 模型 ID | 上游路由 | 两次后续请求（热） | 全部 3 次请求 |
+| --- | --- | ---: | ---: |
+| `claude-haiku-4.5` | `/chat/completions` | 99.67% | 66.54% |
+| `claude-haiku-5.5` | `/chat/completions` | 99.67% | 66.54% |
+| `claude-opus-5.5` | `/chat/completions` | 99.67% | 66.54% |
+| `claude-sonnet-5` | `/chat/completions` | 99.70% | 66.56% |
+| `claude-sonnet-5.5` | `/chat/completions` | 99.67% | 66.54% |
+| `gemini-4-neon` | `/chat/completions` | 30.70% | 20.50% |
+| `gpt-3.5-turbo` | `/chat/completions` | 97.88% | 65.37% |
+| `gpt-3.5-turbo-0613` | `/chat/completions` | 97.98% | 65.44% |
+| `gpt-4` | `/chat/completions` | 0.00% | 0.00% |
+| `gpt-4-0125-preview` | `/chat/completions` | 96.54% | 64.48% |
+| `gpt-4-0613` | `/chat/completions` | 0.00% | 0.00% |
+| `gpt-4-o-preview` | `/chat/completions` | 0.00% | 0.00% |
+| `gpt-4.1` | `/chat/completions` | 48.30% | 32.26% |
+| `gpt-4.1-2025-04-14` | `/chat/completions` | 96.56% | 64.49% |
+| `gpt-4o` | `/chat/completions` | 48.24% | 32.22% |
+| `gpt-4o-2024-05-13` | `/chat/completions` | 0.00% | 0.00% |
+| `gpt-4o-2024-08-06` | `/chat/completions` | 96.56% | 64.49% |
+| `gpt-4o-2024-11-20` | `/chat/completions` | 0.00% | 0.00% |
+| `gpt-4o-mini` | `/chat/completions` | 97.86% | 65.36% |
+| `gpt-4o-mini-2024-07-18` | `/chat/completions` | 98.00% | 65.46% |
+| `gpt-5.3-codex` | `/responses` | 96.26% | 48.33% |
+| `gpt-5.4-nano` | `/responses` | 82.71% | 55.26% |
+| `gpt-5.6-luna` | `/responses` | 99.53% | 66.49% |
+| `gpt-5.6-sol` | `/responses` | 99.53% | 66.49% |
+| `gpt-5.6-sol-fast` | `/responses` | 99.53% | 66.49% |
+| `gpt-6-astra` | `/responses` | 99.53% | 66.49% |
+| `gpt-6-luna` | `/responses` | 99.53% | 66.49% |
+| `gpt-6-sol` | `/responses` | 99.53% | 66.49% |
+| `gpt-6.1-sol` | `/responses` | 99.53% | 66.49% |
+| `gpt-6.1-terra` | `/responses` | 99.53% | 66.49% |
+| `gpt-6.2-astra` | `/responses` | 99.53% | 66.49% |
+| `gpt-6.2-sol` | `/responses` | 99.53% | 66.49% |
+| `grok-4.6` | `/responses` | 98.10% | 73.14% |
+| `grok-4.7` | `/responses` | 49.08% | 32.76% |
+| `mai-code-1.1-flash` | `/responses` | 99.28% | 66.32% |
+| `mai-code-2` | `/responses` | 93.74% | 62.62% |
+| `mai-code-2-flash` | `/responses` | 41.37% | 27.63% |
+
 ## 测量命中率
 
 `copilot-relay cache` 按上游路由报告每个模型的输入中有多少由 prompt 缓存提供。它读取保留的日志，汇总时也读取本地配置。
