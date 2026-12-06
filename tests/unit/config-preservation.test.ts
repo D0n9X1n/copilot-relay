@@ -29,6 +29,7 @@ const completeValues: Record<keyof AppConfig, string> = {
   logRetentionDays: "7",
   thinkEffort: "high",
   upstreamTimeoutSeconds: "90",
+  youngGenerationMiB: "4",
   webSearchBackend: "search-fixture",
   models: "\n  - gpt-fixture\n  - opus-fixture",
   claudeUpstreamApi: "chat-completions",
@@ -303,7 +304,7 @@ test("generated config guidance identifies all restart-only settings", async () 
   await readAppConfig()
 
   const written = await readConfigFile()
-  assert.match(written, /host, port, and upstreamProxy require restart/)
+  assert.match(written, /host, port, upstreamProxy, and youngGenerationMiB require restart/)
   assert.doesNotMatch(written, /This file is hot-reloaded while/)
 })
 

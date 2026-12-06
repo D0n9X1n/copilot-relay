@@ -421,7 +421,7 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 
 热重载会更新 `logLevel`、`logRetentionDays`、`thinkEffort`、
 `upstreamTimeoutSeconds`、`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、
-`models` 和 `apiKey`。改 `host`、`port` 或 `upstreamProxy` 需要重启。
+`models` 和 `apiKey`。改 `host`、`port`、`upstreamProxy` 或 `youngGenerationMiB` 需要重启。
 Watcher 从不重写文件：无效、空白或不完整保存会保留上一次有效设置，直到全部落盘键再次齐备。
 活动请求保持接入时策略，但会使用刷新后的凭据。
 

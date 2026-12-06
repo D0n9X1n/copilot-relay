@@ -157,7 +157,7 @@ Config
     host                    127.0.0.1
     port                    4142
     …
-    host, port and upstreamProxy take effect
+    host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
 

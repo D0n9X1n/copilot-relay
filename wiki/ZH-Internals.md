@@ -108,7 +108,7 @@ src/
 
 需要重启：
 
-`host`、`port`、`upstreamProxy`
+`host`、`port`、`upstreamProxy`、`youngGenerationMiB`
 
 `host` 和 `port` 已绑定；`upstreamProxy` 在第一次上游调用前建立 dispatcher，重载不重建，见[出站代理](#出站代理)。修改 `models` 会改变路由，不写客户端设置。
 
@@ -1049,6 +1049,76 @@ harness 文本或断点的发送方式时，需重新捕获请求形状：让客
 Copilot 登录的临时 HOME，使工具循环得到真实回复。只记录角色、块类型和 `cache_control`
 位置，不记录文本或凭据；完成后删除该临时 HOME，然后更新该测试。测试本身与其他测试一样
 模拟上游。
+
+## 内存：新生代重新启动
+
+`src/lib/heap.ts` 为 relay 进程设置 V8 新生代的大小。`src/start.ts` 中的
+`prepareStartup` 读取配置后，在 `setLogLevel`、日志清理、`stopExistingRelay`
+或任何监听之前调用 `applyYoungGeneration(youngGenerationMiB)`；`restart` 在停止旧
+relay 之前调用 `prepareStartup`。
+
+`youngGenerationRelaunch` 依次判断：
+
+| 条件 | 结果 |
+| --- | --- |
+| 已设置 `COPILOT_RELAY_YOUNG_GENERATION_MIB` | 与配置一致且参数存在时为 `applied`，否则为 `already-set`。无论 preload 如何改动 `NODE_OPTIONS`，都不会第二次重新启动。 |
+| `youngGenerationMiB` 为 `0` | `disabled` |
+| `--max-semi-space-size`（连字符或下划线，单独或 `=值`；命令行上单个前导连字符也算）在 `process.execArgv` 中，或是按 Node 规则（双引号外按空格拆分）拆分的 `NODE_OPTIONS` 中的一项 | `already-set` |
+| Windows；Node 低于 26.1（`execve` 失败会中止而不是抛出）；或父进程以 IPC 通道 fork 了 relay（`process.channel`，`execve` 会关闭它） | `unsupported`，附带原因 |
+| `prepareStartup` 发现本次启动转换了 `config.yaml` | `deferred`：备份提示已写出，重新启动可能让它在管道中丢失 |
+| 其他情况 | `relaunch` |
+
+重新启动调用 `process.execve(process.execPath, [argv0, ...execArgv, ...argv.slice(1)], env)`，
+在 `NODE_OPTIONS` 末尾追加 `--max-semi-space-size=<n>`，并设置
+`COPILOT_RELAY_YOUNG_GENERATION_MIB=<n>`。它依赖以下不变量：
+
+- **参数放在 `NODE_OPTIONS`，不放 argv。** `src/lib/lifecycle.ts` 中的
+  `nodeDaemonEntry` 在入口前只接受 `--import tsx`，所以 `stop` 的全局扫描认不出
+  `node --max-semi-space-size=4 dist/main.js start`。
+- **此时什么都还没打开。** `execve` 保留 stdio 和 pid，但不运行退出处理函数，所以
+  重新启动必须早于日志文件、pid 文件、捕获和监听。`restart` 只在重新启动后的进程里
+  停止一次旧 relay。
+- **命令行不变。** `argv[0]` 按 `process.argv0` 原样传递，所以 `ps` 显示的仍是进程
+  启动时的命令，`stop` 的身份检查在前后都能匹配。
+- **不会循环。** 仅凭标记变量就不会再次重新启动。第一次读取已经写回配置，所以格式
+  转换不会运行两次。
+- **`execve` 失败不致命。** relay 只在 Node 26.1 及以上重新启动，那里失败会抛出错误；
+  relay 以 error 级别记录 `relaunch failed` 和错误码（不含消息或路径），任何 `logLevel`
+  都能看到，并保留 Node 的设置。
+- **只尝试一次，最先报告。** 每个命令只调用一次 `prepareStartup`，并在设置日志级别后
+  立即报告结果：`start` 在日志清理和代理之前，`restart` 在停止旧 relay 之前。失败的
+  尝试既不会重试，也不会被之后的启动失败掩盖。
+- relay 不启动任何 Node 子进程，所以继承的 `NODE_OPTIONS` 不会影响别的进程。
+
+V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromString` 测得没有变化，
+这就是需要重新启动的原因。
+
+### 测量
+
+进程内 relay，模拟上游，4 MB `/v1/messages` 请求体，每三个请求中有一个
+`count_tokens`，五轮交替运行，取中位数（Node 26.14，macOS）：
+
+| `--max-semi-space-size` | 峰值 RSS | 稳定后 RSS | V8 堆总量 | 每请求 CPU |
+| --- | --- | --- | --- | --- |
+| Node 默认 | 288 MB | 181 MB | 109 MB | 41 ms |
+| 1 | ~241 MB | ~129 MB | 47 MB | ~44 ms |
+| 2 | ~240 MB | ~131 MB | 50 MB | ~42 ms |
+| 4 | 222 MB | 135 MB | 53 MB | 44–50 ms |
+| 8 | ~247 MB | ~138 MB | 61 MB | ~41 ms |
+
+构建后的 relay 以 `copilot-relay start` 启动、上游为模拟服务，处理十二个 4 MB 请求
+（每三个中有一个 `count_tokens`），五轮交替运行，取中位数：
+
+| `youngGenerationMiB` | 空闲 RSS | 峰值 RSS | 稳定后 RSS |
+| --- | --- | --- | --- |
+| `0`（Node 默认） | 144 MB | 317 MB | 317 MB |
+| `4` | 144 MB | 275 MB | 230 MB |
+
+测量过但未采用：在空闲后退出的 worker 中加载 tokenizer（`terminate()` 后进程 RSS
+没有下降，而且会重新引入启动预加载已消除的首次 `count_tokens` 延迟）；用
+`countTokens` 代替 `encode().length`（计数相同，在此负载下 RSS 没有收益）；减少请求体
+复制（每个 4 MB 请求约 15 MB 分配）；`#!/usr/bin/env -S node …` shebang（BusyBox 和
+低于 8.30 的 coreutils 没有 `env -S`，relay 在那里会直接无法启动）。
 
 ## Token
 

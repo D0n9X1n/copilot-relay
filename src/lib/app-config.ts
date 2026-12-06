@@ -38,6 +38,7 @@ export interface AppConfig {
   port: number
   thinkEffort: ConfiguredReasoningEffort
   upstreamTimeoutSeconds: number
+  youngGenerationMiB: number
   webSearchBackend?: string
   upstreamProxy?: string
   claudeUpstreamApi?: "auto" | "messages" | "chat-completions"
@@ -61,6 +62,7 @@ const defaultConfig: AppConfig = {
   port: 4142,
   thinkEffort: defaultReasoningEffort,
   upstreamTimeoutSeconds: 180,
+  youngGenerationMiB: 4,
   webSearchBackend: undefined,
   // Empty, not "env": this default is written into every existing config on upgrade, and an
   // install with an unrelated HTTPS_PROXY set must not silently change its route.
@@ -620,7 +622,7 @@ const serializeConfig = (config: AppConfig): string =>
     "# copilot-relay configuration",
     "#",
     "# Valid complete edits hot-reload without rewriting this file.",
-    "# host, port, and upstreamProxy require restart.",
+    "# host, port, upstreamProxy, and youngGenerationMiB require restart.",
     "",
     "# Local host for the Claude Code-compatible HTTP server.",
     `host: ${config.host}`,
@@ -654,6 +656,10 @@ const serializeConfig = (config: AppConfig): string =>
     "# Max seconds for one request's upstream calls; 0 disables the relay deadline.",
     `upstreamTimeoutSeconds: ${config.upstreamTimeoutSeconds}`,
     "",
+    "# MiB for each of V8's two young generation semi-spaces, 0 to 64. Smaller uses less memory",
+    "# for slightly more garbage collection. 0 keeps Node's own sizing. Takes effect on restart.",
+    `youngGenerationMiB: ${config.youngGenerationMiB}`,
+    "",
     "# Copilot model used for bridge-managed Claude WebSearch. Empty uses the first compatible selected Responses model.",
     `webSearchBackend: ${config.webSearchBackend ?? ""}`,
     "",
@@ -680,6 +686,8 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   thinkEffort: normalizeThinkEffort(raw.thinkEffort) ?? defaultConfig.thinkEffort,
   upstreamTimeoutSeconds: normalizeUpstreamTimeoutSeconds(raw.upstreamTimeoutSeconds)
     ?? defaultConfig.upstreamTimeoutSeconds,
+  youngGenerationMiB: normalizeInteger(raw.youngGenerationMiB, "youngGenerationMiB", 0, 64)
+    ?? defaultConfig.youngGenerationMiB,
   webSearchBackend: normalizeString(raw.webSearchBackend),
   upstreamProxy: normalizeUpstreamProxy(raw.upstreamProxy),
   claudeUpstreamApi: normalizeClaudeUpstreamApi(raw.claudeUpstreamApi) ?? defaultConfig.claudeUpstreamApi,

@@ -55,6 +55,7 @@ logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
+youngGenerationMiB: 4
 webSearchBackend:
 claudeUpstreamApi: chat-completions
 models:
@@ -75,6 +76,7 @@ models:
 | `logRetentionDays` | 普通 relay 日志与 debug 捕获保留的本地日历天数，包含今天；正整数，默认 `3`。活动/未知捕获受到保护，清理规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
 | `thinkEffort` | 请求未指定时使用的默认推理强度：`low`、`medium`、`high`、`xhigh`、`max`。 |
 | `upstreamTimeoutSeconds` | 单个 Claude 请求等待上游 Copilot 调用的最长秒数，默认 `180`；`0` 禁用 relay 的总超时。 |
+| `youngGenerationMiB` | V8 新生代两个 semi-space 各自的大小（MiB），`0` 到 `64`。默认 `4`：降低常驻内存，代价是大请求多几毫秒垃圾回收。`0` 保留 Node 自己的设置。需要重启；在 macOS 和 Linux 的 Node 26.1 及以上生效。见[内存：新生代大小](#内存新生代大小)。 |
 | `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；显式设置优先；留空时使用所选列表中第一个兼容 Responses 的模型。 |
 | `claudeUpstreamApi` | Claude 上游协议：`chat-completions`（默认）、`auto` 或 `messages`。不改变非 Claude 模型的路由。 |
 | `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），第一项为默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
@@ -651,6 +653,34 @@ Upstream request failed without a response. HTTPS_PROXY or HTTP_PROXY is set, bu
 设置这些变量。见对应平台的服务页面：[macOS](ZH-macOS-LaunchAgent.md)、
 [Windows](ZH-Windows-Service.md)、[Linux](ZH-Linux-systemd.md)。
 
+## 内存：新生代大小
+
+`youngGenerationMiB` 决定 V8 为新对象保留多少内存。在内存较大的机器上，Node
+自己的设置会为两个 semi-space 各保留最多 64 MiB，relay 很少用得上。默认值 `4`
+下，构建后的 relay 处理十二个 4 MB 请求，实测峰值约 275 MB、稳定后 230 MB；使用
+Node 自己的设置时都是 317 MB。代价是每个请求多几毫秒垃圾回收。空闲内存约 144 MB，
+不受影响。
+
+`start` 和 `restart` 会在做任何其他事之前重新启动一次自身，并把
+`--max-semi-space-size` 加到 `NODE_OPTIONS`。进程保留原来的 pid，所以服务管理器、
+pid 文件、`status` 和 `stop` 看到的仍是同一个 relay。启动日志写明当前使用的设置：
+
+```text
+Young generation: 4 MiB semi-space limit
+```
+
+| 设置 | 结果 |
+| --- | --- |
+| `youngGenerationMiB: 4`（默认） | 带 `--max-semi-space-size=4` 重新启动。 |
+| `youngGenerationMiB: 0` | relay 不设上限。`Young generation: no semi-space limit (youngGenerationMiB: 0)`。 |
+| `NODE_OPTIONS` 或 `node` 命令行里已有 `--max-semi-space-size` | 以你的值为准，不重新启动。`Young generation: limit set by NODE_OPTIONS or the command line`。 |
+| 转换旧 `config.yaml` 的那次启动 | 保留 Node 的设置，以免丢失备份提示；下次启动再应用上限。 |
+| 由 `child_process.fork` 以 IPC 通道启动 | 保留 Node 的设置，因为重新启动会关闭该通道。 |
+| Windows，或 Node 低于 26.1 | 保留 Node 的设置：Windows 没有 `execve`，26.1 之前 `execve` 失败会直接中止进程。`Young generation: Node default (relaunch not supported on Windows)` 或 `(relaunch needs Node 26.1 or later)`。如需设置上限，在服务定义里设 `NODE_OPTIONS=--max-semi-space-size=4`。 |
+
+如果在你的机器上请求延迟比内存更重要，可以调大，或设为 `0`。机制和测量见
+[内部机制](ZH-Internals.md)。
+
 ## 热重载与重启
 
 会热重载（对改动之后开始的请求生效）：
@@ -670,8 +700,9 @@ Upstream request failed without a response. HTTPS_PROXY or HTTP_PROXY is set, bu
 - `host`
 - `port`
 - `upstreamProxy`
+- `youngGenerationMiB`
 
-`host` 和 `port` 需要重启，因为监听 socket 已经绑定。`upstreamProxy` 只在启动时建立一次上游连接。
+`host` 和 `port` 需要重启，因为监听 socket 已经绑定。`upstreamProxy` 只在启动时建立一次上游连接。`youngGenerationMiB` 决定 V8 堆的大小，Node 在进程启动时就固定了它。
 
 relay 每秒检查一次 `config.yaml`。未通过校验的修改会保留之前的运行时设置，并记录一条
 写明文件和原因的错误：

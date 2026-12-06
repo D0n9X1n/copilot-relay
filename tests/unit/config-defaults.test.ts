@@ -191,3 +191,33 @@ test("a fresh install ships with the apiKey disabled", async () => {
 test.after(async () => {
   await fs.rm(tempHome, { force: true, recursive: true })
 })
+
+test("a fresh install sizes the young generation at 4 MiB and documents the key", async () => {
+  const config = await readAppConfig()
+
+  assert.equal(config.youngGenerationMiB, 4)
+  assert.match(await readConfigFile(), /^# .*young generation.*\r?\n(?:# .*\r?\n)*youngGenerationMiB: 4$/im)
+})
+
+test("an existing install gains youngGenerationMiB without losing its own values", async () => {
+  await writeConfigFile("port: 5000\n")
+
+  assert.equal((await readAppConfig()).youngGenerationMiB, 4)
+  assert.match(await readConfigFile(), /^port: 5000$/m)
+  assert.match(await readConfigFile(), /^youngGenerationMiB: 4$/m)
+})
+
+test("youngGenerationMiB keeps a user's value, including 0 for Node's own sizing", async () => {
+  await writeConfigFile("youngGenerationMiB: 0\n")
+  assert.equal((await readAppConfig()).youngGenerationMiB, 0)
+
+  await writeConfigFile("youngGenerationMiB: 16\n")
+  assert.equal((await readAppConfig()).youngGenerationMiB, 16)
+})
+
+test("an invalid youngGenerationMiB stops config loading", async () => {
+  for (const value of ["-1", "65", "1.5", "four"]) {
+    await writeConfigFile(`youngGenerationMiB: ${value}\n`)
+    await assert.rejects(readAppConfig(), /Invalid youngGenerationMiB/)
+  }
+})

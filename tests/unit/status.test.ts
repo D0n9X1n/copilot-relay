@@ -67,6 +67,7 @@ const baseConfig = toStatusConfig({
   port: 4142,
   thinkEffort: "max",
   upstreamTimeoutSeconds: 180,
+  youngGenerationMiB: 4,
   webSearchBackend: undefined,
 })
 
@@ -722,6 +723,7 @@ test("renders every resolved config key", () => {
     ["logRetentionDays", "3"],
     ["thinkEffort", "max"],
     ["upstreamTimeoutSeconds", "180"],
+    ["youngGenerationMiB", "4"],
     ["models", "gpt-5.6-sol, claude-opus-5"],
   ]
 
@@ -775,7 +777,7 @@ test("prints upstreamProxy env as written", () => {
 test("flags the restart-only keys while running", () => {
   const out = render(runningStatus)
 
-  assert.match(out, /host, port and upstreamProxy take effect\n {4}on restart/)
+  assert.match(out, /host, port, upstreamProxy and youngGenerationMiB take effect\n {4}on restart/)
 })
 
 // Why: with nothing running every value applies at the next start, so the
@@ -798,7 +800,7 @@ test("keeps the --json config key set stable when optional keys are unset", () =
     config: Record<string, unknown>
   }
 
-  assert.equal(Object.keys(parsed.config).length, 12)
+  assert.equal(Object.keys(parsed.config).length, 13)
   assert.ok("webSearchBackend" in parsed.config)
   assert.equal(parsed.config.webSearchBackend, null)
   assert.ok("upstreamProxy" in parsed.config)
@@ -821,6 +823,7 @@ test("passes config values through unchanged except unset optional keys", () => 
     port: 4199,
     thinkEffort: "low" as const,
     upstreamTimeoutSeconds: 42,
+    youngGenerationMiB: 0,
     webSearchBackend: undefined,
   }
 
@@ -847,6 +850,7 @@ const secretUrlConfig = {
   port: 4142,
   thinkEffort: "max" as const,
   upstreamTimeoutSeconds: 180,
+  youngGenerationMiB: 4,
   webSearchBackend: undefined,
 }
 
@@ -900,7 +904,7 @@ test("hides copilot base url path, query and fragment in --json output", () => {
 
   const parsed = JSON.parse(serialized) as { config: Record<string, unknown> }
   // Key set and count must not shift just because one value is now redacted.
-  assert.equal(Object.keys(parsed.config).length, 12)
+  assert.equal(Object.keys(parsed.config).length, 13)
   assert.ok(String(parsed.config.copilotBaseUrl).includes("https://gateway.example"))
 })
 
@@ -960,6 +964,7 @@ test("keeps key order and exit codes unchanged under redaction", () => {
     "logRetentionDays",
     "thinkEffort",
     "upstreamTimeoutSeconds",
+    "youngGenerationMiB",
     "webSearchBackend",
     "models",
   ]

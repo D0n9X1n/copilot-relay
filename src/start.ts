@@ -8,6 +8,7 @@ import { getRelayBaseUrl, isLoopbackHost } from "~/lib/address"
 import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
+import { applyYoungGeneration, reportYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
 import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
@@ -93,23 +94,54 @@ export const exposedConfigWarning = (
   )
 }
 
-export const readStartupConfig = (): Promise<AppConfig> => readAppConfig((backup, config) => {
+export const readStartupConfig = (onConverted?: () => void): Promise<AppConfig> => readAppConfig((backup, config) => {
   registerLogSecret(config.apiKey)
   console.error([
     "Converted config.yaml. Original saved at:",
     printableCell(backup),
     "To restore, stop the relay and copy this file back to config.yaml.",
   ].join("\n"))
+  onConverted?.()
 })
 
-export async function startRelay(appConfig?: AppConfig): Promise<void> {
-  appConfig ??= await readStartupConfig()
+/**
+ * Reads the startup config and applies youngGenerationMiB, once per command. When the process
+ * relaunches, this does not return. It runs before anything is opened or stopped, because the
+ * relaunch keeps only stdio and runs no exit handlers. A start that converted config.yaml has
+ * printed where the original is saved, and a relaunch could drop that notice from a pipe, so it
+ * keeps Node's sizing until the next start.
+ */
+export const prepareStartup = async (): Promise<{ appConfig: AppConfig; youngGeneration: YoungGenerationOutcome }> => {
+  let converted = false
+  const appConfig = await readStartupConfig(() => {
+    converted = true
+  })
+  const youngGeneration = applyYoungGeneration(appConfig.youngGenerationMiB, { defer: converted })
+
+  return { appConfig, youngGeneration }
+}
+
+export async function startRelay(
+  appConfig?: AppConfig,
+  youngGeneration?: YoungGenerationOutcome,
+): Promise<void> {
+  if (appConfig === undefined) {
+    ({ appConfig, youngGeneration } = await prepareStartup())
+  }
+
   appConfig = {
     ...appConfig,
     thinkEffort: normalizeThinkEffort(appConfig.thinkEffort) ?? defaultReasoningEffort,
   }
 
   setLogLevel(appConfig.logLevel)
+
+  // Reported first, so no later startup failure can hide a failed relaunch. restart reports its
+  // own outcome before it stops the old relay and passes none here.
+  if (youngGeneration !== undefined) {
+    reportYoungGeneration(youngGeneration, appConfig.youngGenerationMiB)
+  }
+
   await cleanupLogs(appConfig.logRetentionDays)
   await cleanupCaptures(appConfig.logRetentionDays)
 
