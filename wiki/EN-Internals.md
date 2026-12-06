@@ -1302,9 +1302,10 @@ with `--max-semi-space-size=<n>` appended to `NODE_OPTIONS` and
   later, where a failure throws. It logs `relaunch failed` and the error code, never
   the message or path, at error level, so any `logLevel` shows it, and keeps
   Node's sizing.
-- **One attempt per command.** `restart` calls `prepareStartup` once and reports
-  the outcome before it stops the old relay, so a failed attempt is neither retried
-  nor hidden by a stop that fails.
+- **One attempt, reported first.** Each command calls `prepareStartup` once and
+  reports the outcome right after it sets the log level: `start` before log
+  cleanup and the proxy, `restart` before it stops the old relay. A failed attempt
+  is neither retried nor hidden by a later startup failure.
 - The relay starts no Node child processes, so the inherited `NODE_OPTIONS`
   reaches nothing else.
 

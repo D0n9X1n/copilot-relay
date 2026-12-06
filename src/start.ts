@@ -135,6 +135,13 @@ export async function startRelay(
   }
 
   setLogLevel(appConfig.logLevel)
+
+  // Reported first, so no later startup failure can hide a failed relaunch. restart reports its
+  // own outcome before it stops the old relay and passes none here.
+  if (youngGeneration !== undefined) {
+    reportYoungGeneration(youngGeneration, appConfig.youngGenerationMiB)
+  }
+
   await cleanupLogs(appConfig.logRetentionDays)
   await cleanupCaptures(appConfig.logRetentionDays)
 
@@ -191,10 +198,6 @@ export async function startRelay(
   log.info(`Log level: ${appConfig.logLevel}`)
   log.info(`Default think effort: ${appConfig.thinkEffort}`)
   log.info(`Upstream timeout: ${appConfig.upstreamTimeoutSeconds}s`)
-  if (youngGeneration !== undefined) {
-    reportYoungGeneration(youngGeneration, appConfig.youngGenerationMiB)
-  }
-
   if (appConfig.upstreamProxy !== undefined) {
     log.info(`Upstream proxy: ${formatUpstreamProxyForDisplay(appConfig.upstreamProxy)}`)
   }

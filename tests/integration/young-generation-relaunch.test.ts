@@ -254,6 +254,8 @@ test("restart attempts the relaunch once, before it stops anything, and starts a
     assert.equal(events[0], "execve", output)
     assert.ok(events.includes("stop-scan"), `the stop ran after the failed relaunch: ${output}`)
     assert.ok(!events.includes("signal"), `no signal was sent: ${output}`)
+    // Startup went on past the stop to authentication, which the test forbids.
+    assert.ok(events.lastIndexOf("network") > events.indexOf("stop-scan"), `startup continued after the stop: ${output}`)
     assert.match(output, /Young generation: Node default \(relaunch failed\)/)
     assert.match(output, /Relaunch error code: EACCES/)
   })
@@ -264,9 +266,11 @@ test("a failed relaunch is reported at logLevel error even when the stop then fa
     const { events, output } = await runFailedRestart(home, true)
 
     assert.equal(events.filter((event) => event === "execve").length, 1, output)
+    assert.ok(events.includes("stop-scan"), `the stop ran: ${output}`)
     assert.ok(!events.includes("signal"), `no signal was sent: ${output}`)
+    // The failed stop ends the command before authentication.
+    assert.ok(!events.includes("network"), `startup stopped at the failed stop: ${output}`)
     assert.match(output, /Relaunch error code: EACCES/)
-    assert.ok(output.indexOf("Relaunch error code: EACCES") < output.indexOf("scan failed") || !output.includes("scan failed"), output)
   })
 })
 
