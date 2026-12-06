@@ -11,7 +11,7 @@ import type {
 } from "~/copilot/types"
 
 import { HTTPError } from "~/lib/error"
-import { sanitizeUserIdentifier } from "./chat"
+import { sanitizeUserIdentifier } from "./chat-payload"
 import { normalizeResponsesToolSchema } from "./tool-schema"
 
 export interface ResponseStreamEventMessage {

@@ -51,7 +51,8 @@ src/
     responses.ts              Responses API translation, prompt_cache_key
     native.ts                 native Claude transport and signed WebSearch history
     stream.ts                 shared accumulation and complete-stream validation
-    tool-schema.ts            Responses-only tool schema compatibility
+    chat-payload.ts           outgoing chat payload and user identifier truncation
+    tool-schema.ts            Responses and Gemini chat tool schema compatibility
     types.ts                  upstream payload types
 
   lib/
@@ -549,12 +550,13 @@ The relay omits those patterns from the upstream copy, keeping supported pattern
 and other schema fields. Escaped literals and lookaround-like text inside
 character classes remain intact. It visits schema-bearing keywords, not literal
 data in `default`, `const`, `enum`, or `examples`, and does not rewrite property names.
-The original Claude schema and the `/chat/completions` path remain unchanged;
-client-side tool validation still enforces the original constraint. The same
+Chat Completions does not strip these patterns. Client-side tool validation uses the original Claude schema. The same
 adaptation covers streaming, non-streaming, and WebSearch model passes that use
 Responses. Normalization is copy-on-write: a schema that needs no change is sent
 as the same object, and an omitted pattern copies only the objects on its path, so
 a long tool list is not rebuilt for every request.
+
+For `gemini-4-neon` on `/chat/completions`, `buildChatRequestPayload` adapts two declaration shapes. An array enum of scalar choices matching the item type moves onto `items` unless the items already specify `const` or `enum`. An enum of whole arrays stays in the description as guidance, not an enforced item constraint, and keeps any existing `items` without inventing one when `items` is absent. A strictly vacuous sibling `anyOf` (every arm is `{}` or `true`) is omitted when the array node is rewritten and left untouched otherwise. For an adapted nullable array, the wire type is `array` and the description records the original type. For supported object unions, `type` and `required` move inside the `anyOf` alternatives; null remains an option only if the original accepts it. To preserve schema semantics, Gemini normalization descends only through positive structural containers (`properties`, `patternProperties`, `additionalProperties`, single-schema `items`, `prefixItems`, `additionalItems`, `allOf`, `anyOf`), leaves tuple `items` arrays, predicates, and definition containers (`oneOf`, `not`, `if`, `then`, `else`, `contains`, `$defs`, `definitions`, `dependentSchemas`, `dependencies`, `unevaluatedItems`, `unevaluatedProperties`, `propertyNames`, `contentSchema`) intact, and passes a tool declaration through unchanged when any schema-bearing position contains a string `$ref`, `$dynamicRef`, or `$recursiveRef` (property names and literal data are not treated as references). The conversion changes neither tool-call arguments nor results. A retry on `/responses` starts with the original declarations.
 
 `translateTools` in `src/copilot/responses.ts` also sets `strict: false` on every
 Responses function tool. Omitting it lets upstream normalize compatible schemas
@@ -1067,7 +1069,7 @@ So `prompt_cache_key` does not expose the identifier it was derived from.
 **That is not an anonymization guarantee for the request as a whole.**
 `buildResponsesRequestPayload` sets `prompt_cache_key` *and*, separately,
 `user: sanitizeUserIdentifier(payload.user)`. `sanitizeUserIdentifier` in
-`src/copilot/chat.ts` only truncates to 64 characters — it does not hash — so
+`src/copilot/chat-payload.ts` truncates the value to 64 characters without hashing it, so
 the identifier Claude Code sent is forwarded upstream in the `user` field of
 the same request. The `/chat/completions` path forwards it the same way.
 
