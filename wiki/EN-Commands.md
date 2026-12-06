@@ -398,7 +398,7 @@ copilot-relay logs
 
 Follows today's local log file (`~/.copilot-relay/logs/copilot-relay.<local-date>.log`), printing its last ten lines and then new lines as they are appended. It has no options and prints no banner or extra formatting.
 
-On macOS and Linux it runs native `tail -n 10 -f`; on Windows it runs native PowerShell `Get-Content -LiteralPath ... -Encoding UTF8 -Tail 10 -Wait` with UTF-8 output. It resolves today's local calendar date once at startup and does not roll over automatically at local midnight; restart `copilot-relay logs` after midnight to follow the new day's file.
+On macOS and Linux it runs native `tail -n 10 -f`; on Windows it runs a native PowerShell child that streams raw UTF-8 bytes from a shared .NET `FileStream` cursor so new appends appear immediately while preserving line endings and encoding. It resolves today's local calendar date once at startup and does not roll over automatically at local midnight; restart `copilot-relay logs` after midnight to follow the new day's file.
 
 It only reads today's log file: it does not read `config.yaml` or tokens, contact the relay or Copilot, or create or modify any file. If today's log file is empty, it waits for new lines. If today's log file does not exist yet, or if the path or its log directories are symlinks or non-regular files, it writes a message to stderr and exits `1` without creating anything.
 

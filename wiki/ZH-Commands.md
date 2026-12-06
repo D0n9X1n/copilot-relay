@@ -347,7 +347,7 @@ copilot-relay logs
 
 跟踪当天的本地日志文件（`~/.copilot-relay/logs/copilot-relay.<local-date>.log`），先输出最后十行，再持续输出新追加的内容。它没有选项，也不打印横幅或额外格式。
 
-在 macOS 和 Linux 上它直接调用原生 `tail -n 10 -f`；在 Windows 上它调用原生 PowerShell `Get-Content -LiteralPath ... -Encoding UTF8 -Tail 10 -Wait` 并以 UTF-8 输出。它在启动时按本地日历日期解析一次当天日志路径，跨过本地零点不会自动切换；零点后需要重新运行 `copilot-relay logs` 以跟踪新一天的日志文件。
+在 macOS 和 Linux 上它直接调用原生 `tail -n 10 -f`；在 Windows 上它通过原生 PowerShell 子进程使用共享的 .NET `FileStream` 游标直接流式输出原始 UTF-8 字节，在保留原有换行与编码的同时让新追加内容立即可见。它在启动时按本地日历日期解析一次当天日志路径，跨过本地零点不会自动切换；零点后需要重新运行 `copilot-relay logs` 以跟踪新一天的日志文件。
 
 它只读取当天日志文件：不读取 `config.yaml` 或 token，不联系中继或 Copilot，也不创建或修改任何文件。当天日志文件为空时，它会静默等待新日志写入。当天日志文件尚不存在，或路径及其日志目录是符号链接或非常规文件时，它向 stderr 输出提示并以 `1` 退出，不创建任何文件。
 
