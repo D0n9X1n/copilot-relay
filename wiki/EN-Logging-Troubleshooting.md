@@ -22,8 +22,10 @@ the log format is the way it is see [Internals](EN-Internals.md).
 2. Follow today's log:
 
    ```sh
-   tail -f ~/.copilot-relay/logs/copilot-relay.$(date +%F).log
+   copilot-relay logs
    ```
+
+   This prints the last ten lines of today's local log file and follows new appends until you press Ctrl+C. It resolves today's date once at startup, so restart it after local midnight to follow the next day's file. If you want to follow the file directly with your own flags, use `tail -f ~/.copilot-relay/logs/copilot-relay.$(date +%F).log` on macOS/Linux.
 
 3. Check config:
 

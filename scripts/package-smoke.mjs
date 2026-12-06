@@ -251,13 +251,67 @@ try {
 
     env.SMOKE_VIOLATION = path.join(work, "network-violation")
     env.SMOKE_UPSTREAM_PORT = "0"
-    const help = await execute(
+    const runPacked = (args, extraEnv = {}) => execute(
       process.execPath,
-      ["--import", pathToFileURL(guard).href, entry, "--help"],
-      { cwd: installed, env, timeout: 10_000 },
+      ["--import", pathToFileURL(guard).href, entry, ...args],
+      { cwd: installed, env: { ...env, ...extraEnv }, timeout: 10_000 },
     )
+    const help = await runPacked(["--help"])
     assert.match(help.stdout, /USAGE/)
     assert.match(help.stdout, /copilot-relay/)
+
+    // Prove packed `logs` resolves its own help and fails cleanly on a missing log without creating state.
+    const app = path.join(home, ".copilot-relay")
+    const logsHelp = await runPacked(["logs", "--help"])
+    assert.equal(logsHelp.stderr, "")
+    assert.match(logsHelp.stdout, /USAGE copilot-relay logs\b/)
+    assert.doesNotMatch(logsHelp.stdout, /^COMMANDS\s*$/m)
+
+    await assert.rejects(
+      runPacked(["logs"]),
+      (error) => {
+        assert.equal(error.killed, false, `logs timed out: ${error.stderr}`)
+        assert.equal(error.code, 1)
+        assert.equal(error.stdout, "")
+        assert.match(error.stderr, /No log file for today yet:.*copilot-relay\.\d{4}-\d{2}-\d{2}\.log/)
+        assert.doesNotMatch(error.stderr, /Unknown command/i)
+        return true
+      },
+    )
+    await assert.rejects(fs.access(app), { code: "ENOENT" })
+
+    // Prove packed `cache --timeline` aggregates weighted hourly buckets and keeps zero and unknown distinct.
+    const timelineDay = "2025-03-04"
+    const timelineLogs = path.join(app, "logs")
+    const timelineFile = path.join(timelineLogs, `copilot-relay.${timelineDay}.log`)
+    const timelineFixture = [
+      `${timelineDay}T01:02:00.000Z info request_id=smoke-1 upstream_request_id=up-1 completion path=/v1/messages http_status=200 body=complete model=claude-opus-5-5 terminal=true input_tokens=0 output_tokens=10 cache_read_input_tokens=100`,
+      `${timelineDay}T01:55:00.000Z info request_id=smoke-2 upstream_request_id=up-2 completion path=/chat/completions http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=900 output_tokens=10 cache_read_input_tokens=0`,
+      `${timelineDay}T02:15:00.000Z info request_id=smoke-3 upstream_request_id=up-3 completion path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=500 output_tokens=10 cache_read_input_tokens=0`,
+      `${timelineDay}T03:20:00.000Z info request_id=smoke-4 upstream_request_id=up-4 completion path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=50 output_tokens=10`,
+    ].join("\n") + "\n"
+    await fs.mkdir(timelineLogs, { recursive: true })
+    await fs.writeFile(timelineFile, timelineFixture)
+    const timeline = await runPacked(["cache", "--timeline", "--since", timelineDay], { TZ: "UTC" })
+    const timelineOutput = timeline.stdout.replace(/\r\n/g, "\n")
+    assert.equal(timeline.stderr, "")
+    assert.doesNotMatch(timelineOutput, /\u001b\[/)
+    assert.match(timelineOutput, /timeline/i)
+    assert.doesNotMatch(timelineOutput, /^\s*(?:MODEL|HOUR)\s+.*KNOWN\/ALL/m)
+    const hour1 = timelineOutput.indexOf(`${timelineDay} 01:00`)
+    const hour2 = timelineOutput.indexOf(`${timelineDay} 02:00`)
+    const hour3 = timelineOutput.indexOf(`${timelineDay} 03:00`)
+    assert.ok(hour1 !== -1 && hour2 > hour1 && hour3 > hour2, `expected ordered timeline hours:\n${timelineOutput}`)
+    assert.match(timelineOutput.slice(hour1, hour2), /(?:^|\s)10\.00%(?:\s|$)/)
+    assert.doesNotMatch(timelineOutput.slice(hour1, hour2), /(?:^|\s)50\.00%(?:\s|$)/)
+    assert.match(timelineOutput.slice(hour2, hour3), /(?:^|\s)0\.00%(?:\s|$)/)
+    const timelineEnd = timelineOutput.indexOf("\n\n", hour3)
+    const hour3Section = timelineEnd === -1 ? timelineOutput.slice(hour3) : timelineOutput.slice(hour3, timelineEnd)
+    assert.match(hour3Section, /\bunknown\b/i)
+    assert.doesNotMatch(hour3Section, /\d+(?:\.\d+)?%/)
+    assert.equal(await fs.readFile(timelineFile, "utf8"), timelineFixture)
+    await fs.rm(app, { recursive: true, force: true })
+    await assert.rejects(fs.access(env.SMOKE_VIOLATION), { code: "ENOENT" })
 
     const requests = []
     const inferenceModels = []
@@ -339,7 +393,6 @@ try {
 
     // The guard moves every listener to port 0, so port 65535 is never bound; it
     // only has to pass config validation.
-    const app = path.join(home, ".copilot-relay")
     await fs.mkdir(app)
     // The packed template is the starting config, as on a fresh install; only the settings an
     // offline run needs are replaced, so models retains the template's own defaults.

@@ -4,6 +4,7 @@ import { defineCommand } from "citty"
 
 import { auth } from "./auth"
 import { cache } from "./cache"
+import { logs } from "./logs"
 import { models } from "./models"
 import { replay } from "./replay"
 import { restart } from "./restart"
@@ -76,6 +77,7 @@ export const completion = defineCommand({
 const completionCommands = (): Record<string, CompletionSource> => ({
   auth,
   cache,
+  logs,
   models,
   replay,
   restart,

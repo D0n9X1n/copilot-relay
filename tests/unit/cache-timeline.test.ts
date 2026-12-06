@@ -1,0 +1,670 @@
+import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import test from "node:test"
+import { stripVTControlCharacters } from "node:util"
+
+import { testHomeEnv } from "../fixtures/test-home.mjs"
+
+// paths.ts resolves the home directory when it is imported, so it is redirected first. Node reads
+// USERPROFILE on Windows and HOME elsewhere, so testHomeEnv sets both.
+const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-cache-timeline-unit-"))
+Object.assign(process.env, testHomeEnv(home))
+process.env.CONSOLA_LEVEL = "0"
+
+// India Standard Time is UTC+05:30 all year, with no daylight saving. Its local hours start half
+// way through UTC hours, so a timeline that bucketed by UTC would fail the local-hour checks.
+process.env.TZ = "Asia/Kolkata"
+
+const {
+  buildCacheReport,
+  buildCacheTimeline,
+  CacheUsageError,
+  renderCacheReport,
+  resolveCacheOptions,
+} = await import("../../src/lib/cache-report")
+const { flushLogs } = await import("../../src/lib/log")
+const { paths } = await import("../../src/lib/paths")
+const { displayWidth } = await import("../../src/lib/terminal")
+type CacheArguments = import("../../src/lib/cache-report").CacheArguments
+type CacheReportOptions = import("../../src/lib/cache-report").CacheReportOptions
+type CacheRow = import("../../src/lib/cache-report").CacheRow
+
+assert.ok(paths.logsDir.startsWith(home), paths.logsDir)
+
+test.after(async () => {
+  await flushLogs()
+  await fs.rm(home, { recursive: true, force: true })
+})
+
+// 17:30 local time on 2026-10-03, after every fixture entry, and the instant 24 hours earlier.
+const now = new Date("2026-10-03T12:00:00.000Z")
+const lastDay = new Date("2026-10-02T12:00:00.000Z")
+
+const dated = (day: string): string => `copilot-relay.${day}.log`
+
+const completion = (timestamp: string, fields: string): string =>
+  `${timestamp} info request_id=req upstream_request_id=up completion ${fields}`
+
+const entries = (...lines: Array<string>): string => lines.map((line) => `${line}\n`).join("")
+
+const writeLogs = async (files: Record<string, string>): Promise<void> => {
+  await fs.rm(paths.logsDir, { recursive: true, force: true })
+  await fs.mkdir(paths.logsDir, { recursive: true })
+
+  for (const [name, content] of Object.entries(files)) {
+    await fs.writeFile(path.join(paths.logsDir, name), content)
+  }
+}
+
+const inTimeZone = async (zone: string, run: () => Promise<void>): Promise<void> => {
+  process.env.TZ = zone
+
+  try {
+    await run()
+  } finally {
+    process.env.TZ = "Asia/Kolkata"
+  }
+}
+
+const countOccurrences = (text: string, needle: string): number => text.split(needle).length - 1
+
+const assertInOrder = (text: string, needles: Array<string>): void => {
+  let cursor = -1
+
+  for (const needle of needles) {
+    const found = text.indexOf(needle, cursor + 1)
+    assert.ok(found > cursor, `Expected ${JSON.stringify(needle)} after offset ${cursor} in:\n${text}`)
+    cursor = found
+  }
+}
+
+const renderTimeline = (
+  rows: Array<CacheRow>,
+  options: CacheReportOptions,
+  color = false,
+  unicode = true,
+  width = 80,
+): Array<string> => renderCacheReport(rows, options, color, unicode, width)
+
+const resolveArgs = (args: CacheArguments): CacheReportOptions => resolveCacheOptions(args, now)
+
+const aggregateTimeline = (rows: ReadonlyArray<CacheRow>, goal: number) => buildCacheTimeline(rows, goal)
+
+// Extracts the bar interior between left and right rail markers for a measured row.
+const barInterior = (line: string, unicode: boolean): string => {
+  const rail = unicode ? "│" : "|"
+  const start = line.indexOf(rail)
+  const end = line.lastIndexOf(rail)
+
+  assert.ok(start !== -1 && end > start, `Expected bar rails on line: ${line}`)
+  return line.slice(start + 1, end)
+}
+
+const eighthScore = (bar: string): number => {
+  const weights: Record<string, number> = {
+    " ": 0,
+    "▏": 1,
+    "▎": 2,
+    "▍": 3,
+    "▌": 4,
+    "▋": 5,
+    "▊": 6,
+    "▉": 7,
+    "█": 8,
+  }
+  let total = 0
+
+  for (const ch of bar) {
+    assert.ok(ch in weights, `Unexpected bar character ${JSON.stringify(ch)} in ${JSON.stringify(bar)}`)
+    total += weights[ch]
+  }
+
+  return total
+}
+
+test("resolveCacheOptions defaults --timeline to hourly, supports --daily, and preserves filters and errors", () => {
+  assert.deepEqual(resolveArgs({ goal: "95", timeline: true }), {
+    view: "hourly",
+    goal: 95,
+    since: lastDay,
+    timeline: true,
+  })
+  assert.deepEqual(resolveArgs({ goal: "95", hourly: true, timeline: true }), {
+    view: "hourly",
+    goal: 95,
+    since: lastDay,
+    timeline: true,
+  })
+  assert.deepEqual(resolveArgs({ goal: "95", daily: true, timeline: true }), {
+    view: "daily",
+    goal: 95,
+    timeline: true,
+  })
+  assert.deepEqual(
+    resolveArgs({ goal: "97.5", daily: true, since: "2d", model: " opus ", timeline: true }),
+    {
+      view: "daily",
+      goal: 97.5,
+      since: new Date("2026-10-01T12:00:00.000Z"),
+      sinceGiven: true,
+      model: "opus",
+      timeline: true,
+    },
+  )
+  assert.deepEqual(
+    resolveArgs({ goal: "80", since: "6h", model: "gpt", timeline: true }),
+    {
+      view: "hourly",
+      goal: 80,
+      since: new Date("2026-10-03T06:00:00.000Z"),
+      sinceGiven: true,
+      model: "gpt",
+      timeline: true,
+    },
+  )
+
+  // Existing hourly + daily mutual exclusion still applies when --timeline is set.
+  assert.throws(
+    () => resolveArgs({ hourly: true, daily: true, timeline: true }),
+    (error: unknown) => error instanceof CacheUsageError && /--hourly.*--daily/.test(error.message),
+  )
+
+  // Non-timeline option resolution stays unchanged.
+  assert.deepEqual(resolveArgs({ goal: "95" }), { view: "summary", goal: 95, since: lastDay })
+  assert.deepEqual(resolveArgs({ goal: "95", hourly: true }), { view: "hourly", goal: 95, since: lastDay })
+  assert.deepEqual(resolveArgs({ goal: "95", daily: true }), { view: "daily", goal: 95 })
+})
+
+test("buildCacheTimeline aggregates ordered trend rows by token weight without rescanning or fabricating gaps", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      // 12:00 local: 100/100 on /v1/messages + 0/900 on /chat/completions => 100/1000 = 10.00%.
+      completion("2026-10-03T06:35:00.000Z", "path=/v1/messages http_status=200 body=complete model=claude-opus-5-5 terminal=true input_tokens=0 output_tokens=10 cache_read_input_tokens=100"),
+      completion("2026-10-03T06:40:00.000Z", "path=/chat/completions http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=900 output_tokens=10 cache_read_input_tokens=0"),
+      // 13:00 local: known zero cache read with non-zero input => 0.00%.
+      completion("2026-10-03T07:45:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=500 output_tokens=10 cache_read_input_tokens=0"),
+      // 14:00 local: known zero input => hitRate null, knownRequests > 0 (n/a).
+      completion("2026-10-03T08:45:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=0 output_tokens=10 cache_read_input_tokens=0"),
+      // 15:00 local: unknown-only => hitRate null, knownRequests === 0.
+      completion("2026-10-03T09:45:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=400 output_tokens=10"),
+      // 16:00 local intentionally omitted.
+      // 17:00 local: 94,999 / 100,000 + unknown call => truncated 94.99%, below goal 95.4.
+      completion("2026-10-03T11:35:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100000 cache_read_input_tokens=94999"),
+      completion("2026-10-03T11:40:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=50000"),
+      // 18:00 local: decimal-goal boundary 10,017 / 10,500 = 95.40% across two models.
+      completion("2026-10-03T12:35:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=5000 cache_read_input_tokens=4770"),
+      completion("2026-10-03T12:40:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=5500 cache_read_input_tokens=5247"),
+    ),
+  })
+
+  const rows = await buildCacheReport({ view: "hourly", since: lastDay, goal: 95.4 })
+  const buckets = aggregateTimeline(rows, 95.4)
+
+  assert.deepEqual(buckets, [
+    {
+      bucket: "2026-10-03 12:00",
+      requests: 2,
+      unknownCacheRequests: 0,
+      zeroCacheReadRequests: 1,
+      totalInputTokens: 1000,
+      cacheReadTokens: 100,
+      uncachedInputTokens: 900,
+      hitRate: 0.1,
+      belowGoal: true,
+    },
+    {
+      bucket: "2026-10-03 13:00",
+      requests: 1,
+      unknownCacheRequests: 0,
+      zeroCacheReadRequests: 1,
+      totalInputTokens: 500,
+      cacheReadTokens: 0,
+      uncachedInputTokens: 500,
+      hitRate: 0,
+      belowGoal: true,
+    },
+    {
+      bucket: "2026-10-03 14:00",
+      requests: 1,
+      unknownCacheRequests: 0,
+      zeroCacheReadRequests: 1,
+      totalInputTokens: 0,
+      cacheReadTokens: 0,
+      uncachedInputTokens: 0,
+      hitRate: null,
+      belowGoal: false,
+    },
+    {
+      bucket: "2026-10-03 15:00",
+      requests: 1,
+      unknownCacheRequests: 1,
+      zeroCacheReadRequests: 0,
+      totalInputTokens: 0,
+      cacheReadTokens: 0,
+      uncachedInputTokens: 0,
+      hitRate: null,
+      belowGoal: false,
+    },
+    {
+      bucket: "2026-10-03 17:00",
+      requests: 2,
+      unknownCacheRequests: 1,
+      zeroCacheReadRequests: 0,
+      totalInputTokens: 100000,
+      cacheReadTokens: 94999,
+      uncachedInputTokens: 5001,
+      hitRate: 94999 / 100000,
+      belowGoal: true,
+    },
+    {
+      bucket: "2026-10-03 18:00",
+      requests: 2,
+      unknownCacheRequests: 0,
+      zeroCacheReadRequests: 0,
+      totalInputTokens: 10500,
+      cacheReadTokens: 10017,
+      uncachedInputTokens: 483,
+      hitRate: 10017 / 10500,
+      belowGoal: false,
+    },
+  ])
+})
+
+test("timeline renders monochrome horizontal bars with concise title, 0-100% scale, ok/below/- goal column, and distinct zero/n/a/unknown", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      // 11:00 local (05:35Z): tiny non-zero rate 0.35% => non-empty sliver.
+      completion("2026-10-03T05:35:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=10000 output_tokens=10 cache_read_input_tokens=35"),
+      // 12:00 local (06:35Z & 06:40Z): 100/100 on /v1/messages + 0/900 on /chat/completions => 10.00%.
+      completion("2026-10-03T06:35:00.000Z", "path=/v1/messages http_status=200 body=complete model=claude-opus-5-5 terminal=true input_tokens=0 output_tokens=10 cache_read_input_tokens=100"),
+      completion("2026-10-03T06:40:00.000Z", "path=/chat/completions http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=900 output_tokens=10 cache_read_input_tokens=0"),
+      // 13:00 local (07:45Z): known zero cache read with non-zero input => 0.00%.
+      completion("2026-10-03T07:45:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=500 output_tokens=10 cache_read_input_tokens=0"),
+      // 14:00 local (08:45Z): known zero input => n/a.
+      completion("2026-10-03T08:45:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=0 output_tokens=10 cache_read_input_tokens=0"),
+      // 15:00 local (09:45Z): no cache_read_input_tokens => unknown.
+      completion("2026-10-03T09:45:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=400 output_tokens=10"),
+      // 16:00 local intentionally omitted to verify no zero fill or interpolation.
+      // 17:00 local (11:35Z): 99.99% (distinct from full 100.00% bar).
+      completion("2026-10-03T11:35:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=10000 output_tokens=10 cache_read_input_tokens=9999"),
+      // 18:00 local (12:35Z): 100.00% (full bar).
+      completion("2026-10-03T12:35:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=1000 output_tokens=10 cache_read_input_tokens=1000"),
+    ),
+  })
+
+  const options: CacheReportOptions & { timeline: true } = {
+    view: "hourly",
+    since: lastDay,
+    goal: 95,
+    timeline: true,
+  }
+  const rows = await buildCacheReport(options)
+  const plainHourlyRows = await buildCacheReport({ view: "hourly", since: lastDay, goal: 95 })
+
+  assert.deepEqual(rows, plainHourlyRows)
+
+  const lines = renderTimeline(rows, options, false, true, 80)
+  const text = lines.join("\n")
+
+  for (const line of lines) {
+    assert.ok(displayWidth(line) <= 80, `${displayWidth(line)} columns: ${line}`)
+    assert.equal(line, line.trimEnd(), `Trailing whitespace on line: ${JSON.stringify(line)}`)
+  }
+
+  // Concise heading names timeline and numeric goal, replacing the per-model table.
+  assert.equal(lines[0], "Cache timeline (hourly) · goal 95% · last 24 h")
+  assert.doesNotMatch(text, /^\s*HOUR\s+MODEL\s+KNOWN\/ALL/m)
+  assert.match(text, /HOUR\s+0%\s+50%\s+100%\s+HIT RATE\s+GOAL/)
+  assert.match(text, /observed.*hours/i)
+
+  // Full local timestamps appear in chronological order; unobserved 16:00 is omitted.
+  assertInOrder(text, [
+    "2026-10-03 11:00",
+    "2026-10-03 12:00",
+    "2026-10-03 13:00",
+    "2026-10-03 14:00",
+    "2026-10-03 15:00",
+    "2026-10-03 17:00",
+    "2026-10-03 18:00",
+  ])
+  assert.ok(!text.includes("16:00"), `Unobserved gap bucket 16:00 must not appear:\n${text}`)
+
+  // Token-weighted rate is 10.00%, not the unweighted 50.00% mean.
+  assert.equal(countOccurrences(text, "10.00%"), 1, text)
+  assert.ok(!text.includes("50.00%"), `Unweighted mean 50.00% must not appear:\n${text}`)
+
+  const lineFor = (label: string): string => {
+    const match = lines.find((line) => line.includes(label))
+    assert.ok(match !== undefined, `Missing bucket row for ${label} in:\n${text}`)
+    return match
+  }
+
+  const line11 = lineFor("2026-10-03 11:00")
+  const line12 = lineFor("2026-10-03 12:00")
+  const line13 = lineFor("2026-10-03 13:00")
+  const line14 = lineFor("2026-10-03 14:00")
+  const line15 = lineFor("2026-10-03 15:00")
+  const line17 = lineFor("2026-10-03 17:00")
+  const line18 = lineFor("2026-10-03 18:00")
+
+  // Monochrome goal statuses and exact values.
+  assert.match(line11, /0\.35%\s+below$/)
+  assert.match(line12, /10\.00%\s+below$/)
+  assert.match(line13, /0\.00%\s+below$/)
+  assert.match(line14, /n\/a\s+-$/)
+  assert.match(line15, /unknown\s+-$/)
+  assert.match(line17, /99\.99%\s+ok$/)
+  assert.match(line18, /100\.00%\s+ok$/)
+
+  // 0.00%, n/a, and unknown have visually distinct tracks.
+  assert.equal(eighthScore(barInterior(line13, true)), 0)
+  assert.ok(!line14.includes("│"), line14)
+  assert.ok(line14.includes("–"), line14)
+  assert.ok(!line15.includes("│"), line15)
+  assert.ok(line15.includes("···"), line15)
+
+  // Scale fidelity: 0% < 0.35% < 10.00% < 99.99% < 100.00%.
+  const score0 = eighthScore(barInterior(line13, true))
+  const scoreTiny = eighthScore(barInterior(line11, true))
+  const scoreTen = eighthScore(barInterior(line12, true))
+  const scoreNearFull = eighthScore(barInterior(line17, true))
+  const scoreFull = eighthScore(barInterior(line18, true))
+
+  assert.ok(score0 === 0 && scoreTiny > score0 && scoreTen > scoreTiny && scoreNearFull > scoreTen && scoreFull > scoreNearFull)
+
+  // Footnotes summarize goal compliance, token weighting, legend, and unknown call count.
+  assert.match(text, /3 of 5 hours with a known rate are below the 95% goal\./)
+  assert.match(text, /unknown = no cache_read_input_tokens logged/)
+  assert.match(text, /n\/a = known caching with 0 input\s+tokens/)
+  assert.match(text, /HIT RATE leaves out 1 call that logged no cache_read_input_tokens\./)
+
+  // Wide terminal (120 cols) caps bar interior width at 40 cells.
+  const wideLines = renderTimeline(rows, options, false, true, 120)
+  const wide18 = wideLines.find((line) => line.includes("2026-10-03 18:00"))
+  assert.ok(wide18 !== undefined)
+  assert.equal(displayWidth(barInterior(wide18, true)), 40)
+})
+
+test("timeline excludes unknown calls from mixed buckets and truncates weighted rates at the goal boundary", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      // 12:00 local: 94,999 / 100,000 = 94.999% (truncated to 94.99%, below goal 95) plus an
+      // unknown-cache call on another model whose tokens must stay out of the denominator.
+      completion("2026-10-03T06:35:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100000 cache_read_input_tokens=94999"),
+      completion("2026-10-03T06:40:00.000Z", "path=/chat/completions http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=50000"),
+      // 13:00 local: two models whose weighted sum lands exactly on goal (380 + 570) / (400 + 600) = 95.00%.
+      completion("2026-10-03T07:35:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=400 cache_read_input_tokens=380"),
+      completion("2026-10-03T07:40:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=600 cache_read_input_tokens=570"),
+    ),
+  })
+
+  const options: CacheReportOptions & { timeline: true } = {
+    view: "hourly",
+    since: lastDay,
+    goal: 95,
+    timeline: true,
+  }
+  const rows = await buildCacheReport(options)
+  const text = renderTimeline(rows, options, false, true, 80).join("\n")
+
+  assertInOrder(text, ["2026-10-03 12:00", "2026-10-03 13:00"])
+  assert.match(text, /94\.99%\s+below$/m)
+  assert.match(text, /95\.00%\s+ok$/m)
+  assert.match(text, /1 of 2 hours with a known rate is below the 95% goal\./)
+  assert.match(text, /1 call that logged no cache_read_input_tokens/)
+})
+
+test("timeline preserves full DST-disambiguated repeated hours in order without clipping on narrow terminals", async () => {
+  await inTimeZone("America/New_York", async () => {
+    await writeLogs({
+      [dated("2026-11-01")]: entries(
+        // 00:30 EDT (UTC-04:00): 90.00%.
+        completion("2026-11-01T04:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=90"),
+        // 01:30 EDT (UTC-04:00): two models (90/100 + 70/100) => weighted 80.00%.
+        completion("2026-11-01T05:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=90"),
+        completion("2026-11-01T05:35:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=100 cache_read_input_tokens=70"),
+        // 01:30 EST (UTC-05:00): 25.00%.
+        completion("2026-11-01T06:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=25"),
+        // 02:30 EST (UTC-05:00): 50.00%.
+        completion("2026-11-01T07:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=50"),
+      ),
+    })
+
+    const options: CacheReportOptions & { timeline: true } = {
+      view: "hourly",
+      since: new Date("2026-11-01T00:00:00.000Z"),
+      sinceGiven: true,
+      goal: 95,
+      timeline: true,
+    }
+    const rows = await buildCacheReport(options)
+
+    assert.deepEqual(
+      aggregateTimeline(rows, 95).map((entry) => [entry.bucket, entry.hitRate]),
+      [
+        ["2026-11-01 00:00", 0.9],
+        ["2026-11-01 01:00 UTC-04:00", 0.8],
+        ["2026-11-01 01:00 UTC-05:00", 0.25],
+        ["2026-11-01 02:00", 0.5],
+      ],
+    )
+
+    for (const width of [80, 50, 40, 28]) {
+      const lines = renderTimeline(rows, options, false, true, width)
+      const text = lines.join("\n")
+
+      assertInOrder(text, [
+        "2026-11-01 00:00",
+        "2026-11-01 01:00 UTC-04:00",
+        "2026-11-01 01:00 UTC-05:00",
+        "2026-11-01 02:00",
+      ])
+      assertInOrder(text, ["90.00%", "80.00%", "25.00%", "50.00%"])
+      assert.ok(!text.includes("70.00%"), `Models inside repeated hour must be weighted together:\n${text}`)
+
+      for (const line of lines) {
+        assert.ok(displayWidth(line) <= width, `Width ${width} overflow (${displayWidth(line)}): ${line}`)
+        assert.equal(line, line.trimEnd())
+      }
+    }
+  })
+
+  await inTimeZone("Pacific/Chatham", async () => {
+    await writeLogs({
+      [dated("2026-04-05")]: entries(
+        // Mid-hour fall-back from 03:45 UTC+13:45 to 02:45 UTC+12:45: both 02:00 and 03:00 repeat.
+        completion("2026-04-04T12:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=10"),
+        completion("2026-04-04T13:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=20"),
+        completion("2026-04-04T14:05:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=30"),
+        completion("2026-04-04T14:30:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=40"),
+      ),
+    })
+
+    const options: CacheReportOptions & { timeline: true } = {
+      view: "hourly",
+      since: new Date("2026-04-04T00:00:00.000Z"),
+      sinceGiven: true,
+      goal: 95,
+      timeline: true,
+    }
+    const rows = await buildCacheReport(options)
+
+    assert.deepEqual(
+      aggregateTimeline(rows, 95).map((entry) => [entry.bucket, entry.hitRate]),
+      [
+        ["2026-04-05 02:00 UTC+13:45", 0.1],
+        ["2026-04-05 03:00 UTC+13:45", 0.2],
+        ["2026-04-05 02:00 UTC+12:45", 0.3],
+        ["2026-04-05 03:00 UTC+12:45", 0.4],
+      ],
+    )
+
+    for (const width of [80, 40, 28]) {
+      const lines = renderTimeline(rows, options, false, true, width)
+      const text = lines.join("\n")
+
+      assertInOrder(text, [
+        "2026-04-05 02:00 UTC+13:45",
+        "2026-04-05 03:00 UTC+13:45",
+        "2026-04-05 02:00 UTC+12:45",
+        "2026-04-05 03:00 UTC+12:45",
+      ])
+      assertInOrder(text, ["10.00%", "20.00%", "30.00%", "40.00%"])
+
+      for (const line of lines) {
+        assert.ok(displayWidth(line) <= width, `Width ${width} overflow (${displayWidth(line)}): ${line}`)
+      }
+    }
+  })
+})
+
+test("timeline supports --daily, --since, --model, --goal, wrapping long filters, and empty windows", async () => {
+  await writeLogs({
+    [dated("2026-09-29")]: entries(
+      completion("2026-09-29T10:00:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=50"),
+    ),
+    // 2026-09-30 and 2026-10-02 intentionally omitted.
+    [dated("2026-10-01")]: entries(
+      completion("2026-10-01T10:00:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=100 cache_read_input_tokens=100"),
+      completion("2026-10-01T10:05:00.000Z", "path=/responses http_status=200 body=complete model=gpt-6.2-astra terminal=true input_tokens=300 cache_read_input_tokens=0"),
+    ),
+    [dated("2026-10-03")]: entries(
+      completion("2026-10-03T10:00:00.000Z", "path=/responses http_status=200 body=complete model=gpt-6.2-astra terminal=true input_tokens=200 cache_read_input_tokens=170"),
+    ),
+  })
+
+  // Unfiltered --daily timeline covers all retained days with weighted totals and no gap fill.
+  const dailyOptions = resolveArgs({ daily: true, timeline: true })
+  const dailyRows = await buildCacheReport(dailyOptions)
+  const dailyLines = renderTimeline(dailyRows, dailyOptions, false, true, 80)
+  const dailyText = dailyLines.join("\n")
+
+  assert.equal(dailyLines[0], "Cache timeline (daily) · goal 95% · all retained logs")
+  assert.doesNotMatch(dailyText, /^\s*DAY\s+MODEL\s+KNOWN\/ALL/m)
+  assertInOrder(dailyText, ["2026-09-29", "2026-10-01", "2026-10-03"])
+  assert.ok(!dailyText.includes("2026-09-30"), dailyText)
+  assert.ok(!dailyText.includes("2026-10-02"), dailyText)
+  // 2026-10-01 weighted across both models: (100 + 0) / (100 + 300) = 25.00%.
+  assertInOrder(dailyText, ["50.00%", "25.00%", "85.00%"])
+
+  // Filtered --daily with --since, --model, and --goal narrows days, models, and threshold.
+  const filteredOptions = resolveArgs({
+    daily: true,
+    since: "2026-10-01",
+    model: "gpt",
+    goal: "80",
+    timeline: true,
+  })
+  const filteredRows = await buildCacheReport(filteredOptions)
+  const filteredLines = renderTimeline(filteredRows, filteredOptions, false, true, 40)
+  const filteredText = filteredLines.join("\n")
+
+  assert.ok(!filteredText.includes("2026-09-29"), filteredText)
+  assertInOrder(filteredText, ["2026-10-01", "2026-10-03"])
+  assert.match(filteredText, /Cache timeline \(daily\)/)
+  assert.match(filteredText, /since 2026-10-01 00:00/)
+  assert.match(filteredText, /models matching\s+"gpt"/)
+  assert.match(filteredText, /goal 80%/)
+  assertInOrder(filteredText, ["0.00%", "85.00%"])
+  assert.match(filteredText, /85\.00%\s+ok$/m)
+
+  for (const line of filteredLines) {
+    assert.ok(displayWidth(line) <= 40, `Width 40 overflow (${displayWidth(line)}): ${line}`)
+  }
+
+  // Empty window wraps cleanly to terminal width.
+  const emptyOptions = resolveArgs({ model: "no-such-model", timeline: true })
+  const emptyRows = await buildCacheReport(emptyOptions)
+  const emptyWide = renderTimeline(emptyRows, emptyOptions, false, true, 80)
+  const emptyNarrow = renderTimeline(emptyRows, emptyOptions, false, true, 40)
+
+  assert.deepEqual(emptyRows, [])
+  assert.match(emptyWide[0], /^No prompt-cache data in the last 24 h, models matching "no-such-model"\.$/)
+
+  for (const line of emptyNarrow) {
+    assert.ok(displayWidth(line) <= 40, `Empty state width 40 overflow (${displayWidth(line)}): ${line}`)
+  }
+})
+
+test("timeline supports ASCII fallback, monochrome styling parity, stacked narrow layout, and ultra-narrow numeric fallback", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      completion("2026-10-03T06:35:00.000Z", "path=/v1/messages http_status=200 body=complete model=claude-opus-5-5 terminal=true input_tokens=0 cache_read_input_tokens=100"),
+      completion("2026-10-03T06:40:00.000Z", "path=/chat/completions http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=900 cache_read_input_tokens=0"),
+      completion("2026-10-03T07:45:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=500 cache_read_input_tokens=0"),
+      completion("2026-10-03T08:45:00.000Z", "path=/responses http_status=200 body=complete model=gpt-5.5 terminal=true input_tokens=0 cache_read_input_tokens=0"),
+      completion("2026-10-03T09:45:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=400"),
+      completion("2026-10-03T11:45:00.000Z", "path=/chat/completions http_status=200 body=complete model=claude-opus-5.5 terminal=true input_tokens=1000 cache_read_input_tokens=960"),
+    ),
+  })
+
+  const options: CacheReportOptions & { timeline: true } = {
+    view: "hourly",
+    since: lastDay,
+    goal: 95,
+    timeline: true,
+  }
+  const rows = await buildCacheReport(options)
+
+  // Styling adds bold emphasis only (monochrome, no red/green/gray SGR codes) with identical plain text.
+  const plainUnicode = renderTimeline(rows, options, false, true, 80)
+  const styledUnicode = renderTimeline(rows, options, true, true, 80)
+
+  assert.ok(plainUnicode.every((line) => !line.includes("\u001b")))
+  assert.ok(styledUnicode.some((line) => line.includes("\u001b[1m")))
+  assert.doesNotMatch(styledUnicode.join("\n"), /\u001b\[(?:3[0-7]|9[0-7])m/)
+  assert.deepEqual(styledUnicode.map((line) => stripVTControlCharacters(line)), plainUnicode)
+
+  // ASCII mode uses strictly printable ASCII characters, |/#/: bars, . unknown, - n/a, and ok/below/-.
+  const plainAscii = renderTimeline(rows, options, false, false, 80)
+  const asciiText = plainAscii.join("\n")
+
+  for (const line of plainAscii) {
+    assert.match(line, /^[\x20-\x7e]*$/, `Non-ASCII character in ASCII mode: ${JSON.stringify(line)}`)
+    assert.ok(displayWidth(line) <= 80, `${displayWidth(line)} columns: ${line}`)
+    assert.equal(line, line.trimEnd())
+  }
+
+  assert.equal(plainAscii[0], "Cache timeline (hourly) - goal 95% - last 24 h")
+  assert.match(asciiText, /\|[#:]+\s*\|.*10\.00%\s+below$/m)
+  assert.match(asciiText, /\|\s+\|.*0\.00%\s+below$/m)
+  assert.match(asciiText, / - +n\/a +-$/m)
+  assert.match(asciiText, / \.{10,} +unknown +-$/m)
+  assert.match(asciiText, /\|[#:]+\s*\|.*96\.00%\s+ok$/m)
+
+  // 40-column narrow layout stacks each bucket above its bar and fits strictly within 40 columns.
+  const narrow40 = renderTimeline(rows, options, false, true, 40)
+  const narrow40Text = narrow40.join("\n")
+
+  assertInOrder(narrow40Text, [
+    "2026-10-03 12:00",
+    "10.00%",
+    "2026-10-03 13:00",
+    "0.00%",
+    "2026-10-03 14:00",
+    "n/a",
+    "2026-10-03 15:00",
+    "unknown",
+    "2026-10-03 17:00",
+    "96.00%",
+  ])
+  assert.ok(narrow40.some((line) => line.includes("│")), narrow40Text)
+
+  for (const line of narrow40) {
+    assert.ok(displayWidth(line) <= 40, `Width 40 overflow (${displayWidth(line)}): ${line}`)
+    assert.equal(line, line.trimEnd())
+  }
+
+  // Ultra-narrow 28-column terminal falls back to stacked numeric rows without overflow.
+  const narrow28 = renderTimeline(rows, options, false, true, 28)
+  const narrow28Text = narrow28.join("\n")
+
+  assertInOrder(narrow28Text, ["2026-10-03 12:00", "10.00%", "0.00%", "n/a", "unknown", "96.00%"])
+
+  for (const line of narrow28) {
+    assert.ok(displayWidth(line) <= 28, `Width 28 overflow (${displayWidth(line)}): ${line}`)
+    assert.equal(line, line.trimEnd())
+  }
+})

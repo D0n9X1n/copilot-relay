@@ -8,7 +8,7 @@ import test from "node:test"
 test("loading every CLI command does not load undici", () => {
   const script = `
     import { createRequire } from "node:module"
-    const commands = ["auth", "cache", "completion", "models", "models-select", "replay", "restart", "setup", "start", "status", "stop", "usage"]
+    const commands = ["auth", "cache", "completion", "logs", "models", "models-select", "replay", "restart", "setup", "start", "status", "stop", "usage"]
     for (const command of commands) {
       await import("./src/" + command + ".ts")
     }

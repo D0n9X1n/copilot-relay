@@ -198,6 +198,8 @@ cache-read size repeated across many requests, see "Finding a regression" in
 copilot-relay cache                      # last 24 hours, one row per model and route
 copilot-relay cache --hourly             # hourly trend over the last 24 hours
 copilot-relay cache --daily              # daily trend across the retained logs
+copilot-relay cache --timeline           # monochrome hourly timeline over the last 24 hours
+copilot-relay cache --timeline --daily   # monochrome daily timeline across retained logs
 copilot-relay cache --since 6h           # a duration, or an ISO date or time
 copilot-relay cache --model opus         # names containing "opus", ignoring case
 copilot-relay cache --goal 97.5          # rates below 97.5% marked ✗ (default 95)
@@ -270,6 +272,27 @@ each with a short UTC offset in the table, such as `01:00-04` and `01:00-05`;
 the summary and the hourly trend cover the last 24 hours and the daily trend
 covers every retained day. A duration counts back from now; a date, or a time
 without `Z` or an offset, is local.
+
+`--timeline` renders those same observed local hours (or days with `--daily`) as
+one monochrome horizontal bar per bucket on a fixed 0–100% scale, weighted by
+tokens across all filtered models and routes. Full local timestamps—including
+UTC offsets on repeated DST hours—stay unclipped, stacking above their bar on
+narrow terminals. Each row prints the exact truncated rate (`0.00%` for measured
+zero reads, `n/a` for known zero input, `unknown` when no call logged a cache
+read) and a non-color `GOAL` status (`ok`, `below`, or `-`), with an ASCII bar
+fallback when Unicode is unavailable. `--timeline --json` emits the exact same
+`CacheRow` array as `--hourly --json` or `--daily --json`.
+
+```text
+Cache timeline (hourly) · goal 95% · last 24 h
+
+  HOUR              0%                 50%                100%  HIT RATE  GOAL
+  2026-10-03 12:00  │██████████████████████████████████████▊ │    97.03%  ok
+  2026-10-03 13:00  │██████████████████████████████████▊     │    87.15%  below
+  2026-10-03 15:00   ········································    unknown  -
+  2026-10-03 16:00   –                                               n/a  -
+  2026-10-03 17:00  │                                        │     0.00%  below
+```
 
 `--json` prints one object per row with `bucket`, `model`, `route`, `requests`,
 `unknownCacheRequests`, `zeroCacheReadRequests`, `totalInputTokens`,

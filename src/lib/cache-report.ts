@@ -17,6 +17,7 @@ import path from "node:path"
 import { formatLogDate, homeRelative, paths } from "~/lib/paths"
 import {
   boldText,
+  displayWidth,
   formatCount,
   formatTokens,
   heading,
@@ -25,6 +26,7 @@ import {
   renderTable,
   terminalText,
   unicodeEnabled,
+  wrapText,
   type TableColumn,
   type TerminalTone,
 } from "~/lib/terminal"
@@ -82,8 +84,29 @@ export interface CacheRow {
   belowGoal: boolean
 }
 
+/** One observed local hour or day aggregated across all filtered models and routes. */
+export interface CacheTimelinePoint {
+  /** Local "YYYY-MM-DD HH:00" (with UTC offset when clocks repeat) or "YYYY-MM-DD". */
+  bucket: string
+  /** Every counted call in this bucket, including those whose caching is unknown. */
+  requests: number
+  /** Calls in this bucket whose entry carried no cache_read_input_tokens. */
+  unknownCacheRequests: number
+  /** Calls in this bucket that reported a cache read of exactly 0. */
+  zeroCacheReadRequests: number
+  /** Input including cached input across all calls of known caching in this bucket. */
+  totalInputTokens: number
+  cacheReadTokens: number
+  uncachedInputTokens: number
+  /** Token-weighted fraction from 0 to 1; null when the bucket has no input of known caching. */
+  hitRate: number | null
+  belowGoal: boolean
+}
+
 export interface CacheReportOptions {
   view: CacheView
+  /** Render the trend as a monochrome horizontal timeline rather than a per-model table. */
+  timeline?: boolean
   /** Selected upstream IDs, in configuration order; only the summary includes unobserved IDs. */
   selectedIds?: readonly string[]
   /** Only entries at or after this instant; every retained entry when absent. */
@@ -656,6 +679,7 @@ export interface CacheArguments {
   hourly?: unknown
   model?: unknown
   since?: unknown
+  timeline?: unknown
 }
 
 // citty hands over a repeated string flag as an array of its values.
@@ -675,19 +699,23 @@ const singleValue = (value: unknown, flag: string): string | undefined => {
  * The report options for the command's flags.
  *
  * The summary and the hourly trend cover the last 24 hours by default, and the daily trend every
- * retained day. --since replaces either default.
+ * retained day. --timeline defaults to hourly and pairs with --daily for days. --since replaces
+ * either default.
  */
 export const resolveCacheOptions = (args: CacheArguments, now: Date): CacheReportOptions => {
   if (args.hourly && args.daily) {
     throw new CacheUsageError("Choose one of --hourly and --daily.")
   }
 
+  const timeline = Boolean(args.timeline)
   let view: CacheView = "summary"
 
   if (args.hourly) {
     view = "hourly"
   } else if (args.daily) {
     view = "daily"
+  } else if (timeline) {
+    view = "hourly"
   }
 
   const sinceText = singleValue(args.since, "--since")
@@ -707,6 +735,7 @@ export const resolveCacheOptions = (args: CacheArguments, now: Date): CacheRepor
 
   return {
     view,
+    ...(timeline && { timeline: true }),
     goal: goalText === undefined ? defaultGoal : parseGoal(goalText),
     ...(since !== undefined && { since }),
     ...(sinceText !== undefined && { sinceGiven: true }),
@@ -716,6 +745,9 @@ export const resolveCacheOptions = (args: CacheArguments, now: Date): CacheRepor
 
 const knownRequests = (row: CacheRow): number => row.requests - row.unknownCacheRequests
 
+const formatBasisPoints = (basisPoints: number): string =>
+  `${Math.floor(basisPoints / 100)}.${twoDigits(basisPoints % 100)}%`
+
 // Truncated rather than rounded, so a row below the goal never prints as the goal itself. The same
 // integer decides belowGoal, so the mark always agrees with the printed rate.
 const formatHitRate = (row: CacheRow, unicode: boolean): string => {
@@ -723,8 +755,7 @@ const formatHitRate = (row: CacheRow, unicode: boolean): string => {
     return knownRequests(row) > 0 ? "n/a" : mark("off", unicode)
   }
 
-  const basisPoints = hitBasisPoints(row.cacheReadTokens, row.totalInputTokens)
-  const rate = `${Math.floor(basisPoints / 100)}.${twoDigits(basisPoints % 100)}%`
+  const rate = formatBasisPoints(hitBasisPoints(row.cacheReadTokens, row.totalInputTokens))
 
   return `${mark(row.belowGoal ? "fail" : "ok", unicode)} ${rate}`
 }
@@ -884,13 +915,406 @@ const goalNote = (rows: Array<CacheRow>): string | undefined => {
 const unknownNote = (calls: number): string =>
   `HIT RATE leaves out ${formatCount(calls)} ${calls === 1 ? "call" : "calls"} that logged no cache_read_input_tokens.`
 
+/**
+ * Aggregates ordered trend rows into one token-weighted point per observed local bucket without
+ * rescanning logs or filling unobserved gaps.
+ */
+export const buildCacheTimeline = (
+  rows: ReadonlyArray<CacheRow>,
+  goal: number,
+): Array<CacheTimelinePoint> => {
+  parseGoal(String(goal))
+
+  const goalBasisPoints = Math.round(goal * 100)
+  const buckets: Array<{
+    bucket: string
+    requests: number
+    unknownCacheRequests: number
+    zeroCacheReadRequests: number
+    totalInputTokens: number
+    cacheReadTokens: number
+  }> = []
+  const byBucket = new Map<string, typeof buckets[number]>()
+
+  for (const row of rows) {
+    if (row.bucket === null) {
+      continue
+    }
+
+    let totals = byBucket.get(row.bucket)
+
+    if (totals === undefined) {
+      totals = {
+        bucket: row.bucket,
+        requests: 0,
+        unknownCacheRequests: 0,
+        zeroCacheReadRequests: 0,
+        totalInputTokens: 0,
+        cacheReadTokens: 0,
+      }
+      byBucket.set(row.bucket, totals)
+      buckets.push(totals)
+    }
+
+    totals.requests += row.requests
+    totals.unknownCacheRequests += row.unknownCacheRequests
+    totals.zeroCacheReadRequests += row.zeroCacheReadRequests
+    totals.totalInputTokens += row.totalInputTokens
+    totals.cacheReadTokens += row.cacheReadTokens
+  }
+
+  return buckets.map((totals) => {
+    const hasInput = totals.totalInputTokens > 0
+
+    return {
+      bucket: totals.bucket,
+      requests: totals.requests,
+      unknownCacheRequests: totals.unknownCacheRequests,
+      zeroCacheReadRequests: totals.zeroCacheReadRequests,
+      totalInputTokens: totals.totalInputTokens,
+      cacheReadTokens: totals.cacheReadTokens,
+      uncachedInputTokens: totals.totalInputTokens - totals.cacheReadTokens,
+      hitRate: hasInput ? totals.cacheReadTokens / totals.totalInputTokens : null,
+      belowGoal: hasInput && hitBasisPoints(totals.cacheReadTokens, totals.totalInputTokens) < goalBasisPoints,
+    }
+  })
+}
+
+const timelineKnownRequests = (point: CacheTimelinePoint): number =>
+  point.requests - point.unknownCacheRequests
+
+type TimelineKind = "rate" | "na" | "unknown"
+
+const timelineKind = (point: CacheTimelinePoint): TimelineKind => {
+  if (timelineKnownRequests(point) === 0) {
+    return "unknown"
+  }
+
+  return point.totalInputTokens === 0 ? "na" : "rate"
+}
+
+const formatTimelineValue = (point: CacheTimelinePoint): string => {
+  const kind = timelineKind(point)
+
+  if (kind === "unknown") {
+    return "unknown"
+  }
+
+  if (kind === "na") {
+    return "n/a"
+  }
+
+  return formatBasisPoints(hitBasisPoints(point.cacheReadTokens, point.totalInputTokens))
+}
+
+const formatTimelineGoal = (point: CacheTimelinePoint): string => {
+  if (timelineKind(point) !== "rate") {
+    return "-"
+  }
+
+  return point.belowGoal ? "below" : "ok"
+}
+
+const eighthBlocks = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"] as const
+const minBarWidth = 10
+const maxBarWidth = 40
+
+// One horizontal 0-100% bar in monochrome ink, keeping 0.00%, tiny non-zero rates, 99.99%, 100%,
+// known zero-input (n/a), and unknown-only buckets visually distinct.
+const renderTimelineBar = (point: CacheTimelinePoint, barWidth: number, unicode: boolean): string => {
+  const kind = timelineKind(point)
+
+  if (kind === "unknown") {
+    const glyph = unicode ? "·" : "."
+    return ` ${glyph.repeat(barWidth)} `
+  }
+
+  if (kind === "na") {
+    const dash = unicode ? "–" : "-"
+    return ` ${dash}${" ".repeat(Math.max(0, barWidth - 1))} `
+  }
+
+  const rail = unicode ? "│" : "|"
+  const basisPoints = hitBasisPoints(point.cacheReadTokens, point.totalInputTokens)
+
+  if (unicode) {
+    const maxUnits = barWidth * 8
+    let units = Math.floor((basisPoints * maxUnits) / 10_000)
+
+    if (basisPoints > 0 && units === 0) {
+      units = 1
+    } else if (basisPoints < 10_000 && units === maxUnits) {
+      units = maxUnits - 1
+    }
+
+    const full = Math.floor(units / 8)
+    const remainder = units % 8
+    const filled = "█".repeat(full) + eighthBlocks[remainder]
+    const empty = " ".repeat(barWidth - full - (remainder > 0 ? 1 : 0))
+
+    return `${rail}${filled}${empty}${rail}`
+  }
+
+  const exact = (basisPoints * barWidth) / 10_000
+  let cells = Math.floor(exact)
+  let partial = ""
+
+  if (basisPoints > 0 && cells === 0) {
+    partial = ":"
+  } else if (basisPoints < 10_000 && cells === barWidth) {
+    cells = barWidth - 1
+    partial = ":"
+  } else if (basisPoints < 10_000 && exact - cells >= 0.5 && cells < barWidth) {
+    partial = ":"
+  }
+
+  const filled = "#".repeat(cells) + partial
+  const empty = " ".repeat(barWidth - filled.length)
+
+  return `${rail}${filled}${empty}${rail}`
+}
+
+const renderTimelineScale = (barWidth: number): string => {
+  const totalWidth = barWidth + 2
+  const left = "0%"
+  const right = "100%"
+
+  if (barWidth < 14) {
+    return `${left}${" ".repeat(Math.max(1, totalWidth - left.length - right.length))}${right}`
+  }
+
+  const mid = "50%"
+  const midStart = Math.floor((totalWidth - mid.length) / 2)
+  const leftPad = midStart - left.length
+  const rightPad = totalWidth - midStart - mid.length - right.length
+
+  return `${left}${" ".repeat(leftPad)}${mid}${" ".repeat(rightPad)}${right}`
+}
+
+// Wraps separator-joined heading segments without leaving a leading separator on continuation lines,
+// bolding only the title segment when styling is on.
+const wrapTitleSegments = (
+  title: string,
+  rest: ReadonlyArray<string>,
+  separator: string,
+  columns: number,
+  style: boolean,
+): Array<string> => {
+  const limit = Math.max(1, columns)
+  const titleWrapped = displayWidth(title) <= limit ? [title] : wrapText(title, limit)
+  const lines = titleWrapped.slice(0, -1).map((line) => boldText(line, style))
+  let currentPlain = titleWrapped[titleWrapped.length - 1]
+  let currentStyled = boldText(currentPlain, style)
+
+  for (const segment of rest) {
+    const candidate = `${currentPlain}${separator}${segment}`
+
+    if (displayWidth(candidate) <= limit) {
+      currentPlain = candidate
+      currentStyled = `${currentStyled}${separator}${segment}`
+    } else {
+      lines.push(currentStyled)
+      const wrapped = displayWidth(segment) <= limit ? [segment] : wrapText(segment, limit)
+      lines.push(...wrapped.slice(0, -1))
+      currentPlain = wrapped[wrapped.length - 1]
+      currentStyled = currentPlain
+    }
+  }
+
+  lines.push(currentStyled)
+  return lines
+}
+
+// Places a bucket label on its own stacked line without ever clipping repeated-hour offsets.
+const formatStackedBucket = (bucket: string, columns: number): Array<string> => {
+  if (displayWidth(bucket) + 2 <= columns) {
+    return [`  ${bucket}`]
+  }
+
+  if (displayWidth(bucket) <= columns) {
+    return [bucket]
+  }
+
+  return wrapText(bucket, Math.max(1, columns))
+}
+
+const timelineGoalNote = (
+  points: ReadonlyArray<CacheTimelinePoint>,
+  view: CacheView,
+  goal: number,
+): string | undefined => {
+  const known = points.filter((point) => point.hitRate !== null)
+
+  if (known.length === 0) {
+    return undefined
+  }
+
+  const unitSingular = view === "daily" ? "day" : "hour"
+  const unitPlural = view === "daily" ? "days" : "hours"
+  const below = known.filter((point) => point.belowGoal).length
+
+  if (known.length === 1) {
+    return below === 0 ?
+      `The only ${unitSingular} with a known rate meets the ${goal}% goal.`
+    : `The only ${unitSingular} with a known rate is below the ${goal}% goal.`
+  }
+
+  if (below === 0) {
+    return `All ${formatCount(known.length)} ${unitPlural} with a known rate meet the ${goal}% goal.`
+  }
+
+  return `${formatCount(below)} of ${formatCount(known.length)} ${unitPlural} with a known rate ${below === 1 ? "is" : "are"} below the ${goal}% goal.`
+}
+
+const resolveColumns = (width: number | undefined): number =>
+  width !== undefined && Number.isFinite(width) && width > 0 ? Math.floor(width) : 80
+
+const renderEmptyTimeline = (options: CacheReportOptions, style: boolean, columns: number): Array<string> => {
+  const lead = "No prompt-cache data"
+  const firstWrapped = wrapText(`${lead} ${describeScope(options, true)}.`, columns)
+
+  if (style && firstWrapped.length > 0 && firstWrapped[0].startsWith(lead)) {
+    firstWrapped[0] = `${boldText(lead, true)}${firstWrapped[0].slice(lead.length)}`
+  }
+
+  const sourceWrapped = wrapText(`The report reads upstream completion entries in ${homeRelative(paths.logsDir)},`, columns)
+  const hintWrapped = wrapText("written at logLevel info or debug and kept for logRetentionDays.", columns)
+    .map((line) => italicText(line, style))
+
+  return [...firstWrapped, ...sourceWrapped, ...hintWrapped]
+}
+
+const renderCacheTimeline = (
+  rows: Array<CacheRow>,
+  options: CacheReportOptions,
+  style: boolean,
+  unicode: boolean,
+  width: number | undefined,
+): Array<string> => {
+  const columns = resolveColumns(width)
+
+  if (rows.length === 0) {
+    return renderEmptyTimeline(options, style, columns)
+  }
+
+  const points = buildCacheTimeline(rows, options.goal)
+
+  if (points.length === 0) {
+    return renderEmptyTimeline(options, style, columns)
+  }
+
+  const title = options.view === "daily" ? "Cache timeline (daily)" : "Cache timeline (hourly)"
+  const separator = unicode ? " · " : " - "
+  const axisHeader = options.view === "daily" ? "DAY" : "HOUR"
+  const valueHeader = "HIT RATE"
+  const goalHeader = "GOAL"
+
+  const labelWidth = Math.max(axisHeader.length, ...points.map((point) => displayWidth(point.bucket)))
+  const valueWidth = Math.max(valueHeader.length, ...points.map((point) => formatTimelineValue(point).length))
+  const goalWidth = Math.max(goalHeader.length, ...points.map((point) => formatTimelineGoal(point).length))
+
+  // Single-line layout: 2 indent + label + 2 + (bar + 2 rails) + 2 + value + 2 + goal.
+  const singleOverhead = 2 + labelWidth + 2 + 2 + 2 + valueWidth + 2 + goalWidth
+  const singleBarAvailable = columns - singleOverhead
+  // Stacked bar layout: 4 indent + (bar + 2 rails) + 2 + value + 2 + goal.
+  const stackedOverhead = 4 + 2 + 2 + valueWidth + 2 + goalWidth
+  const stackedBarAvailable = columns - stackedOverhead
+
+  const lines = [
+    ...wrapTitleSegments(title, [`goal ${options.goal}%`, describeScope(options)], separator, columns, style),
+    "",
+  ]
+
+  if (singleBarAvailable >= minBarWidth) {
+    const barWidth = Math.min(maxBarWidth, singleBarAvailable)
+    const header = `  ${axisHeader.padEnd(labelWidth)}  ${renderTimelineScale(barWidth)}  ${valueHeader.padStart(valueWidth)}  ${goalHeader}`.trimEnd()
+    lines.push(boldText(header, style))
+
+    for (const point of points) {
+      const label = `${point.bucket}${" ".repeat(Math.max(0, labelWidth - displayWidth(point.bucket)))}`
+      const bar = renderTimelineBar(point, barWidth, unicode)
+      const value = formatTimelineValue(point).padStart(valueWidth)
+      const status = formatTimelineGoal(point)
+      lines.push(`  ${label}  ${bar}  ${value}  ${status}`.trimEnd())
+    }
+  } else if (stackedBarAvailable >= minBarWidth) {
+    const barWidth = Math.min(maxBarWidth, stackedBarAvailable)
+    const scaleLine = `    ${renderTimelineScale(barWidth)}  ${valueHeader.padStart(valueWidth)}  ${goalHeader}`.trimEnd()
+    lines.push(boldText(`  ${axisHeader}`, style))
+    lines.push(boldText(scaleLine, style))
+
+    for (const point of points) {
+      const bar = renderTimelineBar(point, barWidth, unicode)
+      const value = formatTimelineValue(point).padStart(valueWidth)
+      const status = formatTimelineGoal(point)
+      lines.push(...formatStackedBucket(point.bucket, columns))
+      lines.push(`    ${bar}  ${value}  ${status}`.trimEnd())
+    }
+  } else {
+    // Ultra-narrow fallback: omit the bar rather than clipping labels or overflowing columns.
+    const metricHeader = `    ${valueHeader.padStart(valueWidth)}  ${goalHeader}`.trimEnd()
+    lines.push(boldText(`  ${axisHeader}`, style))
+    lines.push(boldText(displayWidth(metricHeader) <= columns ? metricHeader : metricHeader.trimStart(), style))
+
+    for (const point of points) {
+      const value = formatTimelineValue(point).padStart(valueWidth)
+      const status = formatTimelineGoal(point)
+      const metricLine = `    ${value}  ${status}`.trimEnd()
+      lines.push(...formatStackedBucket(point.bucket, columns))
+      lines.push(displayWidth(metricLine) <= columns ? metricLine : `${formatTimelineValue(point)} ${status}`.trimEnd())
+    }
+  }
+
+  const unitPlural = options.view === "daily" ? "days" : "hours"
+  const notes: Array<string> = []
+  const goalSummary = timelineGoalNote(points, options.view, options.goal)
+
+  if (goalSummary !== undefined) {
+    notes.push(goalSummary)
+  }
+
+  notes.push(`Token-weighted over observed local ${unitPlural}; unobserved gaps are omitted.`)
+
+  const hasUnknown = points.some((point) => timelineKind(point) === "unknown")
+  const hasNa = points.some((point) => timelineKind(point) === "na")
+
+  if (hasUnknown || hasNa) {
+    const legendParts: Array<string> = []
+
+    if (hasUnknown) {
+      legendParts.push("unknown = no cache_read_input_tokens logged")
+    }
+
+    if (hasNa) {
+      legendParts.push("n/a = known caching with 0 input tokens")
+    }
+
+    notes.push(`${legendParts.join("; ")}.`)
+  }
+
+  const unknownCalls = rows.reduce((total, row) => total + row.unknownCacheRequests, 0)
+
+  if (unknownCalls > 0) {
+    notes.push(unknownNote(unknownCalls))
+  }
+
+  lines.push("", ...notes.flatMap((note) => wrapText(note, columns)))
+
+  return lines
+}
+
 /** The report as text lines. Kept free of IO, so it is tested without a terminal. */
 export const renderCacheReport = (
   rows: Array<CacheRow>,
   options: CacheReportOptions,
   color = false,
   unicode = unicodeEnabled(),
+  width?: number,
 ): Array<string> => {
+  if (options.timeline === true) {
+    return renderCacheTimeline(rows, options, color, unicode, width)
+  }
+
   if (rows.length === 0) {
     return [
       `${boldText("No prompt-cache data", color)} ${describeScope(options, true)}.`,

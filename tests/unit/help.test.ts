@@ -64,7 +64,7 @@ test("a word longer than the line stays whole", () => {
   assert.equal(wrapHelp(`  --id    ${word}`, 80), `  --id    ${word}`)
 })
 
-const commands = ["auth", "cache", "completion", "models", "replay", "restart", "setup", "start", "status", "stop", "usage"]
+const commands = ["auth", "cache", "completion", "logs", "models", "replay", "restart", "setup", "start", "status", "stop", "usage"]
 
 // CI makes consola choose its basic reporter, which prints backticks and a "[log]" prefix; help must
 // read the same with or without it.
