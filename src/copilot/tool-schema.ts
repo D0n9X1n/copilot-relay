@@ -28,6 +28,27 @@ const nestedSchemaKeywords = new Set([
   "unevaluatedProperties",
 ])
 
+// Gemini rewrites only descend through monotonic positive structural containers, leaving
+// exclusive/negated/conditional predicates, Draft-07 tuple items, and definition maps untouched.
+const geminiSchemaMapKeywords = new Set([
+  "patternProperties",
+  "properties",
+])
+
+const geminiSingleSchemaKeywords = new Set([
+  "additionalItems",
+  "additionalProperties",
+  "items",
+])
+
+const geminiSchemaListKeywords = new Set([
+  "allOf",
+  "anyOf",
+  "prefixItems",
+])
+
+const schemaReferenceKeywords = ["$ref", "$dynamicRef", "$recursiveRef"] as const
+
 const lookaroundPrefixes = ["(?=", "(?!", "(?<=", "(?<!"]
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -122,19 +143,61 @@ function mapArray<T>(values: Array<T>, map: (value: T) => T): Array<T> {
 
 type Schema = Record<string, unknown>
 
-function mapSchemaChildren(schema: Schema, normalize: (node: Schema) => Schema): Schema {
+function normalizeResponsesValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return mapArray(value, normalizeResponsesValue)
+  }
+
+  return isRecord(value) ? normalizeResponsesToolSchema(value) : value
+}
+
+function mapGeminiSchemaChildren(schema: Schema, normalize: (node: Schema) => Schema): Schema {
   const visit = (value: unknown): unknown => isRecord(value) ? normalize(value) : value
   return mapRecord(schema, (key, value) => {
-    if (schemaMapKeywords.has(key) && isRecord(value)) {
+    if (geminiSchemaMapKeywords.has(key) && isRecord(value)) {
       return mapRecord(value, (_name, child) => visit(child))
     }
 
-    if (nestedSchemaKeywords.has(key)) {
-      return Array.isArray(value) ? mapArray(value, visit) : visit(value)
+    if (geminiSingleSchemaKeywords.has(key)) {
+      return visit(value)
+    }
+
+    if (geminiSchemaListKeywords.has(key) && Array.isArray(value)) {
+      return mapArray(value, visit)
     }
 
     return value
   })
+}
+
+function hasNestedSchemaReference(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.some(hasNestedSchemaReference)
+  }
+
+  return isRecord(value) && hasSchemaReference(value)
+}
+
+// Scan all schema-bearing positions for real references without inspecting property names or
+// literal data (default, const, enum, examples, unknown annotations).
+function hasSchemaReference(schema: Schema): boolean {
+  if (schemaReferenceKeywords.some((key) => Object.hasOwn(schema, key) && typeof schema[key] === "string")) {
+    return true
+  }
+
+  for (const [key, value] of Object.entries(schema)) {
+    if (schemaMapKeywords.has(key) && isRecord(value)) {
+      if (Object.values(value).some(hasNestedSchemaReference)) {
+        return true
+      }
+    } else if (nestedSchemaKeywords.has(key)) {
+      if (hasNestedSchemaReference(value)) {
+        return true
+      }
+    }
+  }
+
+  return false
 }
 
 // Responses rejects these otherwise valid Claude regex constraints. Adapt only what is sent
@@ -143,33 +206,59 @@ function mapSchemaChildren(schema: Schema, normalize: (node: Schema) => Schema):
 export function normalizeResponsesToolSchema(
   schema: Record<string, unknown>,
 ): Record<string, unknown> {
-  const children = mapSchemaChildren(schema, normalizeResponsesToolSchema)
-  if (typeof children.pattern !== "string" || !hasUnsupportedPatternFeatures(children.pattern)) {
-    return children
-  }
+  return mapRecord(schema, (key, value) => {
+    if (
+      key === "pattern"
+      && typeof value === "string"
+      && hasUnsupportedPatternFeatures(value)
+    ) {
+      return removed
+    }
 
-  return mapRecord(children, (key, value) => key === "pattern" ? removed : value)
+    if (schemaMapKeywords.has(key) && isRecord(value)) {
+      return mapRecord(value, (_name, nested) => normalizeResponsesValue(nested))
+    }
+
+    if (nestedSchemaKeywords.has(key)) {
+      return normalizeResponsesValue(value)
+    }
+
+    return value
+  })
 }
 
 const isNullableType = (type: unknown, name: string): boolean =>
   Array.isArray(type) && type.length === 2 && type.includes(name) && type.includes("null")
 
+const isVacuousAnyOf = (value: unknown): boolean =>
+  Array.isArray(value)
+  && value.length > 0
+  && value.every((arm) => arm === true || (isRecord(arm) && Object.keys(arm).length === 0))
+
 function geminiArrayEnum(schema: Schema): Schema {
   const { enum: choices, items, type, description } = schema
-  if (!Array.isArray(choices) || choices.length === 0 || !isRecord(items)
+  if (
+    !Array.isArray(choices)
+    || choices.length === 0
     || (type !== "array" && !isNullableType(type, "array"))
-    || (description !== undefined && typeof description !== "string")) {
+    || (description !== undefined && typeof description !== "string")
+  ) {
     return schema
   }
 
   const notes: string[] = []
-  let element = items
+  let element: Schema | undefined
   if (choices.every(Array.isArray)) {
     // An enum of entire sequences is not an enum of their elements. Keep it as guidance on the wire.
     notes.push(`enum: ${JSON.stringify(choices)}`)
-  } else if (!Object.hasOwn(items, "enum") && !Object.hasOwn(items, "const") && choices.every((choice) =>
-    items.type === "integer" ? Number.isInteger(choice) :
-      ["string", "number", "boolean"].includes(typeof choice) && typeof choice === items.type)) {
+  } else if (
+    isRecord(items)
+    && !Object.hasOwn(items, "enum")
+    && !Object.hasOwn(items, "const")
+    && choices.every((choice) =>
+      items.type === "integer" ? Number.isInteger(choice) :
+        ["string", "number", "boolean"].includes(typeof choice) && typeof choice === items.type)
+  ) {
     element = { ...items, enum: choices }
   } else {
     return schema
@@ -179,8 +268,12 @@ function geminiArrayEnum(schema: Schema): Schema {
     notes.push(`type: ${JSON.stringify(type)}`)
   }
 
-  const result: Schema = { ...schema, type: "array", items: element }
+  const result: Schema = element === undefined ? { ...schema, type: "array" } : { ...schema, type: "array", items: element }
   delete result.enum
+  if (isVacuousAnyOf(result.anyOf)) {
+    delete result.anyOf
+  }
+
   if (notes.length) {
     const hint = `{${notes.join(", ")}}`
     result.description = description ? `${description}\n\n${hint}` : hint
@@ -211,8 +304,16 @@ function geminiObjectUnion(schema: Schema): Schema {
 
     // An untyped properties/required branch matches null; a typed object branch does not.
     acceptsNull ||= arm.type === undefined
-    const branch = { ...arm, type: "object" }
-    alternatives.push(required ? { ...branch, required: [...new Set([...(arm.required ?? []), ...required])] } : branch)
+    const existingRequired = arm.required ?? []
+    const addedRequired = required ? [...new Set(required)].filter((field) => !existingRequired.includes(field)) : []
+    const branch = arm.type === "object" && addedRequired.length === 0
+      ? arm
+      : {
+          ...arm,
+          type: "object",
+          ...(addedRequired.length > 0 && { required: [...new Set([...existingRequired, ...addedRequired])] }),
+        }
+    alternatives.push(branch)
   }
 
   if (type !== "object" && acceptsNull) {
@@ -222,9 +323,21 @@ function geminiObjectUnion(schema: Schema): Schema {
   return { ...annotations, anyOf: alternatives }
 }
 
+function normalizeGeminiNode(schema: Schema): Schema {
+  const children = mapGeminiSchemaChildren(schema, normalizeGeminiNode)
+  if (children.anyOf === undefined || isVacuousAnyOf(children.anyOf)) {
+    return geminiArrayEnum(children)
+  }
+
+  return geminiObjectUnion(children)
+}
+
 function normalizeGeminiToolSchema(schema: Schema): Schema {
-  const children = mapSchemaChildren(schema, normalizeGeminiToolSchema)
-  return children.anyOf === undefined ? geminiArrayEnum(children) : geminiObjectUnion(children)
+  if (hasSchemaReference(schema)) {
+    return schema
+  }
+
+  return normalizeGeminiNode(schema)
 }
 
 export const normalizeGeminiChatTools = (tools: Tool[]): Tool[] => mapArray(tools, (tool) => {

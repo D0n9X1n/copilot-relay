@@ -472,7 +472,7 @@ pattern 后，上游的下一层校验仍会拒绝前瞻断言。
 schema 作为同一个对象发送，省略 pattern 时只复制通往它的路径上的对象，因此较长的工具
 列表不会在每个请求中重建。
 
-`gemini-4-neon` 使用 `/chat/completions` 时，`buildChatRequestPayload` 会转换两种工具声明。对于数组，如果枚举值是与元素类型相符的标量，且元素没有 `const` 或 `enum`，中继会把枚举移到 `items`。如果每个枚举值都是一个完整数组，中继只把这些选项写入描述，不将其作为元素约束。对于经过转换的可空数组，发往上游的类型是 `array`，描述中保留原始类型。对于支持的对象联合类型，中继把 `type` 和 `required` 移入 `anyOf` 的各个分支；只有原声明接受 `null` 时才保留该选项。转换不改变工具调用参数或返回值。回退到 `/responses` 时仍从原始声明开始。
+`gemini-4-neon` 使用 `/chat/completions` 时，`buildChatRequestPayload` 会转换两种工具声明。对于数组，如果枚举值是与元素类型相符的标量，且元素没有 `const` 或 `enum`，中继会把枚举移到 `items`。如果每个枚举值都是一个完整数组，中继只把这些选项写入描述，不将其作为元素约束；原有 `items` 会保留，缺失时不会臆造元素类型。改写数组节点时会省略完全空泛的同级 `anyOf`（每个分支均为 `{}` 或 `true`），未改写时保持原样。对于经过转换的可空数组，发往上游的类型是 `array`，描述中保留原始类型。对于支持的对象联合类型，中继把 `type` 和 `required` 移入 `anyOf` 的各个分支；只有原声明接受 `null` 时才保留该选项。为保持 schema 语义正确，Gemini 规范化只遍历正向结构容器（`properties`、`patternProperties`、`additionalProperties`、单 schema 形式的 `items`、`prefixItems`、`additionalItems`、`allOf`、`anyOf`），不改动元组形式的 `items` 数组及谓词与定义容器（`oneOf`、`not`、`if`、`then`、`else`、`contains`、`$defs`、`definitions`、`dependentSchemas`、`dependencies`、`unevaluatedItems`、`unevaluatedProperties`、`propertyNames`、`contentSchema`）；若工具声明的任意 schema 位置包含字符串形式的 `$ref`、`$dynamicRef` 或 `$recursiveRef`（属性名和字面数据不视为引用），整条工具声明原样透传。转换不改变工具调用参数或返回值。回退到 `/responses` 时仍从原始声明开始。
 
 `src/copilot/responses.ts` 中的 `translateTools` 还会在每个 Responses 函数工具上
 显式设置 `strict: false`。省略该字段时，上游可能把兼容的 schema 规范化为严格模式，

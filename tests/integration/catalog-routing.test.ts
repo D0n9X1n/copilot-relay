@@ -228,6 +228,116 @@ test("chat schema compatibility stays on the selected upstream and does not leak
   }
 })
 
+test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact while preserving tool arguments and results across two turns", async () => {
+  const model = "gemini-4-neon"
+  runtimeState.modelRouting = { models: [model] }
+  const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
+  const values = { type: ["array", "null"], items: { type: "integer" }, enum: [10, 20] }
+  const oneOfField = {
+    oneOf: [
+      { type: "array", items: { type: "integer" }, enum: [[1]] },
+      { type: "array", maxItems: 0 },
+    ],
+  }
+  const boundedContains = {
+    type: "array",
+    contains: { type: "array", items: { type: "integer" }, enum: [[1]] },
+    minContains: 0,
+    maxContains: 1,
+  }
+  const refToolSchema = {
+    type: "object",
+    properties: {
+      a: { type: "array", items: { type: "integer" }, enum: [1, 2] },
+      n: { $ref: "#/properties/a/items" },
+    },
+  }
+  const tools = [
+    { name: "choose", input_schema: { type: "object", properties: { values, oneOfField, boundedContains } } },
+    { name: "linked", input_schema: refToolSchema },
+  ]
+
+  for (const args of [[10, 20], ["10", "20"]] as const) {
+    const marker = `tool-result-marker-${typeof args[0]}`
+    const seen: Array<Record<string, any>> = []
+    let turn = 0
+
+    await withRecordedTransport({
+      fetch: async (request) => {
+        const body = JSON.parse(request.body!)
+        seen.push(body)
+        turn++
+        if (turn === 1) {
+          return Response.json({
+            id: "chat_tool_turn1",
+            model: body.model,
+            created: 1,
+            choices: [{
+              index: 0,
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [{
+                  id: "call_choose_1",
+                  type: "function",
+                  function: { name: "choose", arguments: JSON.stringify({ values: args }) },
+                }],
+              },
+              finish_reason: "tool_calls",
+            }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          })
+        }
+
+        return Response.json({
+          id: "chat_tool_turn2",
+          model: body.model,
+          created: 2,
+          choices: [{ index: 0, message: { role: "assistant", content: marker }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
+        })
+      },
+      refresh: async () => assert.fail("Unexpected refresh"),
+    }, async () => {
+      const turn1 = await post(config, { tools })
+      assert.equal(turn1.status, 200, await turn1.clone().text())
+      const firstBody = await turn1.json() as {
+        stop_reason: string
+        content: Array<{ type: string; id?: string; name?: string; input?: { values: unknown[] } }>
+      }
+      assert.equal(firstBody.stop_reason, "tool_use")
+      const toolUse = firstBody.content.find((block) => block.type === "tool_use")
+      assert.ok(toolUse)
+      assert.deepEqual(toolUse.input?.values, [...args])
+
+      const turn2 = await post(config, {
+        tools,
+        messages: [
+          { role: "user", content: "Call choose." },
+          { role: "assistant", content: firstBody.content as any },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: toolUse.id!, content: marker }] },
+        ],
+      })
+      assert.equal(turn2.status, 200, await turn2.clone().text())
+      const secondBody = await turn2.json() as { stop_reason: string; content: Array<{ type: string; text?: string }> }
+      assert.equal(secondBody.stop_reason, "end_turn")
+      assert.equal(secondBody.content[0]?.text, marker)
+    })
+
+    assert.equal(seen.length, 2)
+    assert.deepEqual(seen[0]!.tools[0].function.parameters.properties, {
+      values: { type: "array", items: { type: "integer", enum: [10, 20] }, description: '{type: ["array","null"]}' },
+      oneOfField,
+      boundedContains,
+    })
+    assert.deepEqual(seen[0]!.tools[1].function.parameters, refToolSchema)
+    const assistantMessage = seen[1]!.messages.find((message: { role: string }) => message.role === "assistant")
+    assert.deepEqual(JSON.parse(assistantMessage.tool_calls[0].function.arguments), { values: [...args] })
+    const toolMessage = seen[1]!.messages.find((message: { role: string }) => message.role === "tool")
+    assert.deepEqual(toolMessage, { role: "tool", tool_call_id: "call_choose_1", content: marker })
+  }
+})
+
 for (const id of skippedModels) {
   for (const endpoint of ["/chat/completions", "/responses"] as const) {
     for (const stream of [false, true]) {
