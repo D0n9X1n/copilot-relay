@@ -206,6 +206,55 @@ test("logs prints the last ten lines of today's log and follows appended lines",
   }
 })
 
+test("logs delivers consecutive immediate appends without extra wakeup writes and preserves CRLF and UTF-8 across chunk boundaries", { timeout: 30_000 }, async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-immediate-"))
+  const logFile = todayLogPath(home)
+  await fs.mkdir(path.dirname(logFile), { recursive: true })
+
+  // Exceed 64 KiB across the final ten lines so both reverse scanning and initial streaming cross
+  // chunk boundaries while preserving exact CRLF and UTF-8 bytes.
+  const padding = "a".repeat(7_000)
+  const initialLines = Array.from(
+    { length: 12 },
+    (_, index) => `2026-12-06T00:00:${String(index).padStart(2, "0")}.000Z info chunk-${index + 1} ${padding}`,
+  )
+  await fs.writeFile(logFile, `${initialLines.join("\r\n")}\r\n`, "utf8")
+
+  const follower = spawnLogsCli(home)
+  t.after(async () => {
+    await follower.stop("SIGTERM")
+    await fs.rm(home, { recursive: true, force: true })
+  })
+
+  let expectedRaw = `${initialLines.slice(-10).join("\r\n")}\r\n`
+  await follower.waitForOutput((output) => output.length >= expectedRaw.length)
+  assert.equal(follower.stdout(), expectedRaw)
+
+  const appendLines = [
+    "2026-12-06T00:01:01.000Z info immediate-1",
+    "2026-12-06T00:01:02.000Z info immediate-2 日志测试",
+    "2026-12-06T00:01:03.000Z info immediate-3 café",
+    "2026-12-06T00:01:04.000Z info immediate-4 日本語",
+    "2026-12-06T00:01:05.000Z info immediate-5 final",
+  ]
+
+  for (const line of appendLines) {
+    const chunk = `${line}\r\n`
+    expectedRaw += chunk
+    await fs.appendFile(logFile, chunk, "utf8")
+    await follower.waitForOutput((output) => output.length >= expectedRaw.length, 5_000)
+    assert.equal(follower.stdout(), expectedRaw)
+  }
+
+  assert.equal(follower.stderr(), "")
+
+  if (process.platform !== "win32") {
+    const exit = await follower.stop("SIGINT")
+    assert.equal(exit.code, 0)
+    assert.equal(exit.signal, null)
+  }
+})
+
 test("logs exits 1 without creating files when today's log is missing", { timeout: 20_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-missing-"))
   const follower = spawnLogsCli(home)

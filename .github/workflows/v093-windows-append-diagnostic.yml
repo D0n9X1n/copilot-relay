@@ -8,6 +8,10 @@ jobs:
   observe:
     runs-on: windows-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 26]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -15,16 +19,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
-      - name: Verify exact tagged app sources
+          node-version: ${{ matrix.node }}
+      - name: Verify exact corrected app sources
         shell: pwsh
         run: |
-          git diff --exit-code fed89b3919fcbad8fb90b624f041a305a39981a2 HEAD -- src tests package.json package-lock.json tsdown.config.ts
+          git diff --exit-code 3822d43d5d0ee40b01c2e6116473dc7bb7990dd6 HEAD -- src tests package.json package-lock.json tsdown.config.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --version
           powershell.exe -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
           Write-Output "Runner image: $env:ImageOS $env:ImageVersion"
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - name: Observe tagged CLI reading synthetic single appends
+      - name: Observe corrected CLI reading synthetic single appends
         run: node .github/diagnostics/v093-windows-append.mjs

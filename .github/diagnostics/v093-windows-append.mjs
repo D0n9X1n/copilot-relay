@@ -10,7 +10,8 @@ assert.equal(process.platform, 'win32');
 const entry = path.resolve('dist/main.js');
 const trials = [];
 const WPS = 'powershell.exe';
-for (const [mode,lag] of [['source',0],['dist',0],['direct',0],['source',1500],['dist',1500],['direct',1500],['source',0],['dist',0],['direct',0]]) {
+// Keep the application checks identical to the baseline. The raw broken PowerShell control is not part of the corrected application.
+for (const [mode,lag] of Array.from({length:4},()=>[['source',0],['dist',0],['source',1500],['dist',1500]]).flat()) {
   const home = await mkdtemp(path.join(tmpdir(),'relay-append-diagnostic-'));
   let child;
   try {
