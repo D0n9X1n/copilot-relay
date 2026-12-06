@@ -281,6 +281,7 @@ logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
+youngGenerationMiB: 4
 webSearchBackend:
 claudeUpstreamApi: chat-completions
 models:
@@ -288,7 +289,7 @@ models:
   - claude-opus-5.5
 ```
 
-`host`, `port`, and `upstreamProxy` take effect at startup. The
+`host`, `port`, `upstreamProxy`, and `youngGenerationMiB` take effect at startup. The
 other keys hot-reload for newly admitted requests. Empty `webSearchBackend` uses
 the first eligible selected Responses model; empty `upstreamProxy` connects directly.
 `upstreamTimeoutSeconds` caps one request's total upstream wait; `0` disables

@@ -54,6 +54,26 @@ test("a semi-space limit the user gave Node wins, in every spelling Node accepts
   }
 
   assert.deepEqual(youngGenerationRelaunch(4, surface({ execArgv: ["--max_semi_space_size=16"] })), { kind: "already-set" })
+  // The command line also takes V8's one-dash spelling.
+  assert.deepEqual(youngGenerationRelaunch(4, surface({ execArgv: ["-max-semi-space-size=8"] })), { kind: "already-set" })
+})
+
+test("NODE_OPTIONS splits on spaces only, as Node splits it", () => {
+  // A tab stays inside the value of --conditions, so no limit is set.
+  const tabbed = "--conditions=example\t--max-semi-space-size=9"
+  assert.deepEqual(youngGenerationRelaunch(4, surface({ env: { NODE_OPTIONS: tabbed } })), {
+    kind: "relaunch",
+    nodeOptions: `${tabbed} --max-semi-space-size=4`,
+  })
+
+  // A trailing tab belongs to the last value and is kept.
+  assert.deepEqual(youngGenerationRelaunch(4, surface({ env: { NODE_OPTIONS: "--conditions=x\t" } })), {
+    kind: "relaunch",
+    nodeOptions: "--conditions=x\t --max-semi-space-size=4",
+  })
+
+  // NODE_OPTIONS rejects the one-dash spelling, so it is not a limit there.
+  assert.equal(youngGenerationRelaunch(4, surface({ env: { NODE_OPTIONS: "-max-semi-space-size=8" } })).kind, "relaunch")
 })
 
 test("a lookalike inside another option's value is not the flag", () => {
@@ -74,7 +94,7 @@ test("no relaunch where execve is missing, aborts on failure, or would close an 
   // Node 22.15 to 26.0 have execve, but a failed one aborts the process instead of throwing.
   assert.deepEqual(youngGenerationRelaunch(4, surface({ nodeVersion: "v22.15.0" })), { kind: "unsupported", reason: "needs Node 26.1 or later" })
   assert.deepEqual(youngGenerationRelaunch(4, surface({ nodeVersion: "v26.0.0" })), { kind: "unsupported", reason: "needs Node 26.1 or later" })
-  assert.deepEqual(youngGenerationRelaunch(4, surface({ hasIpcChannel: true })), { kind: "unsupported", reason: "skipped: forked with an IPC channel" })
+  assert.deepEqual(youngGenerationRelaunch(4, surface({ hasIpcChannel: true })), { kind: "unsupported", reason: "forked with IPC" })
 })
 
 test("zero disables the relaunch before any platform check", () => {
@@ -130,8 +150,27 @@ test("a failed execve is reported and startup continues", () => {
     },
   }))
 
-  assert.deepEqual(outcome, { kind: "failed", reason: "ENOENT: execve failed" })
-  assert.equal(describeYoungGeneration(outcome, 4), "Young generation: Node default (relaunch failed: ENOENT: execve failed)")
+  assert.deepEqual(outcome, { kind: "failed", reason: "ENOENT", detail: "execve failed" })
+  assert.equal(describeYoungGeneration(outcome, 4), "Young generation: Node default (relaunch failed: ENOENT)")
+})
+
+test("every startup line fits 80 columns with the console's prefix", () => {
+  const outcomes = [
+    { kind: "applied" },
+    { kind: "disabled" },
+    { kind: "already-set" },
+    { kind: "unsupported", reason: "not supported on Windows" },
+    { kind: "unsupported", reason: "needs Node 26.1 or later" },
+    { kind: "unsupported", reason: "forked with IPC" },
+    { kind: "deferred" },
+    { kind: "failed", reason: "ENAMETOOLONG", detail: "x".repeat(500) },
+    { kind: "relaunch", nodeOptions: "" },
+  ] as const
+
+  for (const outcome of outcomes) {
+    const line = `ℹ ${describeYoungGeneration(outcome, 64)}`
+    assert.ok(line.length <= 80, `${line.length}: ${line}`)
+  }
 })
 
 test("every outcome has a startup log line that names its cause", () => {

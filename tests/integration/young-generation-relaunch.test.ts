@@ -243,3 +243,18 @@ test("restart attempts the relaunch once, before it stops anything, and starts a
     assert.match(output, /relaunch failed: EACCES/)
   })
 })
+
+test("the start that converts an old config.yaml defers the relaunch, and the next start makes it", { skip: relaunchSkip }, async () => {
+  await withHome("gpt_model: gpt-manual\nopusModel: claude-opus-5.5\nyoungGenerationMiB: 4\n", async (home) => {
+    const converting = await runRelay(home, "start")
+
+    assert.match(converting.output, /Converted config\.yaml\. Original saved at:/, converting.output)
+    assert.equal(execveCall(converting.output), undefined, converting.output)
+    assert.match(converting.output, /Young generation: Node default; next start applies the limit/)
+
+    const next = await runRelay(home, "start")
+
+    assert.doesNotMatch(next.output, /Converted config\.yaml/)
+    assert.equal(execveCall(next.output)?.nodeOptions, "--max-semi-space-size=4", next.output)
+  })
+})

@@ -489,8 +489,8 @@ info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=18
 
 Hot reload updates `logLevel`, `logRetentionDays`, `thinkEffort`,
 `upstreamTimeoutSeconds`, `copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`,
-`models`, and `apiKey`. Changing `host`, `port`, or
-`upstreamProxy` requires a restart. The watcher never rewrites the file: invalid,
+`models`, and `apiKey`. Changing `host`, `port`, `upstreamProxy`, or
+`youngGenerationMiB` requires a restart. The watcher never rewrites the file: invalid,
 empty, or partial saves retain the last valid settings until every materialized
 key is present again. Active requests retain their admission-time policy while
 using refreshed credentials.

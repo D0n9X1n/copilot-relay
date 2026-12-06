@@ -1063,7 +1063,7 @@ relay 之前调用 `prepareStartup`。
 | --- | --- |
 | 已设置 `COPILOT_RELAY_YOUNG_GENERATION_MIB` | 与配置一致且参数存在时为 `applied`，否则为 `already-set`。无论 preload 如何改动 `NODE_OPTIONS`，都不会第二次重新启动。 |
 | `youngGenerationMiB` 为 `0` | `disabled` |
-| `--max-semi-space-size`（连字符或下划线，单独或 `=值`）是 `process.execArgv` 或按 Node 规则拆分的 `NODE_OPTIONS` 中的一项 | `already-set` |
+| `--max-semi-space-size`（连字符或下划线，单独或 `=值`；命令行上单个前导连字符也算）在 `process.execArgv` 中，或是按 Node 规则（双引号外按空格拆分）拆分的 `NODE_OPTIONS` 中的一项 | `already-set` |
 | Windows；Node 低于 26.1（`execve` 失败会中止而不是抛出）；或父进程以 IPC 通道 fork 了 relay（`process.channel`，`execve` 会关闭它） | `unsupported`，附带原因 |
 | `prepareStartup` 发现本次启动转换了 `config.yaml` | `deferred`：备份提示已写出，重新启动可能让它在管道中丢失 |
 | 其他情况 | `relaunch` |
@@ -1083,7 +1083,8 @@ relay 之前调用 `prepareStartup`。
 - **不会循环。** 仅凭标记变量就不会再次重新启动。第一次读取已经写回配置，所以格式
   转换不会运行两次。
 - **`execve` 失败不致命。** relay 只在 Node 26.1 及以上重新启动，那里失败会抛出错误；
-  relay 记录 `relaunch failed` 并保留 Node 的设置。
+  relay 以 error 级别记录带错误码的 `relaunch failed`，任何 `logLevel` 都能看到，并保留
+  Node 的设置。
 - **每个命令只尝试一次。** `restart` 只调用一次 `prepareStartup`，并把结果交给
   `startRelay`，所以失败的尝试不会在停止旧 relay 之后重试。
 - relay 不启动任何 Node 子进程，所以继承的 `NODE_OPTIONS` 不会影响别的进程。

@@ -258,6 +258,7 @@ logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
+youngGenerationMiB: 4
 webSearchBackend:
 claudeUpstreamApi: chat-completions
 models:
@@ -265,7 +266,7 @@ models:
   - claude-opus-5.5
 ```
 
-`host`、`port`、`upstreamProxy` 在启动时生效，其余键对新接入的请求
+`host`、`port`、`upstreamProxy`、`youngGenerationMiB` 在启动时生效，其余键对新接入的请求
 热重载。`webSearchBackend` 为空表示使用所选列表中第一个兼容 Responses 的模型；`upstreamProxy` 为空表示直连。
 `upstreamTimeoutSeconds` 限制单个请求在上游上的总等待预算；`0` 禁用 relay 的这项
 总超时。

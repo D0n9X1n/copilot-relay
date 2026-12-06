@@ -1277,7 +1277,7 @@ stops the old relay.
 | --- | --- |
 | `COPILOT_RELAY_YOUNG_GENERATION_MIB` is set | `applied` when it matches the config and the flag is present, else `already-set`. Never a second relaunch, whatever a preload did to `NODE_OPTIONS`. |
 | `youngGenerationMiB` is `0` | `disabled` |
-| `--max-semi-space-size` (dashes or underscores, alone or `=value`) is a token of `process.execArgv` or of `NODE_OPTIONS`, split as Node splits it | `already-set` |
+| `--max-semi-space-size` (dashes or underscores, alone or `=value`; one leading dash also counts on the command line) is in `process.execArgv`, or a token of `NODE_OPTIONS` split on spaces outside double quotes as Node splits it | `already-set` |
 | Windows; Node below 26.1, where a failed `execve` aborts instead of throwing; or a parent forked the relay with an IPC channel (`process.channel`), which `execve` would close | `unsupported`, with the reason |
 | `prepareStartup` saw `config.yaml` converted in this start | `deferred`: the backup notice is already written, and a relaunch could drop it from a pipe |
 | otherwise | `relaunch` |
@@ -1299,7 +1299,8 @@ with `--max-semi-space-size=<n>` appended to `NODE_OPTIONS` and
   already written back by the first read, so a format conversion does not run
   twice.
 - **A failed `execve` is not fatal.** The relay relaunches only on Node 26.1 and
-  later, where a failure throws; it logs `relaunch failed` and keeps Node's sizing.
+  later, where a failure throws; it logs `relaunch failed` with the error code at
+  error level, so any `logLevel` shows it, and keeps Node's sizing.
 - **One attempt per command.** `restart` calls `prepareStartup` once and passes
   its outcome to `startRelay`, so a failed attempt is not retried after the stop.
 - The relay starts no Node child processes, so the inherited `NODE_OPTIONS`

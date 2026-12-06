@@ -191,7 +191,11 @@ export async function startRelay(
   log.info(`Log level: ${appConfig.logLevel}`)
   log.info(`Default think effort: ${appConfig.thinkEffort}`)
   log.info(`Upstream timeout: ${appConfig.upstreamTimeoutSeconds}s`)
-  if (youngGeneration !== undefined) {
+  if (youngGeneration?.kind === "failed") {
+    // At error level, so a failed relaunch shows whatever logLevel is set.
+    log.error(describeYoungGeneration(youngGeneration, appConfig.youngGenerationMiB))
+    log.error(`Relaunch error: ${youngGeneration.detail}`)
+  } else if (youngGeneration !== undefined) {
     log.info(describeYoungGeneration(youngGeneration, appConfig.youngGenerationMiB))
   }
 

@@ -18,8 +18,10 @@ const semiSpaceFlag = "--max-semi-space-size"
 // NODE_OPTIONS, and its value tells the relaunched process the limit it was given.
 const relaunchMarker = "COPILOT_RELAY_YOUNG_GENERATION_MIB"
 
-// V8 accepts dashes or underscores in a flag name; a token is the flag alone or flag=value.
-const semiSpaceToken = /^--max[-_]semi[-_]space[-_]size(?:=|$)/
+// V8 accepts dashes or underscores in a flag name, and on the command line one leading dash as
+// well as two; NODE_OPTIONS accepts only two. A token is the flag alone or flag=value.
+const commandLineToken = /^--?max[-_]semi[-_]space[-_]size(?:=|$)/
+const nodeOptionsToken = /^--max[-_]semi[-_]space[-_]size(?:=|$)/
 
 // Node 26.1 made a failed execve throw. Before it, the failure aborts the process, which no
 // caller can recover from.
@@ -35,7 +37,7 @@ export type YoungGenerationOutcome =
   | YoungGenerationPlan
   | { kind: "applied" }
   | { kind: "deferred" }
-  | { kind: "failed"; reason: string }
+  | { kind: "failed"; reason: string; detail: string }
 
 type Execve = (file: string, args: Array<string>, env: NodeJS.ProcessEnv) => void
 
@@ -52,15 +54,15 @@ export interface ProcessSurface {
   hasIpcChannel: boolean
 }
 
-// NODE_OPTIONS splits on whitespace outside double quotes; quotes group characters and are
-// removed, and a backslash escapes the next character inside them.
+// Node splits NODE_OPTIONS on spaces only, outside double quotes; a tab stays inside its token.
+// Quotes group characters and are removed, and a backslash escapes the next character in them.
 const nodeOptionTokens = (value: string): Array<string> =>
-  [...value.matchAll(/(?:[^\s"]+|"(?:[^"\\]|\\.)*")+/g)].map((match) =>
+  [...value.matchAll(/(?:[^ "]+|"(?:[^"\\]|\\.)*")+/g)].map((match) =>
     match[0].replace(/"((?:[^"\\]|\\.)*)"/g, (_quoted, inner: string) => inner.replace(/\\(.)/g, "$1")))
 
 const hasSemiSpaceFlag = (env: NodeJS.ProcessEnv, execArgv: ReadonlyArray<string>): boolean =>
-  execArgv.some((arg) => semiSpaceToken.test(arg))
-  || nodeOptionTokens(env.NODE_OPTIONS ?? "").some((token) => semiSpaceToken.test(token))
+  execArgv.some((arg) => commandLineToken.test(arg))
+  || nodeOptionTokens(env.NODE_OPTIONS ?? "").some((token) => nodeOptionsToken.test(token))
 
 const isAtLeast = (version: string, [major, minor]: [number, number]): boolean => {
   const [actualMajor = 0, actualMinor = 0] = version.replace(/^v/, "").split(".").map(Number)
@@ -79,7 +81,7 @@ const relaunchBlocker = (surface: Omit<ProcessSurface, "env" | "execArgv" | "arg
   }
 
   if (surface.hasIpcChannel) {
-    return "skipped: forked with an IPC channel"
+    return "forked with IPC"
   }
 
   return undefined
@@ -105,10 +107,11 @@ export const youngGenerationRelaunch = (mib: number, surface: ProcessSurface): Y
     return { kind: "unsupported", reason: blocker }
   }
 
-  const existing = surface.env.NODE_OPTIONS?.trim() ?? ""
+  // Appended after one space, never trimmed: a trailing tab belongs to the last option's value.
+  const existing = surface.env.NODE_OPTIONS ?? ""
   const flag = `${semiSpaceFlag}=${mib}`
 
-  return { kind: "relaunch", nodeOptions: existing ? `${existing} ${flag}` : flag }
+  return { kind: "relaunch", nodeOptions: existing.trim() ? `${existing} ${flag}` : flag }
 }
 
 const currentProcess = (): ProcessSurface => {
@@ -162,10 +165,11 @@ export const applyYoungGeneration = (
       { ...surface.env, NODE_OPTIONS: plan.nodeOptions, [relaunchMarker]: String(mib) },
     )
   } catch (error) {
+    // The code names the cause in a startup line that fits 80 columns; the message is for the log.
     const code = (error as NodeJS.ErrnoException).code
     const message = error instanceof Error ? error.message : String(error)
 
-    return { kind: "failed", reason: code ? `${code}: ${message}` : message }
+    return { kind: "failed", reason: code ?? "error", detail: message }
   }
 
   return plan
