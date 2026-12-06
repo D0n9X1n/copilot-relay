@@ -18,6 +18,7 @@ const backend = await import("../../src/lib/client-status")
 const config: AppConfig = {
   models: ["private-alpha", "private-beta"], apiKey: "fixture-private-key", host: "localhost", port: 4321,
   copilotBaseUrl: "https://example.invalid", logLevel: "info", logRetentionDays: 3, thinkEffort: "max", upstreamTimeoutSeconds: 180,
+  youngGenerationMiB: 4,
 }
 const { getClaudeConfigPath, getCodexHome, getCopilotProvidersPath } = await import("../../src/lib/defaults")
 const pick = async (...targets: SetupTarget[]) => backend.saveClientPicks(await backend.readClientPicks(), setupTargets, targets)

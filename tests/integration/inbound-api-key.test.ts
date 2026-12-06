@@ -433,6 +433,52 @@ test("start reaches listening with an open stdin that receives nothing", { timeo
   await waitFor(relay, async () => /copilot-relay listening on/.test(relay.output()))
 })
 
+// The relay relaunches itself only where a failed execve throws instead of aborting.
+const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number)
+const relaunches = process.platform !== "win32" && (nodeMajor > 26 || (nodeMajor === 26 && nodeMinor >= 1))
+
+test("a relaunched relay keeps its pid and command line and runs with the semi-space limit", {
+  timeout: 240_000,
+  skip: relaunches ? false : "the relay does not relaunch on this platform or Node version",
+}, async (t) => {
+  const upstream = await fakeCopilot(t)
+  const port = await freePort()
+  const home = await relayHome({ tokens: true })
+  t.after(() => removeHome(home.home))
+
+  await fs.writeFile(home.configPath, [
+    "host: 127.0.0.1",
+    `port: ${port}`,
+    `copilotBaseUrl: ${upstream.baseUrl}`,
+    "youngGenerationMiB: 4",
+    "models:",
+    "  - gpt-fixture-chat",
+    "  - claude-opus-5.5",
+    "",
+  ].join("\n"))
+
+  const relay = spawnRelay(home)
+  t.after(() => stopRelay(relay))
+  await waitFor(relay, async () => /copilot-relay listening on/.test(relay.output()))
+
+  assert.match(relay.output(), /Young generation: 4 MiB semi-space limit/)
+
+  // The pid the parent spawned is the pid that serves and the one the pid file records.
+  const pidFile = JSON.parse(await fs.readFile(path.join(home.appDir, "copilot-relay.pid"), "utf8")) as { pid: number }
+  assert.equal(pidFile.pid, relay.child.pid)
+
+  // The command line the OS reports is still one `stop` recognizes as a relay.
+  const { isRelayStartProcess } = await import("../../src/lib/lifecycle")
+  const command = await new Promise<string>((resolve, reject) => {
+    execFile("ps", ["-p", String(relay.child.pid), "-o", "command="], (error, stdout) => error ? reject(error) : resolve(stdout.trim()))
+  })
+  assert.ok(isRelayStartProcess(command, cwd), command)
+  assert.doesNotMatch(command, /semi.space/)
+
+  const response = await fetch(`http://127.0.0.1:${port}/healthz`)
+  assert.equal(response.status, 200)
+})
+
 test("startup warns about a listener beyond loopback without an apiKey and never prints a key", { timeout: 240_000 }, async (t) => {
   // No stored GitHub token: startup stops at device login, before it binds a listener or
   // contacts copilotBaseUrl.

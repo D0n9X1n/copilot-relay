@@ -41,7 +41,7 @@ copilot-relay start    # serve in the foreground; never writes client settings
 ```
 
 Then run `claude` in a **second terminal** and enter `/model`. After applying settings, follow the client’s Wiki link to load or finish setup ([client instructions](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)). Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
-Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`.
+Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`. On macOS and Linux with Node 26.1 or later, `youngGenerationMiB` (default `4`) caps V8's young generation to keep resident memory down ([details](wiki/EN-Configuration.md#memory-young-generation-size) · [中文](wiki/ZH-Configuration.md#内存新生代大小)).
 
 ## Everyday commands
 

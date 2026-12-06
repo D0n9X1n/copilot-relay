@@ -60,6 +60,7 @@ logLevel: info
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
+youngGenerationMiB: 4
 webSearchBackend:
 claudeUpstreamApi: chat-completions
 models:
@@ -80,6 +81,7 @@ models:
 | `logRetentionDays` | Local calendar days to retain normal relay logs and debug captures, including today; positive integer, default `3`. Active/unknown captures are protected; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for cleanup rules. |
 | `thinkEffort` | Fallback reasoning effort when the request omits it: `low`, `medium`, `high`, `xhigh`, `max`. |
 | `upstreamTimeoutSeconds` | Max seconds one Claude request can wait for upstream Copilot calls. Default: `180`; `0` disables the relay deadline. |
+| `youngGenerationMiB` | Size in MiB of each of V8's two young generation semi-spaces, from `0` to `64`. Default: `4`, which keeps resident memory down for a few milliseconds of extra garbage collection on large requests. `0` keeps Node's own sizing. Requires restart; applied on macOS and Linux with Node 26.1 or later. See [Memory: young generation size](#memory-young-generation-size). |
 | `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses the first compatible selected Responses model. An explicit backend takes precedence. |
 | `claudeUpstreamApi` | Claude upstream protocol: `chat-completions` (default), `auto`, or `messages`. Does not change non-Claude routing. |
 | `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The first is the default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
@@ -772,6 +774,36 @@ Prefer a URL in `config.yaml`, or set the variables in the service definition.
 See the service page for your platform: [macOS](EN-macOS-LaunchAgent.md),
 [Windows](EN-Windows-Service.md), [Linux](EN-Linux-systemd.md).
 
+## Memory: young generation size
+
+`youngGenerationMiB` sets how much memory V8 keeps for new objects. Node's own
+sizing reserves up to 64 MiB for each of the two semi-spaces on a large machine,
+which the relay rarely needs. With the default `4`, the built relay serving
+twelve 4 MB requests measured about 275 MB at peak and 230 MB settled, against
+317 MB and 317 MB with Node's sizing, for a few milliseconds of extra garbage
+collection per request. Idle memory, about 144 MB, is unchanged.
+
+`start` and `restart` apply it by relaunching once, before anything else, with
+`--max-semi-space-size` added to `NODE_OPTIONS`. The process keeps its pid, so a
+service manager, the pid file, `status` and `stop` see the same relay. The start
+log names the sizing in use:
+
+```text
+Young generation: 4 MiB semi-space limit
+```
+
+| Setting | Result |
+| --- | --- |
+| `youngGenerationMiB: 4` (default) | Relaunches with `--max-semi-space-size=4`. |
+| `youngGenerationMiB: 0` | The relay sets no limit. `Young generation: no semi-space limit (youngGenerationMiB: 0)`. |
+| `--max-semi-space-size` already in `NODE_OPTIONS` or on the `node` command line | Your value wins; no relaunch. `Young generation: limit set by NODE_OPTIONS or the command line`. |
+| The start that converts an old `config.yaml` | Keeps Node's sizing so the backup notice is not lost; the next start applies the limit. |
+| Started by `child_process.fork` with an IPC channel | Node's sizing is kept, because the relaunch would close the channel. |
+| Windows, or Node older than 26.1 | Node's sizing is kept: Windows has no `execve`, and before 26.1 a failed `execve` aborts the process. `Young generation: Node default (relaunch not supported on Windows)` or `(relaunch needs Node 26.1 or later)`. To set a limit there, put `NODE_OPTIONS=--max-semi-space-size=4` in the service definition. |
+
+Raise it, or set `0`, if request latency matters more than memory on your machine.
+See [Internals](EN-Internals.md) for the mechanism and measurements.
+
 ## Hot reload vs restart
 
 Hot-reloaded, applying to work that starts after the change:
@@ -791,9 +823,11 @@ Requires restart:
 - `host`
 - `port`
 - `upstreamProxy`
+- `youngGenerationMiB`
 
 `host` and `port` require restart because the listening socket is already bound.
 `upstreamProxy` builds the upstream connections once, at startup.
+`youngGenerationMiB` sizes the V8 heap, which Node fixes when the process starts.
 
 The relay checks `config.yaml` once per second. An edit that fails validation
 keeps the previous runtime settings and logs one error that names the file and

@@ -117,7 +117,7 @@ Hot-reloaded — applies to work that starts after the change:
 
 Requires restart:
 
-`host`, `port`, `upstreamProxy`
+`host`, `port`, `upstreamProxy`, `youngGenerationMiB`
 
 `host` and `port` cannot move because the listening socket is already bound.
 `upstreamProxy` builds the dispatcher once before the first upstream call; see [Outbound proxy](#outbound-proxy). Changing `models` changes routing, not client settings.
@@ -1262,6 +1262,80 @@ use. That relay runs with a temporary HOME holding a Copilot login, so the tool 
 replies. Record only roles, block types and `cache_control` placement, never text or
 credentials; delete the temporary HOME afterwards and update the test. The test itself mocks
 upstream like every other test.
+
+## Memory: young generation relaunch
+
+`src/lib/heap.ts` sizes V8's young generation for the relay process.
+`prepareStartup` in `src/start.ts` reads the config and calls
+`applyYoungGeneration(youngGenerationMiB)` before `setLogLevel`, log cleanup,
+`stopExistingRelay` or any listener; `restart` calls `prepareStartup` before it
+stops the old relay.
+
+`youngGenerationRelaunch` decides, in order:
+
+| Condition | Outcome |
+| --- | --- |
+| `COPILOT_RELAY_YOUNG_GENERATION_MIB` is set | `applied` when it matches the config and the flag is present, else `already-set`. Never a second relaunch, whatever a preload did to `NODE_OPTIONS`. |
+| `youngGenerationMiB` is `0` | `disabled` |
+| `--max-semi-space-size` (dashes or underscores, alone or `=value`) is a token of `process.execArgv` or of `NODE_OPTIONS`, split as Node splits it | `already-set` |
+| Windows; Node below 26.1, where a failed `execve` aborts instead of throwing; or a parent forked the relay with an IPC channel (`process.channel`), which `execve` would close | `unsupported`, with the reason |
+| `prepareStartup` saw `config.yaml` converted in this start | `deferred`: the backup notice is already written, and a relaunch could drop it from a pipe |
+| otherwise | `relaunch` |
+
+A relaunch calls `process.execve(process.execPath, [argv0, ...execArgv, ...argv.slice(1)], env)`
+with `--max-semi-space-size=<n>` appended to `NODE_OPTIONS` and
+`COPILOT_RELAY_YOUNG_GENERATION_MIB=<n>` set. The invariants it depends on:
+
+- **The flag travels in `NODE_OPTIONS`, never argv.** `nodeDaemonEntry` in
+  `src/lib/lifecycle.ts` accepts only `--import tsx` before the entry, so `stop`'s
+  global scan would not recognize `node --max-semi-space-size=4 dist/main.js start`.
+- **Nothing is open yet.** `execve` keeps stdio and the pid but runs no exit
+  handlers, so the relaunch must precede the log file, pid file, captures and
+  listener. `restart` stops the old relay once, in the relaunched process.
+- **The same command line.** `argv[0]` is passed through as `process.argv0`, so
+  `ps` shows the command the process started with and `stop`'s identity check
+  matches before and after.
+- **No loop.** The marker variable alone stops a second relaunch. Config was
+  already written back by the first read, so a format conversion does not run
+  twice.
+- **A failed `execve` is not fatal.** The relay relaunches only on Node 26.1 and
+  later, where a failure throws; it logs `relaunch failed` and keeps Node's sizing.
+- **One attempt per command.** `restart` calls `prepareStartup` once and passes
+  its outcome to `startRelay`, so a failed attempt is not retried after the stop.
+- The relay starts no Node child processes, so the inherited `NODE_OPTIONS`
+  reaches nothing else.
+
+V8 reads the semi-space size only at startup: `v8.setFlagsFromString` after
+startup measured no change, which is why the relaunch exists.
+
+### Measurements
+
+In-process relay, mocked upstream, 4 MB `/v1/messages` bodies with every third
+request a `count_tokens`, five interleaved runs, medians (Node 26.14, macOS):
+
+| `--max-semi-space-size` | Peak RSS | Settled RSS | V8 heap total | CPU per request |
+| --- | --- | --- | --- | --- |
+| Node default | 288 MB | 181 MB | 109 MB | 41 ms |
+| 1 | ~241 MB | ~129 MB | 47 MB | ~44 ms |
+| 2 | ~240 MB | ~131 MB | 50 MB | ~42 ms |
+| 4 | 222 MB | 135 MB | 53 MB | 44–50 ms |
+| 8 | ~247 MB | ~138 MB | 61 MB | ~41 ms |
+
+The built relay, started with `copilot-relay start` and a mocked upstream, serving
+twelve 4 MB requests (every third a `count_tokens`), five interleaved runs, medians:
+
+| `youngGenerationMiB` | Idle RSS | Peak RSS | Settled RSS |
+| --- | --- | --- | --- |
+| `0` (Node default) | 144 MB | 317 MB | 317 MB |
+| `4` | 144 MB | 275 MB | 230 MB |
+
+Measured and not adopted: loading the tokenizer in a worker that exits when idle
+(process RSS did not fall after `terminate()`, and it would bring back the
+first-`count_tokens` delay that startup preloading removes); `countTokens` in
+place of `encode().length` (same counts, no RSS gain on this workload); fewer
+request-body copies (about 15 MB of allocation per 4 MB request); a
+`#!/usr/bin/env -S node …` shebang (BusyBox and coreutils older than 8.30 lack
+`env -S`, so the relay would not start at all there).
 
 ## Tokens
 

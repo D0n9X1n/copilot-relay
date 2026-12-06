@@ -206,9 +206,10 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   logRetentionDays: 6,
   thinkEffort: 7,
   upstreamTimeoutSeconds: 8,
-  webSearchBackend: 9,
-  models: 10,
-  claudeUpstreamApi: 11,
+  youngGenerationMiB: 9,
+  webSearchBackend: 10,
+  models: 11,
+  claudeUpstreamApi: 12,
 }
 
 const configRowKeys = (
@@ -257,7 +258,7 @@ const renderConfig = (
   // A footnote, muted so the values above it stay what the eye lands on.
   if (running) {
     lines.push(
-      `    ${colorText("host, port and upstreamProxy take effect", "muted", color)}`,
+      `    ${colorText("host, port, upstreamProxy and youngGenerationMiB take effect", "muted", color)}`,
       `    ${colorText("on restart; the rest hot-reload.", "muted", color)}`,
     )
   }

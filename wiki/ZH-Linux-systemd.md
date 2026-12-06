@@ -120,7 +120,7 @@ Config
     port                    4142
     …
     models                  gpt-6.2-astra, claude-opus-5.5
-    host, port and upstreamProxy take effect
+    host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
 
