@@ -27,9 +27,11 @@ const splitLines = (text: string): Array<string> =>
 interface FollowerRun {
   child: ChildProcess
   stdout: () => string
+  stdoutBytes: () => Buffer
   stderr: () => string
   exited: () => boolean
   waitForOutput: (predicate: (output: string) => boolean, timeoutMs?: number) => Promise<void>
+  waitForBytes: (predicate: (bytes: Buffer) => boolean, timeoutMs?: number) => Promise<void>
   waitForExit: (timeoutMs?: number) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
   stop: (signal?: NodeJS.Signals) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
 }
@@ -58,11 +60,15 @@ const spawnLogsCli = (
     stdio: ["ignore", "pipe", "pipe"],
   })
 
-  let out = ""
-  let err = ""
+  const outChunks: Array<Buffer> = []
+  const errChunks: Array<Buffer> = []
   let closed = false
   let exitResult: { code: number | null; signal: NodeJS.Signals | null } | undefined
   const waiters = new Set<() => void>()
+
+  const currentStdoutBytes = (): Buffer => Buffer.concat(outChunks)
+  const currentStdout = (): string => currentStdoutBytes().toString("utf8")
+  const currentStderr = (): string => Buffer.concat(errChunks).toString("utf8")
 
   const notify = (): void => {
     for (const waiter of waiters) {
@@ -71,12 +77,12 @@ const spawnLogsCli = (
   }
 
   child.stdout?.on("data", (chunk) => {
-    out += Buffer.from(chunk).toString("utf8")
+    outChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
     notify()
   })
 
   child.stderr?.on("data", (chunk) => {
-    err += Buffer.from(chunk).toString("utf8")
+    errChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
     notify()
   })
 
@@ -96,19 +102,19 @@ const spawnLogsCli = (
     })
   })
 
-  const waitForOutput = async (predicate: (output: string) => boolean, timeoutMs = 15_000): Promise<void> => {
-    if (predicate(out)) {
+  const waitForBytes = async (predicate: (bytes: Buffer) => boolean, timeoutMs = 15_000): Promise<void> => {
+    if (predicate(currentStdoutBytes())) {
       return
     }
 
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         waiters.delete(check)
-        reject(new Error(`Timed out waiting for logs output.\nstdout:\n${out}\nstderr:\n${err}`))
+        reject(new Error(`Timed out waiting for logs output.\nstdout:\n${currentStdout()}\nstderr:\n${currentStderr()}`))
       }, timeoutMs)
 
       const check = (): void => {
-        if (predicate(out)) {
+        if (predicate(currentStdoutBytes())) {
           clearTimeout(timer)
           waiters.delete(check)
           resolve()
@@ -118,13 +124,17 @@ const spawnLogsCli = (
         if (closed) {
           clearTimeout(timer)
           waiters.delete(check)
-          reject(new Error(`logs exited before expected output (code=${exitResult?.code}, signal=${exitResult?.signal}).\nstdout:\n${out}\nstderr:\n${err}`))
+          reject(new Error(`logs exited before expected output (code=${exitResult?.code}, signal=${exitResult?.signal}).\nstdout:\n${currentStdout()}\nstderr:\n${currentStderr()}`))
         }
       }
 
       waiters.add(check)
       check()
     })
+  }
+
+  const waitForOutput = async (predicate: (output: string) => boolean, timeoutMs = 15_000): Promise<void> => {
+    await waitForBytes((bytes) => predicate(bytes.toString("utf8")), timeoutMs)
   }
 
   const waitForExit = async (timeoutMs = 15_000): Promise<{ code: number | null; signal: NodeJS.Signals | null }> => {
@@ -134,7 +144,7 @@ const spawnLogsCli = (
 
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new Error(`Timed out waiting for logs exit.\nstdout:\n${out}\nstderr:\n${err}`))
+        reject(new Error(`Timed out waiting for logs exit.\nstdout:\n${currentStdout()}\nstderr:\n${currentStderr()}`))
       }, timeoutMs)
 
       exitPromise.then((result) => {
@@ -166,10 +176,12 @@ const spawnLogsCli = (
 
   return {
     child,
-    stdout: () => out,
-    stderr: () => err,
+    stdout: currentStdout,
+    stdoutBytes: currentStdoutBytes,
+    stderr: currentStderr,
     exited: () => closed,
     waitForOutput,
+    waitForBytes,
     waitForExit,
     stop,
   }
@@ -206,19 +218,35 @@ test("logs prints the last ten lines of today's log and follows appended lines",
   }
 })
 
-test("logs delivers consecutive immediate appends without extra wakeup writes and preserves CRLF and UTF-8 across chunk boundaries", { timeout: 30_000 }, async (t) => {
+test("logs delivers consecutive immediate appends without extra wakeup writes and preserves CRLF and multibyte UTF-8 across the 64 KiB boundary", { timeout: 30_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-immediate-"))
   const logFile = todayLogPath(home)
   await fs.mkdir(path.dirname(logFile), { recursive: true })
 
-  // Exceed 64 KiB across the final ten lines so both reverse scanning and initial streaming cross
-  // chunk boundaries while preserving exact CRLF and UTF-8 bytes.
+  // Place a 3-byte UTF-8 character across byte offset 65536 of the emitted last ten lines so both
+  // reverse scanning and 64 KiB chunk streaming split its bytes without corrupting raw output.
   const padding = "a".repeat(7_000)
-  const initialLines = Array.from(
-    { length: 12 },
-    (_, index) => `2026-12-06T00:00:${String(index).padStart(2, "0")}.000Z info chunk-${index + 1} ${padding}`,
+  const earlierLines = [
+    "2026-12-06T00:00:00.000Z info skipped-1",
+    "2026-12-06T00:00:01.000Z info skipped-2",
+  ]
+  const middleLines = Array.from(
+    { length: 9 },
+    (_, index) => `2026-12-06T00:00:${String(index + 2).padStart(2, "0")}.000Z info chunk-${index + 3} ${padding}`,
   )
+  const straddleChar = "日"
+  const straddleBytes = Buffer.from(straddleChar, "utf8")
+  const emittedPrefix = `${middleLines.join("\r\n")}\r\n`
+  const line12Header = "2026-12-06T00:00:11.000Z info chunk-12 "
+  const boundaryPadLength = 65_535 - Buffer.byteLength(emittedPrefix, "utf8") - Buffer.byteLength(line12Header, "utf8")
+  assert.ok(boundaryPadLength > 0)
+
+  const line12 = `${line12Header}${"b".repeat(boundaryPadLength)}${straddleChar}-tail`
+  const initialLines = [...earlierLines, ...middleLines, line12]
   await fs.writeFile(logFile, `${initialLines.join("\r\n")}\r\n`, "utf8")
+
+  let expectedBytes = Buffer.from(`${initialLines.slice(-10).join("\r\n")}\r\n`, "utf8")
+  assert.deepEqual(expectedBytes.subarray(65_535, 65_538), straddleBytes)
 
   const follower = spawnLogsCli(home)
   t.after(async () => {
@@ -226,9 +254,8 @@ test("logs delivers consecutive immediate appends without extra wakeup writes an
     await fs.rm(home, { recursive: true, force: true })
   })
 
-  let expectedRaw = `${initialLines.slice(-10).join("\r\n")}\r\n`
-  await follower.waitForOutput((output) => output.length >= expectedRaw.length)
-  assert.equal(follower.stdout(), expectedRaw)
+  await follower.waitForBytes((bytes) => bytes.length >= expectedBytes.length)
+  assert.deepEqual(follower.stdoutBytes(), expectedBytes)
 
   const appendLines = [
     "2026-12-06T00:01:01.000Z info immediate-1",
@@ -239,12 +266,55 @@ test("logs delivers consecutive immediate appends without extra wakeup writes an
   ]
 
   for (const line of appendLines) {
-    const chunk = `${line}\r\n`
-    expectedRaw += chunk
-    await fs.appendFile(logFile, chunk, "utf8")
-    await follower.waitForOutput((output) => output.length >= expectedRaw.length, 5_000)
-    assert.equal(follower.stdout(), expectedRaw)
+    const chunk = Buffer.from(`${line}\r\n`, "utf8")
+    expectedBytes = Buffer.concat([expectedBytes, chunk])
+    await fs.appendFile(logFile, chunk)
+    await follower.waitForBytes((bytes) => bytes.length >= expectedBytes.length, 5_000)
+    assert.deepEqual(follower.stdoutBytes(), expectedBytes)
   }
+
+  assert.equal(follower.stderr(), "")
+
+  if (process.platform !== "win32") {
+    const exit = await follower.stop("SIGINT")
+    assert.equal(exit.code, 0)
+    assert.equal(exit.signal, null)
+  }
+})
+
+test("logs tails an unterminated 12th line from the 3rd line and streams immediate continuation bytes without inserting a newline", { timeout: 30_000 }, async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-unterminated-"))
+  const logFile = todayLogPath(home)
+  await fs.mkdir(path.dirname(logFile), { recursive: true })
+
+  const initialLines = Array.from(
+    { length: 12 },
+    (_, index) => `2026-12-06T00:02:${String(index).padStart(2, "0")}.000Z info partial-${index + 1}`,
+  )
+  await fs.writeFile(logFile, initialLines.join("\n"), "utf8")
+
+  let expectedBytes = Buffer.from(initialLines.slice(2).join("\n"), "utf8")
+
+  const follower = spawnLogsCli(home)
+  t.after(async () => {
+    await follower.stop("SIGTERM")
+    await fs.rm(home, { recursive: true, force: true })
+  })
+
+  await follower.waitForBytes((bytes) => bytes.length >= expectedBytes.length)
+  assert.deepEqual(follower.stdoutBytes(), expectedBytes)
+
+  const continuation = Buffer.from("-continued 日志\n", "utf8")
+  expectedBytes = Buffer.concat([expectedBytes, continuation])
+  await fs.appendFile(logFile, continuation)
+  await follower.waitForBytes((bytes) => bytes.length >= expectedBytes.length, 5_000)
+  assert.deepEqual(follower.stdoutBytes(), expectedBytes)
+
+  const nextLine = Buffer.from("2026-12-06T00:02:13.000Z info line-13\n", "utf8")
+  expectedBytes = Buffer.concat([expectedBytes, nextLine])
+  await fs.appendFile(logFile, nextLine)
+  await follower.waitForBytes((bytes) => bytes.length >= expectedBytes.length, 5_000)
+  assert.deepEqual(follower.stdoutBytes(), expectedBytes)
 
   assert.equal(follower.stderr(), "")
 
