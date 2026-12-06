@@ -61,7 +61,7 @@ const seedTodayLog = async (content = "initial\n", date = new Date()): Promise<s
   return logPath
 }
 
-test("buildFollowerInvocation uses native tail on POSIX and env-fed PowerShell on Windows", () => {
+test("buildFollowerInvocation uses native tail on POSIX and an env-fed FileStream PowerShell follower on Windows", () => {
   const posixPath = "/tmp/-weird/copilot-relay.2026-12-06.log"
   const posix = buildFollowerInvocation(posixPath, "linux")
   assert.equal(posix.command, "tail")
@@ -75,6 +75,24 @@ test("buildFollowerInvocation uses native tail on POSIX and env-fed PowerShell o
   assert.equal(win.args.join(" ").includes(winPath), false)
   assert.equal(win.env?.[windowsLogPathEnvVar], winPath)
   assert.equal(win.env?.PATH, "C:\\Windows")
+
+  // Windows follower must stream raw bytes from one shared FileStream cursor rather than
+  // Get-Content -Tail -Wait, preserving CRLF/UTF-8 bytes and never creating the file.
+  assert.equal(windowsFollowerScript.includes("Get-Content"), false)
+  assert.equal(windowsFollowerScript.includes("StreamWriter"), false)
+  assert.equal(windowsFollowerScript.includes('"'), false)
+  assert.match(windowsFollowerScript, /System\.IO\.FileStream/)
+  assert.match(windowsFollowerScript, /\$env:COPILOT_RELAY_LOG_PATH/)
+  assert.match(windowsFollowerScript, /\[System\.IO\.FileMode\]::Open\b/)
+  assert.match(windowsFollowerScript, /\[System\.IO\.FileAccess\]::Read\b/)
+  assert.match(windowsFollowerScript, /\[System\.IO\.FileShare\]::ReadWrite/)
+  assert.match(windowsFollowerScript, /\[System\.IO\.FileShare\]::Delete/)
+  assert.match(windowsFollowerScript, /\[Console\]::OpenStandardOutput\(\)/)
+  assert.match(windowsFollowerScript, /\$stream\.Length/)
+  assert.match(windowsFollowerScript, /\$stream\.Position/)
+  assert.match(windowsFollowerScript, /\$stream\.Read\(/)
+  assert.match(windowsFollowerScript, /\$stdout\.Write\(/)
+  assert.match(windowsFollowerScript, /\$stdout\.Flush\(\)/)
 })
 
 test("validateLogFile rejects missing files and directories without creating anything", async () => {
