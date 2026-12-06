@@ -1,11 +1,363 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { normalizeResponsesToolSchema } from "../../src/copilot/tool-schema"
+import { normalizeGeminiChatTools, normalizeResponsesToolSchema } from "../../src/copilot/tool-schema"
+import type { Tool } from "../../src/copilot/types"
 import {
   artifactFieldPattern,
   artifactToolSchema,
 } from "../fixtures/artifact-tool"
+
+test("Gemini preserves ordinary schemas, conflicting item constraints, and keyword-shaped literal data", () => {
+  const literal = { type: "array", items: { type: "string" }, enum: ["a"] }
+  const parameters = { type: "object", properties: {
+    example: { type: "object", default: literal, examples: [literal] },
+    constrained: { ...literal, items: { type: "string", enum: ["b"] } },
+    mixed: { ...literal, enum: ["a", ["b"]] },
+    union: { type: ["object", "null"], anyOf: [{ const: null }], not: { const: null } },
+  } }
+  const tools: Tool[] = [{ type: "function", function: { name: "keep", parameters } }]
+  assert.equal(normalizeGeminiChatTools(tools), tools)
+
+  const choices = { ...literal, description: "Ordered colors.", enum: [["red", "blue"]] }
+  const colorTool: Tool = { type: "function", function: { name: "choose", parameters: { properties: { choices } } } }
+  const original = structuredClone(colorTool)
+  const result = normalizeGeminiChatTools([...tools, colorTool])
+  assert.equal(result[0], tools[0])
+  assert.deepEqual(result[1]!.function.parameters, { properties: { choices: {
+    type: "array", items: literal.items, description: 'Ordered colors.\n\n{enum: [["red","blue"]]}',
+  } } })
+  assert.deepEqual(colorTool, original)
+  assert.equal(normalizeGeminiChatTools(result), result)
+})
+
+test("Gemini preserves the only oneOf branch that accepts an empty array", () => {
+  const parameters = { type: "object", properties: { values: { oneOf: [
+    { type: "array", items: { type: "integer" }, enum: [[1]] },
+    { type: "array", maxItems: 0 },
+  ] } } }
+  const tools: Tool[] = [{ type: "function", function: { name: "choose", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+  // For [] both array types and maxItems: 0 pass, and there are no items to check.
+  // Only the first branch's whole-array enum rules it out. oneOf needs exactly one match.
+  const matchingBranches = (schema: typeof parameters) => schema.properties.values.oneOf.filter((arm) =>
+    arm.enum === undefined || arm.enum.some((choice) => choice.length === 0)).length
+  assert.equal(matchingBranches(parameters), 1)
+  assert.equal(matchingBranches(wire), 1, "[] must still match exactly one branch")
+})
+
+test("Gemini preserves an integer accepted through a sibling reference", () => {
+  const parameters = { type: "object", properties: {
+    a: { type: "array", items: { type: "integer" }, enum: [1, 2] },
+    n: { $ref: "#/properties/a/items" },
+  } }
+  const tools: Tool[] = [{ type: "function", function: { name: "choose", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+  // With a omitted, {n: 3} is constrained only by n's reference, not by a's enum.
+  const argument = { n: 3 }
+  const acceptsN = (schema: typeof parameters) => {
+    assert.equal(schema.properties.n.$ref, "#/properties/a/items")
+    const target: { type: string; enum?: number[] } = schema.properties.a.items
+    assert.equal(target.type, "integer")
+    return target.enum === undefined || target.enum.includes(argument.n)
+  }
+
+  assert.equal(acceptsN(parameters), true)
+  assert.equal(acceptsN(wire), true, "{n: 3} must still be accepted when a is absent")
+})
+
+test("Gemini preserves bounded contains and excluded predicates while still adapting safe siblings", () => {
+  const rows = {
+    type: "array",
+    contains: { type: "array", items: { type: "integer" }, enum: [[1]] },
+    minContains: 0,
+    maxContains: 1,
+  }
+  const notSchema = { not: { type: "array", items: { type: "integer" }, enum: [[1]] } }
+  const conditional = {
+    if: { type: "array", items: { type: "integer" }, enum: [[1]] },
+    then: { maxItems: 1 },
+  }
+  const color = { type: "array", items: { type: "integer" }, enum: [1, 2] }
+  const parameters = {
+    type: "object",
+    required: ["rows"],
+    properties: { rows, notSchema, conditional, color },
+  }
+  const tools: Tool[] = [{ type: "function", function: { name: "filter", parameters } }]
+  const normalized = normalizeGeminiChatTools(tools)
+  const wire = normalized[0]!.function.parameters as typeof parameters
+
+  assert.equal(wire.properties.rows, rows)
+  assert.equal(wire.properties.notSchema, notSchema)
+  assert.equal(wire.properties.conditional, conditional)
+  assert.deepEqual(wire.properties.color, { type: "array", items: { type: "integer", enum: [1, 2] } })
+  assert.equal(normalizeGeminiChatTools(normalized), normalized)
+})
+
+test("Gemini traverses only positive structural keywords and skips excluded containers without skipping siblings", () => {
+  const arrayEnum = () => ({ type: "array", items: { type: "integer" }, enum: [1, 2] })
+  const adapted = { type: "array", items: { type: "integer", enum: [1, 2] } }
+
+  for (const keyword of ["properties", "patternProperties"]) {
+    const tool: Tool = { type: "function", function: { name: "pos_map", parameters: { [keyword]: { v: arrayEnum() } } } }
+    const wire = normalizeGeminiChatTools([tool])[0]!.function.parameters as Record<string, Record<string, unknown>>
+    assert.deepEqual(wire[keyword]!.v, adapted, keyword)
+  }
+
+  for (const keyword of ["additionalProperties", "items", "additionalItems"]) {
+    const tool: Tool = { type: "function", function: { name: "pos_nested", parameters: { [keyword]: arrayEnum() } } }
+    const wire = normalizeGeminiChatTools([tool])[0]!.function.parameters as Record<string, unknown>
+    assert.deepEqual(wire[keyword], adapted, keyword)
+  }
+
+  for (const keyword of ["prefixItems", "allOf", "anyOf"]) {
+    const tool: Tool = { type: "function", function: { name: "pos_list", parameters: { [keyword]: [arrayEnum()] } } }
+    const wire = normalizeGeminiChatTools([tool])[0]!.function.parameters as Record<string, unknown[]>
+    assert.deepEqual(wire[keyword]![0], adapted, keyword)
+  }
+
+  // Draft-07 tuple `items` arrays are preserved verbatim without loosening positional elements.
+  const tupleList = [{ type: "array", enum: [[1]] }]
+  const tupleTool: Tool = {
+    type: "function",
+    function: { name: "tuple_keep", parameters: { type: "object", properties: { tuple: { type: "array", items: tupleList }, ok: arrayEnum() } } },
+  }
+  const tupleWire = normalizeGeminiChatTools([tupleTool])[0]!.function.parameters as {
+    properties: { tuple: { items: unknown }; ok: unknown }
+  }
+  assert.equal(tupleWire.properties.tuple.items, tupleList)
+  assert.deepEqual(tupleWire.properties.ok, adapted)
+
+  for (const keyword of ["$defs", "definitions", "dependencies", "dependentSchemas"]) {
+    const kept = { v: arrayEnum() }
+    const tool: Tool = {
+      type: "function",
+      function: { name: "skip_map", parameters: { [keyword]: kept, properties: { ok: arrayEnum() } } },
+    }
+    const wire = normalizeGeminiChatTools([tool])[0]!.function.parameters as Record<string, unknown>
+    assert.equal(wire[keyword], kept, keyword)
+    assert.deepEqual((wire.properties as Record<string, unknown>).ok, adapted, keyword)
+  }
+
+  for (const keyword of [
+    "contains",
+    "contentSchema",
+    "else",
+    "if",
+    "not",
+    "oneOf",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+  ]) {
+    const kept = keyword === "oneOf" ? [arrayEnum()] : arrayEnum()
+    const tool: Tool = {
+      type: "function",
+      function: { name: "skip_nested", parameters: { [keyword]: kept, properties: { ok: arrayEnum() } } },
+    }
+    const wire = normalizeGeminiChatTools([tool])[0]!.function.parameters as Record<string, unknown>
+    assert.equal(wire[keyword], kept, keyword)
+    assert.deepEqual((wire.properties as Record<string, unknown>).ok, adapted, keyword)
+  }
+})
+
+test("Gemini skips an entire tool declaration when any schema-bearing keyword holds a real reference, ignoring map keys and literal data", () => {
+  const arrayEnum = { type: "array", items: { type: "integer" }, enum: [1, 2] }
+
+  for (const refKeyword of ["$ref", "$dynamicRef", "$recursiveRef"]) {
+    const refNode = { [refKeyword]: "#target" }
+
+    for (const mapKeyword of ["$defs", "definitions", "dependencies", "dependentSchemas", "patternProperties", "properties"]) {
+      const parameters = mapKeyword === "properties"
+        ? { properties: { target: refNode, ok: arrayEnum } }
+        : { [mapKeyword]: { target: refNode }, properties: { ok: arrayEnum } }
+      const tools: Tool[] = [{
+        type: "function",
+        function: { name: "ref_map", parameters },
+      }]
+      assert.equal(normalizeGeminiChatTools(tools), tools, `${refKeyword} under ${mapKeyword}`)
+    }
+
+    for (const nestedKeyword of [
+      "additionalItems",
+      "additionalProperties",
+      "allOf",
+      "anyOf",
+      "contains",
+      "contentSchema",
+      "else",
+      "if",
+      "items",
+      "not",
+      "oneOf",
+      "prefixItems",
+      "propertyNames",
+      "then",
+      "unevaluatedItems",
+      "unevaluatedProperties",
+    ]) {
+      const nestedValue = ["allOf", "anyOf", "oneOf", "prefixItems"].includes(nestedKeyword) ? [refNode] : refNode
+      const tools: Tool[] = [{
+        type: "function",
+        function: { name: "ref_nested", parameters: { [nestedKeyword]: nestedValue, properties: { ok: arrayEnum } } },
+      }]
+      assert.equal(normalizeGeminiChatTools(tools), tools, `${refKeyword} under ${nestedKeyword}`)
+    }
+  }
+
+  // Deeply nested reference (allOf -> not -> $ref) still blocks sibling adaptation across the declaration.
+  const deepRefTools: Tool[] = [{
+    type: "function",
+    function: {
+      name: "deep_ref",
+      parameters: {
+        allOf: [{ not: { $ref: "#/properties/ok/items" } }],
+        properties: { ok: arrayEnum },
+      },
+    },
+  }]
+  assert.equal(normalizeGeminiChatTools(deepRefTools), deepRefTools)
+
+  // Ordinary property names, string-array dependencies, literal data, inherited refs, and non-string refs are not schema references.
+  const literal = { $ref: "#/properties/ok/items", $dynamicRef: "#a", $recursiveRef: "#" }
+  const parameters = {
+    type: "object",
+    properties: {
+      $ref: { type: "string" },
+      $dynamicRef: { type: "string" },
+      $recursiveRef: { type: "string" },
+      ok: arrayEnum,
+    },
+    dependencies: { ok: ["$ref"] },
+    default: literal,
+    const: literal,
+    enum: [literal],
+    examples: [literal],
+    "x-metadata": literal,
+  }
+  const tools: Tool[] = [{ type: "function", function: { name: "literal_ref", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+  assert.deepEqual(wire.properties.ok, { type: "array", items: { type: "integer", enum: [1, 2] } })
+
+  const inheritedRefParams = Object.assign(Object.create({ $ref: "#/properties/ok/items" }), {
+    type: "object",
+    properties: { ok: arrayEnum },
+  }) as Record<string, unknown>
+  const inheritedWire = normalizeGeminiChatTools([
+    { type: "function", function: { name: "inherited_ref", parameters: inheritedRefParams } },
+  ])[0]!.function.parameters as { properties: { ok: unknown } }
+  assert.deepEqual(inheritedWire.properties.ok, { type: "array", items: { type: "integer", enum: [1, 2] } })
+
+  const nonStringRefParams = {
+    type: "object",
+    $ref: 123,
+    $dynamicRef: null,
+    $recursiveRef: { target: "#/properties/ok/items" },
+    properties: { ok: arrayEnum },
+  }
+  const nonStringWire = normalizeGeminiChatTools([
+    { type: "function", function: { name: "non_string_ref", parameters: nonStringRefParams } },
+  ])[0]!.function.parameters as { properties: { ok: unknown } }
+  assert.deepEqual(nonStringWire.properties.ok, { type: "array", items: { type: "integer", enum: [1, 2] } })
+})
+
+test("Gemini handles vacuous anyOf on adapted arrays and leaves declined or non-vacuous anyOf unchanged", () => {
+  for (const anyOf of [[{}], [true], [{}, true]]) {
+    const parameters = {
+      type: "object",
+      properties: {
+        ids: { type: ["array", "null"], items: { type: "integer" }, enum: [1, 2], anyOf },
+      },
+    }
+    const tools: Tool[] = [{ type: "function", function: { name: "vacuous", parameters } }]
+    const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as Record<string, Record<string, Record<string, unknown>>>
+    assert.deepEqual(wire.properties!.ids, {
+      type: "array",
+      items: { type: "integer", enum: [1, 2] },
+      description: '{type: ["array","null"]}',
+    })
+    assert.equal(Object.hasOwn(wire.properties!.ids!, "anyOf"), false)
+  }
+
+  // When array adaptation declines (conflicting item const), the node and its vacuous anyOf stay identical.
+  const declinedNode = { type: "array", items: { type: "integer", const: 3 }, enum: [1, 2], anyOf: [{}] }
+  const emptyAnyOf = { type: "array", items: { type: "integer" }, enum: [1, 2], anyOf: [] }
+  const annotatingAnyOf = { type: "array", items: { type: "integer" }, enum: [1, 2], anyOf: [{}, { properties: { x: {} } }] }
+  const keepTools: Tool[] = [{
+    type: "function",
+    function: { name: "keep_anyof", parameters: { type: "object", properties: { declinedNode, emptyAnyOf, annotatingAnyOf } } },
+  }]
+  assert.equal(normalizeGeminiChatTools(keepTools), keepTools)
+})
+
+test("Gemini supports whole-array enums with absent, non-record, or nested items and typed object unions", () => {
+  const absentItems = { type: "array", enum: [["red", "blue"]] }
+  const nullableAbsent = { type: ["array", "null"], enum: [[1, 2]] }
+  const falseItems = { type: "array", items: false, enum: [[]] }
+  const tupleItemsList = [{ type: "array", enum: [[1]] }]
+  const tupleItems = { type: "array", items: tupleItemsList, enum: [[[1]]] }
+  const nestedArrays = {
+    type: "array",
+    enum: [[[1]]],
+    items: { type: "array", items: { type: "integer" }, enum: [[1]] },
+  }
+  const typedArmLeft = { type: "object", properties: { kind: { const: "left" } } }
+  const typedArmRight = { type: "object", properties: { kind: { const: "right" } }, required: ["kind"] }
+  const typedUnion = {
+    type: ["object", "null"],
+    required: ["kind"],
+    anyOf: [typedArmLeft, typedArmRight],
+  }
+  const typedUnionNoOuterRequired = {
+    type: "object",
+    anyOf: [typedArmLeft, typedArmRight],
+  }
+  const tools: Tool[] = [{
+    type: "function",
+    function: {
+      name: "shapes",
+      parameters: {
+        type: "object",
+        properties: { absentItems, nullableAbsent, falseItems, tupleItems, nestedArrays, typedUnion, typedUnionNoOuterRequired },
+      },
+    },
+  }]
+  const original = structuredClone(tools)
+  const first = normalizeGeminiChatTools(tools)
+  const props = first[0]!.function.parameters.properties as Record<string, Record<string, unknown>>
+
+  assert.deepEqual(props.absentItems, { type: "array", description: '{enum: [["red","blue"]]}' })
+  assert.equal(Object.hasOwn(props.absentItems!, "items"), false)
+  assert.deepEqual(props.nullableAbsent, { type: "array", description: '{enum: [[1,2]], type: ["array","null"]}' })
+  assert.equal(Object.hasOwn(props.nullableAbsent!, "items"), false)
+  assert.deepEqual(props.falseItems, { type: "array", items: false, description: "{enum: [[]]}" })
+  assert.deepEqual(props.tupleItems, { type: "array", items: tupleItemsList, description: "{enum: [[[1]]]}" })
+  assert.equal(props.tupleItems!.items, tupleItemsList)
+  assert.deepEqual(props.nestedArrays, {
+    type: "array",
+    items: { type: "array", items: { type: "integer" }, description: "{enum: [[1]]}" },
+    description: "{enum: [[[1]]]}",
+  })
+  assert.deepEqual(props.typedUnion, {
+    anyOf: [
+      { type: "object", properties: { kind: { const: "left" } }, required: ["kind"] },
+      typedArmRight,
+    ],
+  })
+  assert.equal((props.typedUnion!.anyOf as unknown[])[1], typedArmRight)
+  assert.equal((props.typedUnionNoOuterRequired!.anyOf as unknown[])[0], typedArmLeft)
+  assert.equal((props.typedUnionNoOuterRequired!.anyOf as unknown[])[1], typedArmRight)
+  assert.deepEqual(tools, original)
+  assert.equal(normalizeGeminiChatTools(first), first)
+
+  // Responses normalization preserves its existing recursive nested-array traversal.
+  assert.deepEqual(
+    normalizeResponsesToolSchema({ anyOf: [[{ type: "string", pattern: "(?=a)" }]] }),
+    { anyOf: [[{ type: "string" }]] },
+  )
+})
 
 test("omits rejected Artifact patterns without changing other constraints or the input", () => {
   const original = structuredClone(artifactToolSchema)
