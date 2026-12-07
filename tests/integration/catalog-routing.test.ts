@@ -1414,6 +1414,16 @@ for (const native of [true, false]) {
       assert.equal(shaped, plain)
       // Native forwards the format to the provider, so counting does not judge it.
       assert.equal(await count({ output_config: { format: { type: "xml" } } }), plain)
+
+      // A malformed output_config is still rejected, as native inference rejects it.
+      for (const output_config of [[], "low", 3]) {
+        const response = await createServer(config).fetch(new Request("http://localhost/v1/messages/count_tokens", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: id, max_tokens: 16, messages: [{ role: "user", content: "Count this." }], output_config }),
+        }))
+        assert.equal(response.status, 400, JSON.stringify(output_config))
+      }
     } else {
       assert.ok(shaped > plain + JSON.stringify(outputSchema).length / 8, `${shaped} vs ${plain}`)
     }

@@ -62,6 +62,17 @@ import {
   validateNativeModelEffort,
 } from "~/copilot/native"
 
+// The native count's copy of output_config: the same value with format removed when it is a plain
+// object, and the value itself otherwise.
+const withoutOutputFormat = (outputConfig: ClaudeMessagesPayload["output_config"]): ClaudeMessagesPayload["output_config"] => {
+  if (typeof outputConfig !== "object" || outputConfig === null || Array.isArray(outputConfig) || !("format" in outputConfig)) {
+    return outputConfig
+  }
+
+  const { format: _format, ...rest } = outputConfig
+  return rest
+}
+
 export const claudeRoutes = new Hono<ProxyEnv>()
 
 const createTokenCountModel = (modelId: string, tokenizer = "o200k_base"): TokenizerModel => ({
@@ -765,8 +776,9 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
       nativeRoute ?
         {
           ...claudePayload,
-          // The native route forwards output_config as is; its format adds no message to count.
-          output_config: claudePayload.output_config ? { ...claudePayload.output_config, format: undefined } : claudePayload.output_config,
+          // The native route forwards output_config as is; its format adds no message to count. Only a
+          // plain object loses it, so any other shape is still judged as the request would be.
+          output_config: withoutOutputFormat(claudePayload.output_config),
           // Controls affect native execution, not local advisory token counting.
           // Copy only system messages; real Messages requests retain their controls.
           messages: claudePayload.messages.map((message) => {
