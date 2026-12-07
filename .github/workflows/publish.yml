@@ -290,7 +290,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VALIDATED_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
+          # The notes are rendered from the tag; it must still name the commit the assets were built from.
+          tagged="$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")"
+          test "$tagged" = "$VALIDATED_COMMIT" \
+            || { printf '%s\n' "Tag ${RELEASE_TAG} moved after validation; refusing." >&2; exit 1; }
           mkdir release
           cp candidates/npm/* release/
           tag="${RELEASE_TAG}"

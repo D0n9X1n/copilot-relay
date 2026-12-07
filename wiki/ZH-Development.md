@@ -163,11 +163,11 @@ gh pr checks <N>                          # 先确认所有腿都是绿的
 gh pr merge <N> --merge --delete-branch
 git checkout main && git pull --ff-only
 npm version X.Y.Z --no-git-tag-version
-npm run typecheck && npm test && npm run build   # 在即将打 tag 的那棵树上
 git checkout -b release/vX.Y.Z && git commit -am "Release vX.Y.Z"   # 和其他变更一样走 release PR
 gh pr checks <release-PR> && gh pr merge <release-PR> --merge --delete-branch
-git checkout main && git pull --ff-only
 sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # 下面每一步都用同一个 SHA
+git fetch origin && git checkout --detach "$sha"
+npm ci && npm run typecheck && npm test && npm run build   # 在即将打 tag 的那棵树上
 gh run list --commit "$sha" --workflow CI   # main CI 必须在这个提交上通过
 python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # 先读发布说明
 gh issue list --state open && gh pr list --state open   # 两者都必须为空

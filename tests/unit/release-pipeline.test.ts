@@ -531,6 +531,7 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       FIXTURE_GUARD: path.join(work, "guard-active"), GITHUB_OUTPUT: path.join(work, "outputs"),
       GITHUB_REPOSITORY: "owner/copilot-relay", GITHUB_REPOSITORY_OWNER: "OwNeR",
       RELEASE_TAG: tag, VERSION: version, OWNER: "owner", CHECKED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
+      VALIDATED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
     })
     for (const program of ["npm", "gh", "git", "python3", "node"]) {
       const command = program === "node" ? 'exec "$FIXTURE_NODE" "$@"'
@@ -830,6 +831,14 @@ for (const [label, release, command] of [
     assert.ok(call.args.includes("--prerelease"), "an RC tag must be a GitHub prerelease")
   })
 }
+
+test("offline GitHub release refuses a tag that moved after validation, before rendering or uploading", async () => {
+  const result = await offlineWorkflow("github-release", { release: "missing", checkedCommit: "b".repeat(40) })
+
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /moved after validation; refusing/)
+  assert.ok(result.operations.every(op => op.program === "git"), "no notes, lookup or upload after a moved tag")
+})
 
 test("offline GitHub release non-404 lookup fails without uploads, creates or edits", async () => {
   const result = await offlineWorkflow("github-release", { release: "unavailable" })
