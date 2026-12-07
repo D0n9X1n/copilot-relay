@@ -62,7 +62,7 @@ thinkEffort: max
 upstreamTimeoutSeconds: 180
 youngGenerationMiB: 4
 webSearchBackend:
-claudeUpstreamApi: chat-completions
+claudeUpstreamApi: auto
 models:
   - gpt-6.2-astra
   - claude-opus-5.5
@@ -83,7 +83,7 @@ models:
 | `upstreamTimeoutSeconds` | Max seconds one Claude request can wait for upstream Copilot calls. Default: `180`; `0` disables the relay deadline. |
 | `youngGenerationMiB` | Size in MiB of each of V8's two young generation semi-spaces, from `0` to `64`. Default: `4`, which keeps resident memory down for a few milliseconds of extra garbage collection on large requests. `0` keeps Node's own sizing. Requires restart; applied on macOS and Linux with Node 26.1 or later. See [Memory: young generation size](#memory-young-generation-size). |
 | `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses the first compatible selected Responses model. An explicit backend takes precedence. |
-| `claudeUpstreamApi` | Claude upstream protocol: `chat-completions` (default), `auto`, or `messages`. Does not change non-Claude routing. |
+| `claudeUpstreamApi` | Claude upstream protocol: `auto` (default), `messages`, or `chat-completions`. Does not change non-Claude routing. |
 | `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The first is the default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
 
 ## Choose Claude's upstream protocol
@@ -93,8 +93,8 @@ upstream ID starting with `claude-`, `claudeUpstreamApi` then chooses:
 
 | Value | Behavior |
 | --- | --- |
-| `chat-completions` | Default. Keep the translated Copilot `/chat/completions` path. |
-| `auto` | Use native `/v1/messages` only when the current provider's cached model catalog advertises that endpoint; otherwise use the translated path. |
+| `chat-completions` | Keep the translated Copilot `/chat/completions` path. |
+| `auto` | Default. Use native `/v1/messages` when the current provider's cached model catalog advertises that endpoint; otherwise use the translated route the catalog advertises (`/chat/completions` or `/responses`). |
 | `messages` | Force native `/v1/messages` for Claude models, even without an advertised capability. Upstream rejection remains an error. |
 
 Non-Claude models use catalog-driven chat/Responses selection in every mode.
@@ -117,15 +117,16 @@ refusals and partially delivered streams never trigger an API switch.
 
 Native transport preserves signed thinking, cache markers, in-place system roles
 and controls; it does not silently retry a refusal or failure through another API.
-`chat-completions` remains the shipped default. A bounded 2026-09-30 matched
-synthetic trial at `low` effort measured warm token-weighted cache reads of
-99.8384% for chat and 99.7980% for native (about 0.04 percentage points apart).
-A second, counterbalanced native-first trial stopped on its cold-turn refusal;
-the completed trial does not establish broad non-regression or billing-cost
-equivalence. These were isolated checks, not validation of the current production
-relay; port 4142 was untouched. Methods and usage counts are in
-[Internals](EN-Internals.md). Reasoning flattening is still not proven to have
-caused the historical refusal.
+`auto` is the shipped default. A matched 2026-12-07 benchmark ran the same
+three-session Claude Code workload on `claude-opus-5.5` through two isolated relays
+that differed only in this key, two rounds with alternating route order. Native read
+94.78% of prompt tokens from cache against 94.11% for chat, used 28% fewer prompt
+tokens for the same results (359,264 against 498,810, because Claude Code batched
+tool calls into fewer turns), and neither route refused. Native also honors
+structured output (`output_config.format`), which the translated route drops. Billing
+equivalence is still unmeasured: native reports cache writes (18,487), chat reports
+none. An existing install keeps its saved value; set `auto` to switch. Methods are in
+[Internals](EN-Internals.md).
 
 Native bridge-managed WebSearch supports automatic selection only. With WebSearch
 advertised, `any` or an explicitly forced search returns HTTP 400 JSON before
@@ -286,7 +287,7 @@ authentication, or discovery failure; `2` any other non-pass result or no models
 
 ### Switching models within a conversation
 
-For example, `claude-opus-5.5` uses Chat Completions under the default Claude policy, while a selected GPT model that only advertises Responses uses Responses. A new request selects its destination from the current model
+For example, `claude-opus-5.5` uses native Messages under the default Claude policy, while a selected GPT model that only advertises Responses uses Responses. A new request selects its destination from the current model
 selector and resolves effort from that request's fields and history. An admitted
 request keeps its routing and effort snapshot even if configuration changes
 while its response or WebSearch passes are in flight.

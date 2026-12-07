@@ -183,10 +183,9 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
         assert.equal((await rejected.json() as { error: { type: string } }).error.type, "invalid_request_error")
       }
 
-      for (const mode of [undefined, "chat-completions"] as const) {
-        config.claudeUpstreamApi = mode
-        assert.equal((await post(payload)).status, 400)
-      }
+      // The translated chat route rejects system controls beyond effort.
+      config.claudeUpstreamApi = "chat-completions"
+      assert.equal((await post(payload)).status, 400)
 
       config.claudeUpstreamApi = claudeUpstreamApi
       assert.equal((await post({ ...payload, model: "sonnet" })).status, 400)

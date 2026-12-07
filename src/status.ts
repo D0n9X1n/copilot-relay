@@ -85,7 +85,7 @@ export const toStatusConfig = (config: AppConfig): StatusConfig => ({
   copilotBaseUrl: formatUrlForDisplay(config.copilotBaseUrl),
   upstreamProxy: config.upstreamProxy === undefined ? null : formatUpstreamProxyForDisplay(config.upstreamProxy),
   webSearchBackend: config.webSearchBackend ?? null,
-  claudeUpstreamApi: config.claudeUpstreamApi ?? "chat-completions",
+  claudeUpstreamApi: config.claudeUpstreamApi ?? "auto",
 })
 
 export interface RelayStatus {

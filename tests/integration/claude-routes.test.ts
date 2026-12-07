@@ -552,6 +552,8 @@ const startMockCopilot = async (
   }
 }
 
+// These routes exercise the translated chat path, so the factory pins it; a test of
+// native routing passes its own claudeUpstreamApi.
 const createTestProxy = (baseUrl: string, overrides: Partial<ProxyConfig> = {}) => {
   const config: ProxyConfig = {
     copilotBaseUrl: baseUrl,
@@ -560,6 +562,7 @@ const createTestProxy = (baseUrl: string, overrides: Partial<ProxyConfig> = {}) 
     port: 0,
     upstreamTimeoutMs: 180_000,
     vsCodeVersion: "1.99.3",
+    claudeUpstreamApi: "chat-completions",
     ...overrides,
   }
 

@@ -67,7 +67,7 @@ const defaultConfig: AppConfig = {
   // Empty, not "env": this default is written into every existing config on upgrade, and an
   // install with an unrelated HTTPS_PROXY set must not silently change its route.
   upstreamProxy: undefined,
-  claudeUpstreamApi: "chat-completions",
+  claudeUpstreamApi: "auto",
 }
 
 export const isLogLevelName = (value: unknown): value is LogLevelName =>
@@ -664,7 +664,7 @@ const serializeConfig = (config: AppConfig): string =>
     `webSearchBackend: ${config.webSearchBackend ?? ""}`,
     "",
     "# Claude upstream protocol: auto, messages, or chat-completions.",
-    `claudeUpstreamApi: ${config.claudeUpstreamApi ?? "chat-completions"}`,
+    `claudeUpstreamApi: ${config.claudeUpstreamApi ?? "auto"}`,
     "",
     "# Ordered upstream Copilot model IDs. The first is the default.",
     "models:",

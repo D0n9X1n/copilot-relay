@@ -895,6 +895,64 @@ for (const stream of [false, true]) {
   })
 }
 
+test("a capture made with an unset policy records auto and replays on native Messages", { timeout: 25_000 }, async (t) => {
+  const capture = await captureWithHttpCopilot({
+    configure: (config, runtime) => {
+      delete config.claudeUpstreamApi
+      config.modelCatalog = {
+        baseUrl: config.copilotBaseUrl,
+        models: new Map([["claude-test", { supportedEndpoints: ["/chat/completions", "/v1/messages"] }]]),
+      }
+      runtime.modelCatalog = config.modelCatalog
+    },
+    respond: (_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({
+        id: "msg_unset_policy",
+        type: "message",
+        role: "assistant",
+        model: "claude-test",
+        content: [{ type: "text", text: "PRIVATE_RESPONSE" }],
+        stop_reason: "end_turn",
+        stop_sequence: null,
+        usage: { input_tokens: 7, output_tokens: 3 },
+      }))
+    },
+  })
+
+  assert.deepEqual(capture.requests.map((request) => [request.method, request.path]), [["POST", "/v1/messages"]])
+  assert.equal(capture.manifest.config.claudeUpstreamApi, "auto")
+
+  await assertRealCaptureReplaysOffline(t, capture)
+})
+
+test("a capture recorded before the auto default replays on the Chat route it used", { timeout: 25_000 }, async (t) => {
+  const capture = await captureWithHttpCopilot({
+    configure: (config, runtime) => {
+      config.modelCatalog = {
+        baseUrl: config.copilotBaseUrl,
+        models: new Map([["claude-test", { supportedEndpoints: ["/chat/completions", "/v1/messages"] }]]),
+      }
+      runtime.modelCatalog = config.modelCatalog
+    },
+    respond: (_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify(chatResponse()))
+    },
+  })
+
+  assert.deepEqual(capture.requests.map((request) => [request.method, request.path]), [["POST", "/chat/completions"]])
+
+  // Captures from releases whose default was Chat recorded no policy when it was unset.
+  const manifestPath = path.join(capture.directory, "meta.json")
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"))
+  delete manifest.config.claudeUpstreamApi
+  await fs.writeFile(manifestPath, JSON.stringify(manifest))
+  capture.manifest = manifest
+
+  await assertRealCaptureReplaysOffline(t, capture)
+})
+
 for (const stream of [false, true]) {
   test(`real debug capture replays native Messages ${stream ? "SSE" : "JSON"} with signed thinking and complete usage`, { timeout: 25_000 }, async (t) => {
     const usage = {

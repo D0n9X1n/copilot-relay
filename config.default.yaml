@@ -73,10 +73,9 @@ youngGenerationMiB: 4
 # Leave empty to use the first compatible selected Responses model.
 webSearchBackend:
 
-# Claude upstream protocol: auto selects advertised native Messages support.
-# Keep the proven chat route until native cache non-regression is measured.
-# Explicit alternatives: auto, messages.
-claudeUpstreamApi: chat-completions
+# Claude upstream protocol: auto uses native Messages when the catalog advertises it,
+# else the translated route the catalog advertises. Alternatives: messages, chat-completions.
+claudeUpstreamApi: auto
 
 # Ordered upstream Copilot model IDs. The first is the default.
 models:

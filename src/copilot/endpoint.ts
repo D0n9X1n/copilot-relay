@@ -1,4 +1,4 @@
-import type { ProxyConfig } from "~/lib/config"
+import { claudeUpstreamPolicy, type ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
 import { isClaudeModelId } from "~/lib/models"
 import { getCachedCopilotModel } from "./models"
@@ -49,7 +49,7 @@ export function selectCopilotEndpoint(
   }
 
   const isClaude = isClaudeModelId(model)
-  const protocolMode = config.claudeUpstreamApi ?? "chat-completions"
+  const protocolMode = claudeUpstreamPolicy(config)
 
   // Explicit native selection remains authoritative even with an incomplete catalog.
   if (isClaude && protocolMode === "messages") {

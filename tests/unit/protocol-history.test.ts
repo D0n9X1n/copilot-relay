@@ -121,7 +121,7 @@ test("redundant inline effort preserves system text and effective effort", async
       },
       refresh: async () => {},
     }, async () => {
-      const app = createRelay({ host: "localhost", port: 0, copilotBaseUrl: "https://fixture.invalid", copilotToken: "fixture", vsCodeVersion: "test", upstreamTimeoutMs: 1000 })
+      const app = createRelay({ host: "localhost", port: 0, copilotBaseUrl: "https://fixture.invalid", copilotToken: "fixture", vsCodeVersion: "test", upstreamTimeoutMs: 1000, claudeUpstreamApi: "chat-completions" })
       const response = await app.fetch(new Request("http://localhost/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json" },
