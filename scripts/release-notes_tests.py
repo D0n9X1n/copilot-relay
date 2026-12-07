@@ -164,16 +164,59 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("## Changes since v0.1.0", rendered)
         self.assertNotIn("previous release (", rendered)
 
-    def test_annotated_release_tag_and_newest_first_nonmerge_changes(self):
+    def merge_pr(self, number, title, branch_commits, *, merge_main=False):
+        """Merges a topic branch with GitHub's merge-commit subject and the PR title as its body."""
+        main = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", f"topic-{number}")
+        for message in branch_commits:
+            self.commit(message)
+
+        if merge_main:
+            self.git("merge", "--no-ff", "-qm", f"Merge main into topic-{number}", main)
+
+        self.git("checkout", "-q", main)
+        self.git("merge", "--no-ff", "-q", "-m", f"Merge pull request #{number} from owner/topic-{number}",
+                 "-m", title, f"topic-{number}")
+
+    def test_annotated_release_tag_and_newest_first_changes(self):
         self.commit("newest change")
         self.retag()
         self.git("tag", "-d", "v0.3.9")
-        self.git("tag", "-a", "v0.3.9", "-m", "Release v0.3.9")
+        self.git("tag", "-a", "v0.3.9", "-m", "v0.3.9")
         rendered = self.success()
         self.assertLess(rendered.index("- newest change ("), rendered.index("- implement release notes ("))
         self.assertNotIn("- previous release (", rendered)
 
-    def test_merge_closure_is_selected_but_merge_subject_not_displayed(self):
+    def test_changes_list_one_line_per_merged_pull_request(self):
+        self.merge_pr(80, "Route Claude models through native Messages by default",
+                      ["wip: first try", "Fix review findings", "Test the unset policy"], merge_main=True)
+        self.merge_pr(81, "Forward structured output on the translated routes", ["implement", "fix typo"])
+        self.commit("Direct push to main")
+        self.retag()
+        rendered = self.success()
+        changes = rendered.split("## Changes since v0.3.8\n\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(changes[0].rsplit(" (", 1)[0], "- Direct push to main")
+        self.assertEqual(changes[1], "- Forward structured output on the translated routes (#81)")
+        self.assertEqual(changes[2], "- Route Claude models through native Messages by default (#80)")
+        self.assertEqual(changes[3].rsplit(" (", 1)[0], "- implement release notes")
+        self.assertEqual(len(changes), 4)
+        for hidden in ("wip: first try", "Fix review findings", "Test the unset policy", "implement (",
+                       "fix typo", "Merge main into", "Merge pull request"):
+            self.assertNotIn(hidden, rendered)
+
+    def test_merge_without_a_title_body_falls_back_to_its_subject(self):
+        branch = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "topic")
+        self.commit("feature body")
+        self.git("checkout", "-q", branch)
+        self.git("merge", "--no-ff", "-qm", "Merge pull request #82 from owner/topic", "topic")
+        self.retag()
+        rendered = self.success()
+        # The subject is untrusted text, so its "#" is escaped like any other Markdown character.
+        self.assertIn("- Merge pull request \\#82 from owner/topic (#82)", rendered)
+        self.assertNotIn("- feature body (", rendered)
+
+    def test_merge_closure_is_selected_but_branch_commits_not_displayed(self):
         branch = self.git("branch", "--show-current")
         self.git("checkout", "-qb", "topic")
         self.commit("feature body")
@@ -185,8 +228,20 @@ class ReleaseNotesTests(unittest.TestCase):
         self.issue(75, [helpers.pr_closer(76, self.head)])
         rendered = self.success()
         self.assertIn("[#75]", rendered)
-        self.assertIn("- feature body (", rendered)
-        self.assertNotIn("merge-only closure", rendered)
+        self.assertNotIn("- feature body (", rendered)
+
+    def test_preview_renders_changes_for_a_commit_without_a_tag_or_assets(self):
+        self.merge_pr(83, "Preview the notes before tagging", ["work"])
+        merge = self.git("rev-parse", "HEAD")
+        for sha in self.git("rev-list", f"{self.base}..{merge}").splitlines():
+            self.association(sha)
+
+        result = self.cli("--preview", merge, "v0.3.8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## Changes since v0.3.8", result.stdout)
+        self.assertIn("- Preview the notes before tagging (#83)", result.stdout)
+        self.assertNotIn("## Downloads", result.stdout)
+        self.assertNotIn("- work (", result.stdout)
 
     def test_first_release_requires_explicit_opt_in(self):
         self.git("tag", "-d", "v0.3.8")

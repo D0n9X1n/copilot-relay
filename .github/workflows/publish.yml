@@ -3,7 +3,8 @@ name: Publish
 on:
   push:
     tags:
-      - "v*"
+      # Version tags only; a mistyped tag starts no run. validate checks the exact SemVer form.
+      - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
     inputs:
       tag:
@@ -22,7 +23,32 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Reads main's CI runs to confirm the tagged commit passed them.
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+      - name: Verify the release commit is on main and passed main CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          commit="$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")"
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main \
+            || { printf '%s\n' "Release commit ${commit} is not on main; refusing." >&2; exit 1; }
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=${commit}&per_page=100" --jq '.total_count')"
+          test "${runs:-0}" -ge 1 \
+            || { printf '%s\n' "No successful main CI run for ${commit}; refusing." >&2; exit 1; }
+
   validate:
+    needs: provenance
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
@@ -172,7 +198,14 @@ jobs:
             printf '%s\n' 'npm already contains these exact bytes; skipping.'
           else
             node -e 'const e=JSON.parse(require("node:fs").readFileSync("published.json","utf8")); if(e.error?.code!=="E404") process.exit(1)' || { printf '%s\n' 'npm lookup failed; refusing publication.' >&2; exit 1; }
-            npm publish "$tarball" --ignore-scripts --access public --registry=https://registry.npmjs.org
+            # A prerelease (a hyphen in the version) goes to "next", never to "latest".
+            dist_tag=latest
+            case "$VERSION" in *-*) dist_tag=next ;; esac
+            if [ "$dist_tag" = next ]; then
+              npm publish "$tarball" --ignore-scripts --access public --tag next --registry=https://registry.npmjs.org
+            else
+              npm publish "$tarball" --ignore-scripts --access public --registry=https://registry.npmjs.org
+            fi
           fi
 
   publish-github:
@@ -210,7 +243,14 @@ jobs:
             printf '%s\n' 'GitHub Packages already contains these exact bytes; skipping.'
           else
             node -e 'const e=JSON.parse(require("node:fs").readFileSync("published.json","utf8")); if(e.error?.code!=="E404") process.exit(1)' || { printf '%s\n' 'GitHub Packages lookup failed; refusing publication.' >&2; exit 1; }
-            npm publish "$tarball" --ignore-scripts --access public --registry=https://npm.pkg.github.com
+            # A prerelease (a hyphen in the version) goes to "next", never to "latest".
+            dist_tag=latest
+            case "$VERSION" in *-*) dist_tag=next ;; esac
+            if [ "$dist_tag" = next ]; then
+              npm publish "$tarball" --ignore-scripts --access public --tag next --registry=https://npm.pkg.github.com
+            else
+              npm publish "$tarball" --ignore-scripts --access public --registry=https://npm.pkg.github.com
+            fi
           fi
 
   github-release:
@@ -249,6 +289,9 @@ jobs:
           comparison="$(mktemp -d)"
           trap 'rm -f "$notes_file"; rm -rf "$comparison"' EXIT
           python3 scripts/release-notes.py "$tag" release > "$notes_file"
+          # A prerelease (a hyphen in the tag) is marked as one on GitHub too.
+          prerelease=()
+          case "$tag" in *-*) prerelease=(--prerelease) ;; esac
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" > "$comparison/state.json" 2> "$comparison/lookup.err"; then
             for file in release/*; do
               name="$(basename "$file")"
@@ -263,8 +306,8 @@ jobs:
                 gh release upload "$tag" "$file"
               fi
             done
-            gh release edit "$tag" --title "$tag" --notes-file "$notes_file"
+            gh release edit "$tag" --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
           else
             grep -q '(HTTP 404)' "$comparison/lookup.err" || { printf '%s\n' 'GitHub release lookup failed; refusing publication.' >&2; exit 1; }
-            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "$tag" --notes-file "$notes_file"
+            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
           fi

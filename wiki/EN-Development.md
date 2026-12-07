@@ -167,14 +167,19 @@ nothing, and attaching them misrepresents the release.
 
 ## Releasing
 
-**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on any
-`v*` tag and publishes to **npm** and **GitHub Packages**. npm cannot be
-meaningfully unpublished. There is no dry run.
+**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on a
+`v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm
+cannot be meaningfully unpublished. There is no dry run.
 
-The workflow validates the tag's committed package/lockfile versions, builds one
-locked candidate artifact, then gates all three publishing jobs on six source-test
-**and packed-artifact smoke** legs. Run the full local gate on the exact tree being
-tagged anyway: CI passing on the PR is not the same tree as the release commit.
+Tag only `vX.Y.Z`: one annotated tag on the verified merge commit. Do not create
+codename or prefixed tags such as `apollo-…`, or a second tag beside it.
+
+The workflow first requires the tagged commit to be on `main` with a successful
+`main` CI run for that exact commit. It then validates the tag's committed
+package/lockfile versions, builds one locked candidate artifact, and gates all
+three publishing jobs on six source-test **and packed-artifact smoke** legs. Run
+the full local gate on the exact tree being tagged anyway: CI passing on the PR is
+not the same tree as the release commit.
 
 ```sh
 gh pr checks <N>                          # all legs green first
@@ -182,7 +187,10 @@ gh pr merge <N> --merge --delete-branch
 git checkout main && git pull --ff-only
 npm version X.Y.Z --no-git-tag-version
 npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
-git commit -am "Release vX.Y.Z" && git push origin main
+git checkout -b release/vX.Y.Z && git commit -am "Release vX.Y.Z"   # a release PR, like any change
+gh pr checks <release-PR> && gh pr merge <release-PR> --merge --delete-branch
+git checkout main && git pull --ff-only   # main CI must pass on this exact merge commit
+python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>   # read the notes first
 git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # ← point of no return
 ```
 
@@ -231,7 +239,12 @@ PRs across the exact base-exclusive/head-inclusive range, including merge commit
 Only closure events tied to active, in-range commits or merged PRs enter Resolved
 issues; deduplication and canonical reverts prevent claiming previously shipped or
 reverted fixes. Manual closures are disclosed separately, not treated as proof.
-Displayed changes are newest-first non-merge commit subjects with short hashes.
+Displayed changes are one line per change that landed on `main`, newest first.
+The generator walks the first-parent history of the release range: a pull-request
+merge commit shows the PR title (the first line of the merge body) and `#N`, and a
+commit pushed directly to `main` shows its subject and short hash. Commits inside a
+pull request, including "Merge main into …" commits in its branch, are not listed.
+Write PR titles for release readers.
 
 Generation requires complete Git history, GitHub CLI authentication with issue/PR
 read access, a tag matching that commit's package version, and the npm tarball plus
@@ -251,10 +264,19 @@ Release. This does not gate the parallel npm/GitHub Packages jobs: verify all
 publish jobs, not just package availability. Running the generator alone never
 creates a tag or publishes a package. Its offline tests run under `npm run test:unit`.
 
+Before tagging, preview the notes for the exact merge commit:
+`python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>`. It prints
+Resolved issues and Changes since that tag, without a tag or assets.
+
+The GitHub Release is titled `copilot-relay vX.Y.Z`, matching the notes heading. A
+prerelease tag (one with a hyphen, such as `v1.2.0-rc.1`) publishes to npm's `next`
+dist-tag on both registries and creates a GitHub prerelease, so it never becomes
+`latest`.
+
 ### Publishing details
 
 - `0.0.x` versions were used for registry publishing smoke tests; they are still real, irreversible publications. Use offline candidate smoke tests for development.
-- Pushing a `v*` tag creates or updates the GitHub Release and uploads the npm
+- Pushing a `vX.Y.Z` tag creates or updates the GitHub Release and uploads the npm
   tarball plus `SHA256SUMS`.
 - npm publish uses npm Trusted Publishing with GitHub Actions OIDC, so it
   requires `id-token: write` in the workflow instead of `NPM_TOKEN`.

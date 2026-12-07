@@ -33,6 +33,62 @@ def markdown_line(value):
     return re.sub(r"([\\`*_{}\[\]()#+.!|~-])", r"\\\1", html.escape(value, quote=False))
 
 
+# GitHub's merge-commit subject for a pull request; the PR title is the first line of its body.
+PULL_REQUEST_MERGE = re.compile(r"Merge pull request #([0-9]+) from \S+")
+
+
+def change_lines(git, base, head):
+    """One line per change that landed on the release line: a merged pull request or a direct push.
+
+    Only the first-parent history of the release line is walked, so the commits a pull request
+    brought in, and any "Merge main into ..." commits inside its branch, are not listed; the
+    pull request appears once, under its title.
+    """
+    log = git("log", "--first-parent", "--no-color", "--format=%H%x00%h%x00%P%x00%s%x00%b%x1e",
+              f"{base}..{head}" if base else head)
+    lines = []
+    for record in log.split("\x1e") if log else []:
+        record = record.strip("\n")
+        if not record:
+            continue
+
+        full_sha, short_sha, parents, subject, body = record.split("\x00", 4)
+        issues.require(re.fullmatch(r"[0-9a-f]{40,64}", full_sha) and re.fullmatch(r"[0-9a-f]{4,40}", short_sha),
+                       "invalid Git log commit identifier")
+        merge = PULL_REQUEST_MERGE.fullmatch(subject)
+        if len(parents.split()) > 1 and merge:
+            title = next((line for line in body.splitlines() if line.strip()), subject)
+            lines.append(f"- {markdown_line(title)} (#{merge.group(1)})")
+        else:
+            lines.append(f"- {markdown_line(subject)} ({short_sha})")
+
+    return lines
+
+
+def preview(head_ref, previous, *, api=None, cwd=None, environ=None):
+    """The resolved-issues and changes sections for a commit that has no tag or assets yet."""
+    environ = os.environ if environ is None else environ
+    cwd = Path.cwd() if cwd is None else Path(cwd)
+    issues.require(TAG.fullmatch(previous) is not None, "previous release must be a safe v-prefixed SemVer tag")
+    repo = issues.repository(environ.get("GITHUB_REPOSITORY", "D0n9X1n/copilot-relay"))
+    api = api or issues.Api()
+
+    def git(*args, allow_failure=False):
+        code, output, _ = issues.capture(["git", *args], min(15, api.remaining()),
+                                        api.limits.max_output, cwd)
+        issues.require(code == 0 or allow_failure, f"Git release validation failed: {args[0]}")
+        return output.strip() if code == 0 else None
+
+    issues.require(git("rev-parse", "--is-shallow-repository") == "false",
+                   "release notes require complete history; shallow repositories are not supported")
+    head = issues.oid(git("rev-parse", "--verify", "--end-of-options", f"{head_ref}^{{commit}}"))
+    base = issues.oid(git("rev-parse", "--verify", "--end-of-options", f"refs/tags/{previous}^{{commit}}"))
+    resolved = issues.collect(repo, head, base, api=api, cwd=cwd)
+    changes = change_lines(git, base, head)
+    return (f"{resolved}\n## Changes since {previous}\n\n"
+            + ("\n".join(changes) or "No changes in this release range.") + "\n")
+
+
 def render(tag, assetdir="release", *, api=None, cwd=None, environ=None):
     environ = os.environ if environ is None else environ
     cwd = Path.cwd() if cwd is None else Path(cwd)
@@ -99,15 +155,9 @@ def render(tag, assetdir="release", *, api=None, cwd=None, environ=None):
                    "SHA-256 checksum mismatch or invalid SHA256SUMS entry")
 
     # The unchanged collector validates ancestry and all closure provenance. Keep
-    # its merge-aware selection separate from the human-readable nonmerge log.
+    # its merge-aware selection separate from the human-readable change list.
     resolved = issues.collect(repo, head, base, api=api, cwd=cwd)
-    log = git("log", "--no-merges", "--no-color", "--format=%s%x00%h",
-              f"{base}..{head}" if base else head)
-    changes = []
-    for entry in log.split("\n") if log else []:
-        subject, short_sha = entry.rsplit("\x00", 1)
-        issues.require(re.fullmatch(r"[0-9a-f]{4,40}", short_sha), "invalid Git log commit identifier")
-        changes.append(f"- {markdown_line(subject)} ({short_sha})")
+    changes = change_lines(git, base, head)
 
     # A release may add hand-written sections in release-notes/<tag>.md. They are read from the tagged
     # commit, never the checkout, so every rerun of the workflow reproduces the same body.
@@ -127,7 +177,7 @@ def render(tag, assetdir="release", *, api=None, cwd=None, environ=None):
         f"- Integrity metadata: [`SHA256SUMS`]({download}/SHA256SUMS).\n\n"
         f"{resolved}\n"
         f"{heading}\n\n"
-        + ("\n".join(changes) or "No non-merge commits in this release range.")
+        + ("\n".join(changes) or "No changes in this release range.")
         + "\n\n"
         "## Verification\n\n"
         "- Release workflow gate on Ubuntu: `npm run typecheck`, `npm run test:unit`, "
@@ -141,13 +191,19 @@ def render(tag, assetdir="release", *, api=None, cwd=None, environ=None):
 
 def main(argv=None, *, api=None, cwd=None, environ=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tag", help="existing release tag, e.g. v0.3.9")
+    parser.add_argument("--preview", metavar="COMMIT",
+                        help="print the resolved issues and changes for COMMIT since the previous tag, "
+                             "without a release tag or assets; pass that tag as the positional argument")
+    parser.add_argument("tag", help="existing release tag, e.g. v0.3.9; with --preview, the previous release tag")
     parser.add_argument("assetdir", nargs="?", default="release",
                         help="directory containing the npm tarball and SHA256SUMS")
     args = parser.parse_args(argv)
 
     try:
-        notes = render(args.tag, args.assetdir, api=api, cwd=cwd, environ=environ)
+        if args.preview:
+            notes = preview(args.preview, args.tag, api=api, cwd=cwd, environ=environ)
+        else:
+            notes = render(args.tag, args.assetdir, api=api, cwd=cwd, environ=environ)
     except (issues.Failure, OSError, KeyError, TypeError, ValueError,
             TimeoutError, RecursionError) as error:
         print(f"release notes failed: {error}", file=sys.stderr)

@@ -253,6 +253,33 @@ test("release graph validates tags then gates immutable publishers on every plat
   assert.doesNotMatch(publish + ci, /npm install --no-audit/)
 })
 
+test("only version tags start a release, and the release must come from green main", async () => {
+  const publish = await fs.readFile(publishWorkflow, "utf8")
+  const jobs = workflowJobs(publish)
+
+  // A mistyped tag such as "vnext" must not start a run that fails late.
+  assert.ok(publish.includes('      - "v[0-9]+.[0-9]+.[0-9]+*"'), "tag trigger must require a version")
+  assert.ok(!publish.includes('      - "v*"'), "a bare v* trigger starts runs for any v-prefixed tag")
+
+  // The tagged commit is on main, and main CI passed for that exact commit, before anything else runs.
+  assert.match(jobs.provenance, /actions: read/)
+  assert.match(jobs.provenance, /merge-base --is-ancestor/)
+  assert.match(jobs.provenance, /refs\/remotes\/origin\/main/)
+  assert.match(jobs.provenance, /actions\/workflows\/ci\.yml\/runs\?branch=main&event=push&status=success&head_sha=/)
+  assert.match(jobs.validate, /needs: provenance/)
+})
+
+test("a release is titled with the package name, and a prerelease never becomes latest", async () => {
+  const jobs = workflowJobs(await fs.readFile(publishWorkflow, "utf8"))
+
+  assert.match(jobs["github-release"], /--title "copilot-relay \$\{tag\}"/)
+  assert.doesNotMatch(jobs["github-release"], /--title "\$tag"/)
+  assert.match(jobs["github-release"], /--prerelease/)
+  for (const id of ["publish-npm", "publish-github"]) {
+    assert.match(jobs[id], /--tag next/, id)
+  }
+})
+
 type OfflineOperation = { sentinel: string; program: string; args: string[]; bytes?: string }
 type OfflineScenario = {
   tag?: string; version?: string; packageName?: string; lockVersion?: string; lockRootVersion?: string
@@ -295,7 +322,7 @@ test("release workflow extraction preserves the same jobs and shell blocks with 
   const crlf = lf.replace(/\n/g, "\r\n")
 
   const jobs = workflowJobs(lf)
-  assert.deepEqual(Object.keys(jobs), ["validate", "candidates", "test", "publish-npm", "publish-github", "github-release"])
+  assert.deepEqual(Object.keys(jobs), ["provenance", "validate", "candidates", "test", "publish-npm", "publish-github", "github-release"])
   assert.deepEqual(Object.fromEntries(Object.entries(workflowJobs(crlf))
     .map(([name, body]) => [name, body.replace(/\r\n/g, "\n")])), jobs)
   for (const name of ["validate", "candidates", "publish-npm", "publish-github", "github-release"]) {
@@ -390,7 +417,9 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
     await fs.writeFile(path.join(work, "package-lock.json"), JSON.stringify({
       version: scenario.lockVersion ?? version, packages: { "": { version: scenario.lockRootVersion ?? version } },
     }))
-    for (const [directory, filename] of [["npm", fixtureTarball], ["github", `owner-${fixtureTarball}`]]) {
+    // Candidates carry the scenario's own version, as the candidates job names them.
+    const candidate = `copilot-relay-${version}.tgz`
+    for (const [directory, filename] of [["npm", candidate], ["github", `owner-${candidate}`]]) {
       await fs.writeFile(path.join(work, "candidates", directory, filename), fixtureBytes)
       await fs.writeFile(path.join(work, "candidates", directory, "SHA256SUMS"), fixtureChecksum)
     }
@@ -678,6 +707,21 @@ for (const [job, packageName, directory, registry] of [
   }
 }
 
+for (const [job, directory, registry] of [
+  ["publish-npm", "npm", "https://registry.npmjs.org"],
+  ["publish-github", "github", "https://npm.pkg.github.com"],
+] as const) {
+  test(`offline ${job} publishes a prerelease to the next dist-tag, never latest`, async () => {
+    const version = "1.2.4-rc.1"
+    const result = await offlineWorkflow(job, { registry: "missing", version })
+
+    assert.equal(result.code, 0, result.stderr)
+    const filename = directory === "npm" ? `copilot-relay-${version}.tgz` : `owner-copilot-relay-${version}.tgz`
+    assert.deepEqual(result.operations[1].args,
+      ["publish", `candidates/${directory}/${filename}`, "--ignore-scripts", "--access", "public", "--tag", "next", `--registry=${registry}`])
+  })
+}
+
 const githubOperations = (result: Awaited<ReturnType<typeof offlineWorkflow>>) => result.operations.filter(op => op.program === "gh")
 const expectedReleaseAssets = { [fixtureTarball]: fixtureBytes.toString("base64"), SHA256SUMS: Buffer.from(fixtureChecksum).toString("base64") }
 
@@ -735,6 +779,8 @@ test("offline GitHub release 404 creates only the candidate archive and checksum
   const operations = githubOperations(result)
   assert.equal(operations.length, 2)
   assert.deepEqual(operations[1].args.slice(0, 6), ["release", "create", `v${fixtureVersion}`, `release/${fixtureTarball}`, "release/SHA256SUMS", "--verify-tag"])
+  assert.deepEqual(operations[1].args.slice(6, 8), ["--title", `copilot-relay v${fixtureVersion}`])
+  assert.ok(!operations[1].args.includes("--prerelease"), "a stable release is not a prerelease")
 })
 
 test("offline GitHub release non-404 lookup fails without uploads, creates or edits", async () => {
