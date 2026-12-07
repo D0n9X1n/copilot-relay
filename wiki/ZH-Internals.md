@@ -418,7 +418,9 @@ Claude Code 用顶层 `output_config.format`（类型 `json_schema`）请求结�
 两者都需要。2026-12-07 时，Copilot 对 GPT 和 Grok 遵守 schema 字段，但对
 `gemini-4-neon` 和 `/chat/completions` 上的 Claude 会忽略它。结尾回合位于所有更早的消息
 之后，所以缓存前缀不变。不是 `json_schema`、或 schema 不是对象的 format 会以 HTTP 400
-拒绝，而不是返回没有结构的回答。中继不会按 schema 校验回复。
+拒绝，而不是返回没有结构的回答。中继不会按 schema 校验回复。带 schema 时，
+`gemini-4-neon` 回答前会推理更久：300 token 的预算以 `max_tokens` 结束且没有文本，
+2,000 token 则返回了有效 JSON。
 
 ### 原生 Claude 边界
 

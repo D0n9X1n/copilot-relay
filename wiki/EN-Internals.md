@@ -494,7 +494,8 @@ ignored it for `gemini-4-neon` and for Claude on `/chat/completions`. The closin
 comes after every earlier message, so the cached prefix does not change. A format
 that is not a `json_schema` with an object schema is rejected with HTTP 400 rather
 than answered without a shape. The relay does not validate the reply against the
-schema.
+schema. With a schema, `gemini-4-neon` reasons longer before answering: a 300-token
+budget ended with `max_tokens` and no text, while 2,000 tokens returned valid JSON.
 
 ### Native Claude boundary
 
