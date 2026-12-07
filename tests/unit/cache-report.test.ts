@@ -945,7 +945,7 @@ test("model names from the log are made safe for the terminal", () => {
 })
 
 // A warm call is one within 5 minutes of the previous call of its model and route. Calls are
-// ordered by time, and the gap is measured on every retained entry before --since and --model.
+// ordered by time, and the gap is measured on the entries up to 5 minutes before --since too.
 test("the warm rate counts only calls within 5 minutes of the previous call on that model and route", async () => {
   await writeLogs({
     [dated("2026-10-03")]: entries(
@@ -973,6 +973,79 @@ test("the warm rate counts only calls within 5 minutes of the previous call on t
   assert.equal(chat.warmHitRate, 0.925)
   assert.equal(responses.warmRequests, 0)
   assert.equal(responses.warmHitRate, null)
+
+  // The call before the window decides a gap only; it is not counted.
+  assert.equal(chat.requests, 4)
+  assert.equal(chat.totalInputTokens, 3000)
+})
+
+test("a call exactly 5 minutes after the previous one is warm, and one a millisecond later is not", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      chatCall("2026-10-03T07:00:00.000Z", "input_tokens=100 cache_read_input_tokens=0"),
+      chatCall("2026-10-03T07:05:00.000Z", "input_tokens=100 cache_read_input_tokens=90"),
+      chatCall("2026-10-03T07:10:00.001Z", "input_tokens=100 cache_read_input_tokens=0"),
+    ),
+  })
+
+  const [row] = await buildCacheReport({ view: "summary", since: lastDay, goal: 95 })
+
+  assert.deepEqual([row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens], [1, 100, 90])
+})
+
+test("calls written out of time order are warm by their times", async () => {
+  // Two writers can append a later call before an earlier one.
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      chatCall("2026-10-03T07:01:00.000Z", "input_tokens=1000 cache_read_input_tokens=900"),
+      chatCall("2026-10-03T07:00:00.000Z", "input_tokens=1000 cache_read_input_tokens=0"),
+    ),
+  })
+
+  const [row] = await buildCacheReport({ view: "summary", since: lastDay, goal: 95 })
+
+  assert.deepEqual([row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens], [1, 1000, 900])
+})
+
+test("logged spellings the summary counts as one selected model share one warm gap", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      completion("2026-10-03T07:00:00.000Z", "path=/chat/completions http_status=200 body=complete model=bench-hot terminal=true input_tokens=100 cache_read_input_tokens=0"),
+      completion("2026-10-03T07:01:00.000Z", "path=/chat/completions http_status=200 body=complete model=BENCH-HOT[1m] terminal=true input_tokens=100 cache_read_input_tokens=80"),
+    ),
+  })
+
+  const [row] = await buildCacheReport({ view: "summary", since: lastDay, goal: 95, selectedIds: ["bench-hot"] })
+
+  assert.equal(row.model, "bench-hot")
+  assert.equal(row.requests, 2)
+  assert.deepEqual([row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens], [1, 100, 80])
+})
+
+test("warm calls with no input give n/a in WARM and a null warmHitRate", async () => {
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      chatCall("2026-10-03T07:00:00.000Z", "input_tokens=0 cache_read_input_tokens=0"),
+      chatCall("2026-10-03T07:01:00.000Z", "input_tokens=0 cache_read_input_tokens=0"),
+    ),
+  })
+
+  const options: CacheReportOptions = { view: "summary", since: lastDay, goal: 95 }
+  const rows = await buildCacheReport(options)
+  const row = renderCacheReport(rows, options, false, true).find((line) => line.includes("claude-opus-5.5"))!
+
+  assert.equal(rows[0].warmRequests, 1)
+  assert.equal(rows[0].warmHitRate, null)
+  assert.match(row, /n\/a\s+n\/a$/)
+})
+
+test("a window that starts at the earliest date still reads every call", async () => {
+  await writeLogs({ [dated("2026-10-03")]: entries(chatLine) })
+
+  const rows = await buildCacheReport({ view: "summary", since: new Date(-8_640_000_000_000_000), goal: 95 })
+
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].requests, 1)
 })
 
 test("the table shows WARM after HIT RATE, unmarked, and explains it once", async () => {
@@ -992,6 +1065,10 @@ test("the table shows WARM after HIT RATE, unmarked, and explains it once", asyn
   assert.match(header, /HIT RATE\s+WARM$/)
   // HIT RATE 45.00% is judged; WARM 90.00% carries no mark.
   assert.match(row, /✗ 45\.00%\s+90\.00%$/)
+
+  // On a color terminal only the judged rate is colored; WARM stays plain.
+  const coloredRow = renderCacheReport(rows, options, true, true).find((line) => line.includes("claude-opus-5.5"))!
+  assert.ok(coloredRow.endsWith("\u001b[31m✗ 45.00%\u001b[0m  90.00%"), JSON.stringify(coloredRow))
   assert.ok(lines.includes("WARM: hit rate of calls within 5 min of the last call on that model and route."))
   assert.ok(lines.every((line) => displayWidth(line) <= 80))
 })

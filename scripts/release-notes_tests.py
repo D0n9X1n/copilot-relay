@@ -218,6 +218,23 @@ class ReleaseNotesTests(unittest.TestCase):
         rendered = self.success()
         self.assertIn("- subject after (", rendered)
 
+    def test_merge_title_with_record_separator_bytes_keeps_its_whole_first_line(self):
+        self.merge_pr(83, "Title before\x1eand after", ["implement"])
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- Title before and after (#83)", rendered)
+
+    def test_commit_text_in_another_encoding_renders_as_utf8(self):
+        # A commit whose message bytes are ISO-8859-1, read with Git told to print ISO-8859-1 too.
+        message = self.path / "latin1-message"
+        message.write_bytes("caf\u00e9 legacy\n".encode("latin-1"))
+        self.git("-c", "i18n.commitEncoding=ISO-8859-1", "commit", "--allow-empty", "-q", "-F", str(message))
+        message.unlink()
+        self.git("config", "i18n.logOutputEncoding", "ISO-8859-1")
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- caf\u00e9 legacy (", rendered)
+
     def test_merge_without_a_title_body_falls_back_to_its_subject(self):
         branch = self.git("branch", "--show-current")
         self.git("checkout", "-qb", "topic")

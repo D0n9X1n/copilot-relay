@@ -274,38 +274,36 @@ const maxLogWriteBytes = 256 * 1024
 const hasMode = (stats: Stats, mode: number): boolean =>
   process.platform === "win32" || (stats.mode & 0o777) === mode
 
-// A birth time of 0 means the platform or file system does not report one, so it proves nothing.
-const sameBirth = (path: Stats, opened: Stats): boolean =>
-  path.birthtimeMs === 0 || opened.birthtimeMs === 0 || path.birthtimeMs === opened.birthtimeMs
-
 const isSameDirectory = (current: Stats | undefined, checked: Stats): boolean =>
   current !== undefined
     && current.isDirectory()
     && sameFile(current, checked)
     && hasMode(current, 0o700)
 
+// The open handle is reused across batches only where a path stat proves which file it names. On
+// POSIX a file's device and inode do: no other file can take the inode while this handle holds it
+// open. On Windows a path stat can report dev 0 and a file created at once at the same path can get
+// the file index of one just renamed away, and no other field tells a new file or a copy apart for
+// certain, so each batch opens the file again with the full checks.
+const canReuseOpenLog = (): boolean => process.platform !== "win32"
+
 // The open handle is reused only while its path still names the same private file with one link,
 // inside the same private directories. lstat of the file follows links in its parent path, so the
 // directories are checked too. A rename, deletion, replacement, second hard link, replaced
 // directory or loosened mode reopens with the full checks.
-//
-// On Windows a file created at once at the same path can report the renamed file's index while its
-// path stat reports dev 0, so the identity alone is not proof. The path must also show the open
-// file's current size, read now from the handle, so another writer's appends do not force a reopen,
-// and the same birth time where the platform reports one, which a copy or a new file does not share.
 const isStillActive = async (active: ActiveLog): Promise<boolean> => {
+  if (!canReuseOpenLog()) {
+    return false
+  }
+
   const [current, ...directories] = await Promise.all(
     [active.filePath, ...logDirectories].map((target) => fs.lstat(target).catch(() => undefined)),
   )
-  const opened = await active.handle.stat().catch(() => undefined)
 
   return current !== undefined
-    && opened !== undefined
     && current.isFile()
     && current.nlink === 1
     && sameOpenedFile(current, active.identity)
-    && current.size === opened.size
-    && sameBirth(current, opened)
     && hasMode(current, 0o600)
     && active.directories.every((checked, index) => isSameDirectory(directories[index], checked))
 }

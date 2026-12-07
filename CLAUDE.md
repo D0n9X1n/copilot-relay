@@ -21,7 +21,7 @@ Nothing lands on `main` without an issue and a PR. (Some history predates this �
 
 **Tag only `vX.Y.Z`.** One annotated tag, `git tag -a vX.Y.Z -m "vX.Y.Z"`, on the verified merge commit. No codename or prefixed tags (`apollo-…`), and no second tag beside it.
 
-The workflow first requires the tagged commit to be on `main` with a successful `main` CI run for that exact commit, then validates the tag against both package manifests, builds and packs candidates once, and gates all three publishers on source tests plus those exact tarballs. A prerelease (`vX.Y.Z-rc.N`) publishes to npm's `next` dist-tag and a GitHub prerelease, never `latest`. Publishers verify checksums and reuse the tested bytes; reruns refuse a different existing artifact. Run the full gate locally on the exact tree being tagged anyway — CI passing on the PR is not the same tree as the release commit.
+The workflow first requires the tagged commit to be on `main` with a successful `main` CI run for that exact commit, then validates the tag against both package manifests, builds and packs candidates once, refuses a tag that moved after any of those checks (the GitHub release also re-reads the remote tag before and after writing), and gates all three publishers on source tests plus those exact tarballs. A prerelease (`vX.Y.Z-rc.N`) publishes to npm's `next` dist-tag and a GitHub prerelease, never `latest`. Publishers verify checksums and reuse the tested bytes; reruns refuse a different existing artifact. Run the full gate locally on the exact tree being tagged anyway — CI passing on the PR is not the same tree as the release commit.
 
 ```sh
 gh pr checks <N>                          # all legs green first

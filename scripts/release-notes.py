@@ -46,7 +46,9 @@ def change_lines(git, base, head):
     """
     # Commit messages may contain any byte except NUL, which Git forbids, so fields and records are
     # NUL-terminated: -z ends each record with NUL and every field is terminated by one too.
-    log = git("log", "-z", "--first-parent", "--no-color", "--format=%H%x00%h%x00%P%x00%s%x00%b%x00",
+    # --encoding re-encodes every message to UTF-8, whatever its commit encoding or log.outputEncoding.
+    log = git("log", "-z", "--first-parent", "--no-color", "--encoding=UTF-8",
+              "--format=%H%x00%h%x00%P%x00%s%x00%b%x00",
               f"{base}..{head}" if base else head)
     # Each record is five NUL-terminated fields followed by the empty field -z leaves, so the
     # stream is a whole number of six-field records, with one more empty field at its end.
@@ -63,7 +65,8 @@ def change_lines(git, base, head):
                        "invalid Git log commit identifier")
         merge = PULL_REQUEST_MERGE.fullmatch(subject)
         if len(parents.split()) > 1 and merge:
-            title = next((line for line in body.splitlines() if line.strip()), subject)
+            # Git ends a line with LF only; str.splitlines() would also break at 0x1c-0x1e and others.
+            title = next((line for line in body.split("\n") if line.strip()), subject)
             lines.append(f"- {markdown_line(title)} (#{merge.group(1)})")
         else:
             lines.append(f"- {markdown_line(subject)} ({short_sha})")

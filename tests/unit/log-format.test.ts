@@ -539,11 +539,21 @@ test("an entry logged after the active file is replaced goes to the new file", a
   assert.match(await fs.readFile(getLogPath(), "utf8"), /^\S+ info after replace\n$/)
 })
 
+// Runs the writer's platform checks as on Windows until the test ends. Node 22 has no
+// t.mock.property, so the property is replaced and put back by hand.
+const runAsWindows = (t: TestContext): void => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform)
+  })
+}
+
 // Why: NTFS can give a file created at once in the same directory the file index of one just renamed
-// away, and a Windows path stat can report dev 0, so the identity alone looks unchanged. This
-// reproduces that on any platform: while the handle is still open, the replaced path reports the old
-// identity to the writer's reuse check.
-test("an entry after the active file is replaced goes to the new file even when the path reports the old identity", async (t) => {
+// away, and a Windows path stat can report dev 0, so the identity alone looks unchanged there. On
+// Windows each batch therefore opens the file again. This runs the writer as on Windows, with the
+// replaced path reporting the old identity, as it can there.
+test("on Windows an entry after the active file is replaced goes to the new file even when the path reports the old identity", async (t) => {
   pinClock(t)
 
   log.info("before identical replace")
@@ -552,92 +562,107 @@ test("an entry after the active file is replaced goes to the new file even when 
   await fs.rename(getLogPath(), `${getLogPath()}.old`)
   await fs.writeFile(getLogPath(), "", { mode: 0o600 })
 
-  // Only the reuse check sees the old identity; opening the new file checks the real one.
+  // A path stat made to decide whether to reuse the handle reports the old identity, as it can on
+  // Windows. The checks that open the file compare the path with the new handle and see the real file.
   const lstat = fs.lstat
-  let spoofed = false
   t.mock.method(fs, "lstat", async (target: Parameters<typeof fs.lstat>[0]) => {
+    const forReuse = new Error().stack?.includes("isStillActive") === true
     const stat = await lstat(target)
-    if (String(target) === getLogPath() && !spoofed) {
-      spoofed = true
+    if (String(target) === getLogPath() && forReuse) {
       stat.dev = original.dev
       stat.ino = original.ino
     }
 
     return stat
   })
+  runAsWindows(t)
 
   log.info("after identical replace")
   await flushLogs()
 
-  assert.equal(spoofed, true, "the reuse check must have run")
   assert.match(await fs.readFile(`${getLogPath()}.old`, "utf8"), /^\S+ info before identical replace\n$/)
   assert.match(await fs.readFile(getLogPath(), "utf8"), /^\S+ info after identical replace\n$/)
 })
 
-// Why: a copy back to the path has the renamed file's size too, so size alone cannot tell them apart.
-// Its birth time differs, where the platform reports one.
-test("an entry after the active file is copied back goes to the copy even with the old identity and size", async (t) => {
+// Why: on Windows a reused handle could keep writing to a renamed file whose path looks unchanged,
+// so every batch opens the file again; batching still keeps that to one open per drain.
+test("on Windows each batch opens the log file again", async (t) => {
+  pinClock(t)
+  runAsWindows(t)
+  const open = t.mock.method(fs, "open")
+
+  log.info("first batch")
+  await readActiveLog()
+  log.info("second batch")
+  await flushLogs()
+
+  assert.equal(open.mock.calls.filter((call) => call.arguments[0] === getLogPath()).length, 2)
+  assert.match(await fs.readFile(getLogPath(), "utf8"), /first batch\n.*second batch\n$/)
+})
+
+// Why: a copy back to the path has the renamed file's size and mode, and a regular single link.
+// Only the file identity tells it apart.
+test("an entry after the active file is copied back goes to the copy", async (t) => {
   pinClock(t)
 
   log.info("before copy back")
   await readActiveLog()
-  const original = await fs.lstat(getLogPath())
   await fs.rename(getLogPath(), `${getLogPath()}.old`)
   await fs.copyFile(`${getLogPath()}.old`, getLogPath())
-  const copy = await fs.lstat(getLogPath())
-  if (copy.birthtimeMs === 0 || copy.birthtimeMs === original.birthtimeMs) {
-    t.skip("this file system reports no distinct birth time")
-    return
-  }
-
-  const lstat = fs.lstat
-  let spoofed = false
-  t.mock.method(fs, "lstat", async (target: Parameters<typeof fs.lstat>[0]) => {
-    const stat = await lstat(target)
-    if (String(target) === getLogPath() && !spoofed) {
-      spoofed = true
-      stat.dev = original.dev
-      stat.ino = original.ino
-    }
-
-    return stat
-  })
+  await fs.chmod(getLogPath(), 0o600)
 
   log.info("after copy back")
   await flushLogs()
 
-  assert.equal(spoofed, true, "the reuse check must have run")
   assert.match(await fs.readFile(`${getLogPath()}.old`, "utf8"), /^\S+ info before copy back\n$/)
   assert.match(await fs.readFile(getLogPath(), "utf8"), /info before copy back\n\S+ info after copy back\n$/)
 })
 
-// Why: another process appending to the same file changes its size between batches. The writer
-// compares the path with the open file as it is now, so it keeps one open handle.
-test("another writer appending between batches does not reopen the file", async (t) => {
+// Why: another process appending to the same file, even while the reuse check runs, changes only its
+// size. The identity of the file is what the writer compares, so it keeps one open handle.
+test("another writer appending between batches does not reopen the file", {
+  skip: process.platform === "win32",
+}, async (t) => {
   pinClock(t)
   const open = t.mock.method(fs, "open")
 
   log.info("first own batch")
   await readActiveLog()
-  for (const index of [1, 2, 3]) {
-    await fs.appendFile(getLogPath(), `2026-12-07T00:00:0${index}.000Z info other writer ${index}\n`)
-    log.info(`own batch ${index}`)
+
+  // The other writer appends right as the reuse check reads the path, as well as between batches.
+  const lstat = fs.lstat
+  let index = 0
+  t.mock.method(fs, "lstat", async (target: Parameters<typeof fs.lstat>[0]) => {
+    const stat = await lstat(target)
+    if (String(target) === getLogPath()) {
+      index += 1
+      await fs.appendFile(getLogPath(), `2026-12-07T00:00:0${index}.000Z info other writer ${index}\n`)
+    }
+
+    return stat
+  })
+
+  for (const batch of [1, 2, 3]) {
+    log.info(`own batch ${batch}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 
   await flushLogs()
 
+  assert.ok(index >= 3, "the reuse check must have run for each batch")
   assert.equal(open.mock.calls.filter((call) => call.arguments[0] === getLogPath()).length, 1)
   const content = await fs.readFile(getLogPath(), "utf8")
-  for (const index of [1, 2, 3]) {
-    assert.match(content, new RegExp(`other writer ${index}\\n`))
-    assert.match(content, new RegExp(`own batch ${index}\\n`))
+  for (const batch of [1, 2, 3]) {
+    assert.match(content, new RegExp(`other writer ${batch}\\n`))
+    assert.match(content, new RegExp(`own batch ${batch}\\n`))
   }
 })
 
 // Why: reusing one open handle across batches is the point of the writer. A reuse check that never
 // passed would reopen the file for every batch and still pass the tests above.
-test("batches written within a second share one open of the unchanged file", async (t) => {
+test("batches written within a second share one open of the unchanged file", {
+  skip: process.platform === "win32",
+}, async (t) => {
   pinClock(t)
   const open = t.mock.method(fs, "open")
   log.info("first batch")

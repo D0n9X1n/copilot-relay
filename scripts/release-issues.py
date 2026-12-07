@@ -389,7 +389,8 @@ def collect(repo, head, base="", api=None, cwd=None):
     included = set(commits)
     messages, parents, reverts = {}, {}, {}
     for sha in commits:
-        messages[sha] = git("show", "-s", "--format=%B", sha)
+        # Git re-encodes each message to UTF-8 whatever its commit encoding or log.outputEncoding says.
+        messages[sha] = git("show", "-s", "--encoding=UTF-8", "--format=%B", sha)
         parents[sha] = git("show", "-s", "--format=%P", sha).split()
         # The line git revert writes; reverting a merge continues it with ", reversing".
         markers = re.findall(r"^This reverts commit ([0-9a-f]{40})(?:\.|, reversing)$", messages[sha], re.M)

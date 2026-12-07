@@ -242,9 +242,9 @@ test("a capture-off WebSearch turn logs and counts what v0.7.1 did", async () =>
     assert.deepEqual(recordedFields, golden.cacheRows)
 
     // The turn's second chat call came straight after its first, so it is warm.
-    assert.deepEqual(rows.map((row) => [row.model, row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens]), [
-      ["claude-opus-4.8", 1, 1500, 1400],
-      ["gpt-5.5", 0, 0, 0],
+    assert.deepEqual(rows.map((row) => [row.model, row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens, row.warmHitRate]), [
+      ["claude-opus-4.8", 1, 1500, 1400, 1400 / 1500],
+      ["gpt-5.5", 0, 0, 0, null],
     ])
   } finally {
     delete runtimeState.thinkEffort

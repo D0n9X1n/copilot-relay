@@ -292,10 +292,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VALIDATED_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
-          # The notes are rendered from the tag; it must still name the commit the assets were built from.
-          tagged="$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")"
-          test "$tagged" = "$VALIDATED_COMMIT" \
-            || { printf '%s\n' "Tag ${RELEASE_TAG} moved after validation; refusing." >&2; exit 1; }
+          # The notes are rendered from the tag, and GitHub attaches the release to the tag on the
+          # remote, so both the checked-out tag and the remote one must still name the commit the
+          # assets were built from: before anything is published, and again after.
+          remote_tag_commit() {
+            # An annotated tag lists its object, then the commit it peels to; the last line wins.
+            local listing sha rest commit=""
+            listing="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")" || return 1
+            while read -r sha rest; do
+              commit="$sha"
+            done <<< "$listing"
+            printf '%s\n' "$commit"
+          }
+          require_tag_unmoved() {
+            test "$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")" = "$VALIDATED_COMMIT" \
+              && test "$(remote_tag_commit)" = "$VALIDATED_COMMIT" \
+              || { printf '%s\n' "Tag ${RELEASE_TAG} moved after validation; refusing." >&2; exit 1; }
+          }
+          require_tag_unmoved
           mkdir release
           cp candidates/npm/* release/
           tag="${RELEASE_TAG}"
@@ -325,3 +339,5 @@ jobs:
             grep -q '(HTTP 404)' "$comparison/lookup.err" || { printf '%s\n' 'GitHub release lookup failed; refusing publication.' >&2; exit 1; }
             gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
           fi
+          # A tag moved while the release was written fails the run, so the mismatch is seen.
+          require_tag_unmoved
