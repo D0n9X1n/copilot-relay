@@ -69,7 +69,7 @@ metadata in the catalog, or whose catalog entry lists `/chat/completions` and
 `/responses` but not `/v1/messages`. When Copilot answers `/chat/completions` with
 `unsupported_api_for_model`, the retry keeps `role: "system"` but serializes the
 history in Responses format, without the Chat-only marks. The same rule applies
-when a non-Claude Chat request retries on Responses. With the default
+when a non-Claude Chat request retries on Responses. With
 `claudeUpstreamApi: chat-completions`, a Claude model never falls back.
 
 ### `/responses`

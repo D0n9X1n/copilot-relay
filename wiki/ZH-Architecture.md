@@ -122,9 +122,9 @@ Messages/token 计数/Responses的非空 POST 正文必须使用 `application/js
 
 模型走哪个上游 **API** 和跑哪个模型是两个问题。`src/copilot/endpoint.ts` 从当前
 提供方目录选择公布的 Chat 或 Responses 接口；两者都可用或元数据缺失时，保留
-已有偏好。新增兼容模型 ID 不需要修改名称名单。Claude 默认固定走
-`/chat/completions`；`claudeUpstreamApi: auto` 优先选择已公布的原生 `/v1/messages`，
-否则按目录选择翻译接口，`messages` 则强制原生。该 Claude 专属设置不改变非 Claude
+已有偏好。新增兼容模型 ID 不需要修改名称名单。对 Claude 模型，默认的
+`claudeUpstreamApi: auto` 优先选择已公布的原生 `/v1/messages`，否则按目录选择翻译接口；
+`messages` 强制原生，`chat-completions` 固定走 `/chat/completions`。该 Claude 专属设置不改变非 Claude
 选择规则。所有路径都公开 Claude Messages
 响应，但原生签名历史与旧 chat bridge 历史不能透明互换。原生错误和拒答不会触发隐蔽
 回退。选择方法见[配置说明](ZH-Configuration.md)，历史与缓存边界见[内部实现](ZH-Internals.md)。
@@ -260,7 +260,7 @@ thinkEffort: max
 upstreamTimeoutSeconds: 180
 youngGenerationMiB: 4
 webSearchBackend:
-claudeUpstreamApi: chat-completions
+claudeUpstreamApi: auto
 models:
   - gpt-6.2-astra
   - claude-opus-5.5

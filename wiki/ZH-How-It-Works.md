@@ -102,9 +102,10 @@ flowchart TD
 
 上游路径包括 `/chat/completions`、`/responses` 和原生 `/v1/messages`。
 `gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.4` 及 `gpt-5.5`/`gpt-5.6` 系列使用 `/responses`，Claude
-模型默认保留 `/chat/completions`。
+模型默认使用原生 `/v1/messages`。
 
-`claudeUpstreamApi: auto` 只在目录公布支持时启用原生 Claude，`messages` 强制启用。
+默认的 `claudeUpstreamApi: auto` 在目录公布支持时启用原生 Claude，否则使用
+`/chat/completions`；`messages` 强制原生，`chat-completions` 保留翻译路由。
 非 Claude 路由不变。原生传输保留签名 thinking 和控制字段，不会为了错误或拒答隐蔽
 回退。不能假定旧 chat bridge 会话与原生历史能够互换。2026-09-30 的小规模缓存试验与
 隔离客户端检查提供了有限原生证据，不是广泛无退化或生产验证，默认值仍保留 chat。

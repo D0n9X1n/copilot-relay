@@ -49,7 +49,7 @@ export function selectCopilotEndpoint(
   }
 
   const isClaude = isClaudeModelId(model)
-  const protocolMode = config.claudeUpstreamApi ?? "chat-completions"
+  const protocolMode = config.claudeUpstreamApi ?? "auto"
 
   // Explicit native selection remains authoritative even with an incomplete catalog.
   if (isClaude && protocolMode === "messages") {

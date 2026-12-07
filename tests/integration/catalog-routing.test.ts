@@ -815,7 +815,8 @@ for (const mode of [undefined, "chat-completions", "auto"] as const) {
             refresh: async () => {},
           },
           async () => {
-            const allowsFallback = (!isClaude || mode === "auto")
+            // An unset policy is the shipped auto default.
+            const allowsFallback = (!isClaude || mode === "auto" || mode === undefined)
               && (endpoints === undefined || endpoints.includes("/responses"))
             const run = () => createChatCompletions(config, {
               model: id,
@@ -1056,7 +1057,7 @@ test("cache metadata follows the negotiated route for every catalog model withou
 for (const stream of [false, true]) {
   test(`a Chat-pinned Claude model without Chat reports a policy conflict before ${stream ? "SSE" : "JSON"}`, async () => {
     const id = "claude-responses-only"
-    const config = configFor(id, { supportedEndpoints: ["/responses"] })
+    const config = { ...configFor(id, { supportedEndpoints: ["/responses"] }), claudeUpstreamApi: "chat-completions" as const }
     let requestCount = 0
 
     runtimeState.modelRouting = { models: [id] }

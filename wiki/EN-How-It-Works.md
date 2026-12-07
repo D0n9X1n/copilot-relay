@@ -110,10 +110,11 @@ Other OpenAI-compatible routes, such as Chat Completions, are intentionally not 
 
 The upstream paths are `/chat/completions`, `/responses`, and native
 `/v1/messages`. `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.4`, and the `gpt-5.5`/`gpt-5.6`
-family use `/responses`. Claude models keep `/chat/completions` by default.
+family use `/responses`. Claude models use native `/v1/messages` by default.
 
-`claudeUpstreamApi: auto` enables native Claude only when the catalog advertises
-it; `messages` forces it. Non-Claude routing does not change. Native transport
+The default `claudeUpstreamApi: auto` enables native Claude when the catalog
+advertises it and otherwise uses `/chat/completions`; `messages` forces native, and
+`chat-completions` keeps the translated route. Non-Claude routing does not change. Native transport
 preserves signed thinking and controls without a covert failure/refusal fallback.
 Old chat-bridge conversations cannot be assumed interchangeable with native
 history. The bounded 2026-09-30 cache trial and isolated client checks provide
