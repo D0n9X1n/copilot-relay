@@ -74,18 +74,12 @@ export function translateToOpenAI(
   })
 
   const outputSchema = requestedOutputSchema(payload)
-  const translatedMessages = normalizeFinalAssistantPrefill(messages)
-
-  // Copilot honors response_format for some chat models and silently ignores it for others, so the
-  // schema also goes in a closing user turn. Appending it keeps every earlier message, and the
-  // cached prefix they form, unchanged.
-  if (outputSchema) {
-    translatedMessages.push({ role: "user", content: outputSchemaInstruction(outputSchema) })
-  }
 
   return {
     model,
-    messages: translatedMessages,
+    messages: normalizeFinalAssistantPrefill(messages),
+    // createChatCompletions also states the schema in a closing user turn, after every other pass
+    // has added its messages.
     response_format: outputSchema ?
       { type: "json_schema", json_schema: { name: "output", strict: true, schema: outputSchema } }
     : undefined,
@@ -105,8 +99,9 @@ export function translateToOpenAI(
 }
 
 // The JSON schema a request asks its reply to match, or undefined when it asks for none. A format
-// the translated routes cannot express is an error rather than a silently unshaped reply.
-function requestedOutputSchema(payload: ClaudeMessagesPayload): Record<string, unknown> | undefined {
+// the translated routes cannot express is an error rather than a silently unshaped reply. Admission
+// calls this before a stream opens, so the error reaches the client as HTTP 400.
+export function requestedOutputSchema(payload: Pick<ClaudeMessagesPayload, "output_config">): Record<string, unknown> | undefined {
   const format = payload.output_config?.format
   if (format === undefined || format === null) {
     return undefined
@@ -119,9 +114,6 @@ function requestedOutputSchema(payload: ClaudeMessagesPayload): Record<string, u
 
   return schema as Record<string, unknown>
 }
-
-const outputSchemaInstruction = (schema: Record<string, unknown>): string =>
-  `Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${JSON.stringify(schema)}`
 
 export function validateClaudeMessages(messages: ClaudeMessage[], native = false): void {
   if (!Array.isArray(messages)) {

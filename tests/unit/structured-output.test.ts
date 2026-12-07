@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { translateToOpenAI } from "../../src/claude/translate"
+import { requestedOutputSchema, translateToOpenAI } from "../../src/claude/translate"
 import { buildResponsesRequestPayload } from "../../src/copilot/responses"
 
 const schema = {
@@ -18,24 +18,16 @@ const request = (format?: unknown) => ({
   ...(format !== undefined && { output_config: { format } }),
 })
 
-test("a JSON schema reaches chat as response_format and a closing instruction", () => {
+test("a JSON schema reaches chat as response_format, leaving the messages for the send path", () => {
+  const plain = translateToOpenAI(request() as never, undefined, undefined, { endpoint: "/chat/completions" })
   const translated = translateToOpenAI(request({ type: "json_schema", schema }) as never, undefined, undefined, { endpoint: "/chat/completions" })
 
   assert.deepEqual(translated.response_format, {
     type: "json_schema",
     json_schema: { name: "output", strict: true, schema },
   })
-  const last = translated.messages.at(-1)
-  assert.equal(last?.role, "user")
-  assert.match(String(last?.content), /JSON Schema/)
-  assert.ok(String(last?.content).includes(JSON.stringify(schema)))
-})
-
-test("the closing instruction leaves every earlier message unchanged", () => {
-  const plain = translateToOpenAI(request() as never, undefined, undefined, { endpoint: "/chat/completions" })
-  const shaped = translateToOpenAI(request({ type: "json_schema", schema }) as never, undefined, undefined, { endpoint: "/chat/completions" })
-
-  assert.deepEqual(shaped.messages.slice(0, plain.messages.length), plain.messages)
+  // The closing instruction is added when the request is sent, after every pass's messages.
+  assert.deepEqual(translated.messages, plain.messages)
 })
 
 test("a JSON schema reaches Responses as text.format", () => {
@@ -54,7 +46,12 @@ test("a request without a format sends no format and no instruction", () => {
 })
 
 test("an unusable format is rejected instead of silently dropped", () => {
-  for (const format of [{ type: "json_schema" }, { type: "json_schema", schema: "not an object" }, { type: "xml" }]) {
-    assert.throws(() => translateToOpenAI(request(format) as never, undefined, undefined, { endpoint: "/chat/completions" }), /output_config\.format/)
+  for (const format of [{ type: "json_schema" }, { type: "json_schema", schema: "not an object" }, { type: "json_schema", schema: [] }, { type: "xml" }]) {
+    assert.throws(() => requestedOutputSchema(request(format) as never), /output_config\.format/)
   }
+})
+
+test("a null format means no format, like an absent one", () => {
+  assert.equal(requestedOutputSchema(request(null) as never), undefined)
+  assert.equal(requestedOutputSchema(request() as never), undefined)
 })

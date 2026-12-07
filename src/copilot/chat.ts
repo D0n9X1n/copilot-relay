@@ -46,6 +46,19 @@ const continuePrefillPrompt =
 const continueAfterNonUserPrompt =
   "Continue based on the context above."
 
+// Copilot honors a JSON schema in response_format for some models and silently ignores it for
+// others, so the schema also goes in a closing user turn. It is appended last, after every other
+// message, so the cached prefix the earlier messages form does not change.
+const withOutputSchemaInstruction = (payload: ChatCompletionsPayload): ChatCompletionsPayload => {
+  if (payload.response_format?.type !== "json_schema") {
+    return payload
+  }
+
+  const schema = JSON.stringify(payload.response_format.json_schema.schema)
+  const instruction = `Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${schema}`
+  return { ...payload, messages: [...payload.messages, { role: "user", content: instruction }] }
+}
+
 type ClientKind = "claude" | "generic"
 
 interface CreateChatCompletionsOptions {
@@ -239,8 +252,9 @@ export const createChatCompletions = async (
   }
   const useResponsesApi = selection.endpoint === "/responses"
   // /responses carries tool-result images in function_call_output; only the chat route moves them.
-  const compatiblePayload =
-    useResponsesApi ? upstreamPayload : normalizeFinalAssistantPrefill(moveToolImagesToUserMessages(upstreamPayload))
+  const compatiblePayload = withOutputSchemaInstruction(
+    useResponsesApi ? upstreamPayload : normalizeFinalAssistantPrefill(moveToolImagesToUserMessages(upstreamPayload)),
+  )
 
   const provider = getCopilotProviderContext(config)
   const enableVision = messagesIncludeImage(compatiblePayload.messages)

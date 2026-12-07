@@ -13,6 +13,7 @@ import { removeBillingLine } from "~/claude/billing-line"
 import { getClaudeRequestInitiator } from "~/claude/initiator"
 import { foldClaudeToolChanges } from "~/claude/tool-changes"
 import {
+  requestedOutputSchema,
   translateToClaude,
   translateToOpenAI,
   validateClaudeMessages,
@@ -607,6 +608,7 @@ claudeRoutes.post("/messages", async (c) => {
         validateNativeMessages(claudePayload)
       } else {
         validateClaudeMessages(claudePayload.messages)
+        requestedOutputSchema(claudePayload)
       }
     }
 
