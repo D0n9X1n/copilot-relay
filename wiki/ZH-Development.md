@@ -361,9 +361,10 @@ linter 依赖。
 快照/原子写入须保留符号链接并检测已观察到的并发编辑。Watcher 只读，拒绝部分文档，
 保留上一次有效设置。不要重新引入默认值迁移，见[内部实现](ZH-Internals.md)。
 
-`claudeUpstreamApi` 默认 `chat-completions`。原生协议正确性与签名历史测试不能解释
-历史拒答。2026-09-30 的有限缓存/客户端检查不能证明广泛无退化或计费等价，不足以支持
-提升为默认。应保留[内部实现](ZH-Internals.md)中的证据及边界。
+`claudeUpstreamApi` 默认 `auto`。测试翻译 chat 路由的用例自行设置
+`claudeUpstreamApi: "chat-completions"`，不依赖默认值。原生协议正确性与签名历史测试不能
+解释历史拒答。应保留[内部实现](ZH-Internals.md)中的证据及边界，包括 2026-12-07 的匹配
+基准测试。
 
 ## 日志规则
 
@@ -393,7 +394,7 @@ HTTP 200 分开报告。不能把有界错误上下文当作逐字节记录。�
 - 公开的 `/v1/embeddings`
 - `/usage`
 - Codex 支持
-- 自动模型选择模式（不是可选的 `claudeUpstreamApi: auto` 协议选择器）
+- 自动模型选择模式（不是 `claudeUpstreamApi: auto` 协议选择器）
 - 限流
 - 仅 Bun 可用的脚本
 - `configVersion` 迁移机制（在 #26 中移除）

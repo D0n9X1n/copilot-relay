@@ -54,7 +54,7 @@ Claude 专用 Chat 路径外，只保留最后至多四条不同消息上的标�
 Claude 请求只有在 `auto` 模式下才能回退：模型在目录中没有端点元数据，或其目录条目列出了
 `/chat/completions` 和 `/responses` 但没有 `/v1/messages`。Copilot 对 `/chat/completions` 回答
 `unsupported_api_for_model` 时，重试仍保留 `role: "system"`，但会将历史记录序列化为 Responses
-格式，不发送 Chat 专用标记。非 Claude 模型的 Chat 请求回退到 Responses 时也遵循这条规则。在默认的
+格式，不发送 Chat 专用标记。非 Claude 模型的 Chat 请求回退到 Responses 时也遵循这条规则。在
 `claudeUpstreamApi: chat-completions` 下，Claude 模型从不回退。
 
 ### `/responses`

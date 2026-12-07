@@ -99,7 +99,7 @@ for (const id of ["future-model", "grok-4.7", "mai-code-1.1-flash", "gpt-6-luna"
 }
 
 // Each case pairs the endpoints a catalog advertises with the expected outcome:
-// `pinned` under the default and chat-completions policies, `auto` under auto.
+// `pinned` under the chat-completions policy, `auto` under auto and the default.
 // A path is the selected endpoint; any other value is the reason none was.
 const claudePolicyCases = [
   { endpoints: undefined, pinned: "/chat/completions", auto: "/chat/completions", autoFallback: true },
@@ -123,7 +123,7 @@ const expectedClaudeOutcome = (
     return "/v1/messages"
   }
 
-  if (mode === "auto") {
+  if (mode === "auto" || mode === undefined) {
     return fixture.auto
   }
 
@@ -141,7 +141,7 @@ for (const mode of [undefined, "chat-completions", "auto", "messages"] as const)
 
       if (selection.endpoint) {
         assert.equal(selection.endpoint, expected)
-        assert.equal(selection.responsesFallback, mode === "auto" && fixture.autoFallback === true)
+        assert.equal(selection.responsesFallback, (mode === "auto" || mode === undefined) && fixture.autoFallback === true)
       } else {
         assert.equal(selection.reason, expected)
       }

@@ -423,11 +423,11 @@ preserve symlinks and detect observed concurrent edits. The watcher is read-only
 and rejects partial documents, retaining the last valid settings. Do not reintroduce
 default migrations; see [Internals](EN-Internals.md).
 
-`claudeUpstreamApi` defaults to `chat-completions`. Native protocol correctness and
-signed-history tests do not explain historical refusals. The bounded 2026-09-30
-cache/client checks do not establish broad non-regression or billing equivalence,
-so they do not justify default promotion. Preserve the evidence and limitations in
-[Internals](EN-Internals.md).
+`claudeUpstreamApi` defaults to `auto`. Tests that exercise the translated chat
+route set `claudeUpstreamApi: "chat-completions"` themselves instead of relying on
+the default. Native protocol correctness and signed-history tests do not explain
+historical refusals. Preserve the evidence and limitations, including the 2026-12-07
+matched benchmark, in [Internals](EN-Internals.md).
 
 ## Logging rules
 
@@ -462,7 +462,7 @@ Do not reintroduce these without a product decision:
 - public `/v1/embeddings`
 - `/usage`
 - Codex support
-- Automatic model-selection mode (not the opt-in `claudeUpstreamApi: auto` protocol selector)
+- Automatic model-selection mode (not the `claudeUpstreamApi: auto` protocol selector)
 - rate limiting
 - Bun-only scripts
 - `configVersion` migration machinery (removed in #26)

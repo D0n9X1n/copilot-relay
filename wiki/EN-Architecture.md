@@ -137,9 +137,9 @@ Which upstream *API* a model uses is a separate question from which model runs.
 `src/copilot/endpoint.ts` selects an advertised Chat or Responses endpoint from
 the current provider's catalog, preserving the existing preference when both
 are available or metadata is missing. New compatible model IDs need no name-list
-change. Claude models remain pinned to `/chat/completions` by default;
-`claudeUpstreamApi: auto` prefers advertised native `/v1/messages`, otherwise uses
-the translated catalog choice, and `messages` forces native. This Claude-only
+change. For Claude models the default `claudeUpstreamApi: auto` prefers
+advertised native `/v1/messages`, otherwise uses the translated catalog choice;
+`messages` forces native and `chat-completions` pins `/chat/completions`. This Claude-only
 setting does not change non-Claude selection.
 All paths expose Claude Messages responses, but native signed history and old
 chat-bridge history are not transparently interchangeable. Native failures and
@@ -283,7 +283,7 @@ thinkEffort: max
 upstreamTimeoutSeconds: 180
 youngGenerationMiB: 4
 webSearchBackend:
-claudeUpstreamApi: chat-completions
+claudeUpstreamApi: auto
 models:
   - gpt-6.2-astra
   - claude-opus-5.5

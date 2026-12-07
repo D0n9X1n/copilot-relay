@@ -27,6 +27,10 @@ export interface ProxyConfig {
   admittedAt?: number
 }
 
+// The Claude protocol policy in effect. An unset key is the shipped default, auto.
+export const claudeUpstreamPolicy = (config: Pick<ProxyConfig, "claudeUpstreamApi">): NonNullable<ProxyConfig["claudeUpstreamApi"]> =>
+  config.claudeUpstreamApi ?? "auto"
+
 export interface ProxyEnv {
   // Set only by the relay's own in-process calls, such as the model probe; no client can set it.
   Bindings: {

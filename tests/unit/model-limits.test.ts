@@ -254,12 +254,9 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
       }])
       assert.match(lines.join("\n"), /Summary: 1 passed/)
 
-      // The default and chat-completions policies skip this native-only model
-      // without sending a request.
-      for (const mode of [undefined, "chat-completions"] as const) {
-        assert.equal(await probeModels({ ...config, claudeUpstreamApi: mode }, [[id, model]], options), 2)
-        assert.equal(requests.length, 1)
-      }
+      // The chat-completions policy skips this native-only model without sending a request.
+      assert.equal(await probeModels({ ...config, claudeUpstreamApi: "chat-completions" }, [[id, model]], options), 2)
+      assert.equal(requests.length, 1)
 
       assert.match(lines.join("\n"), /SKIPPED.*Protocol policy conflict/)
 

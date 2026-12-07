@@ -502,7 +502,7 @@ budget ended with `max_tokens` and no text, while 2,000 tokens returned valid JS
 `shouldUseNativeMessages` in `src/copilot/native.ts` applies only to routed IDs
 starting with `claude-`. `auto` requires advertised `/v1/messages` support from
 the current provider's catalog, `messages` forces native, and `chat-completions`
-pins Chat translation. The last is still the default; non-Claude models use the
+pins Chat translation. `auto` is the default; non-Claude models use the
 catalog-driven translated selector regardless of this Claude-only setting.
 
 `createNativeMessages` preserves message/block structure, signed thinking and
@@ -1174,9 +1174,34 @@ These small `low`-effort observations show warm cache reuse in the tested sequen
 not broad non-regression across effort, concurrency, cache expiry, long sessions
 or near-limit prompts. **Billing-cost equivalence is unavailable**: native reports
 cold cache writes explicitly, while chat does not expose an equivalent category.
-Keep `claudeUpstreamApi: chat-completions` as the default; the evidence does not
-justify promotion. Preserving signed history is a correctness requirement, but
-reasoning flattening is still not proven to have caused the historical refusal.
+That trial alone did not justify promotion. Preserving signed history is a
+correctness requirement, but reasoning flattening is still not proven to have caused
+the historical refusal.
+
+### Matched Claude Code benchmark (2026-12-07)
+
+This benchmark promoted `auto` to the shipped default. Two relays ran from isolated
+homes on separate ports and differed only in `claudeUpstreamApi`
+(`chat-completions` against `auto`). Real Claude Code drove `claude-opus-5.5`
+through the same three sessions on a fresh folder: read six files with separate tool
+calls and write an index, add a function, then answer a question about it. The
+benchmark ran two rounds, chat first in one and native first in the other.
+
+| Route | Calls | Prompt tokens | Cache read | Cache write | Uncached | Output | Refusals |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `/chat/completions` | 29 | 498,810 | 469,437 (94.11%) | not reported | 29,373 | 3,306 | 0 |
+| `/v1/messages` | 21 | 359,264 | 340,495 (94.78%) | 18,487 | 282 | 3,229 | 0 |
+
+Prompt tokens count every input category on both routes, as above. All twelve
+sessions produced the same files. Native needed fewer calls because Claude Code
+issued parallel tool calls in one turn there. Billing equivalence is still not
+measured: chat reports no cache-write category, so its uncached count includes what
+native reports as writes.
+
+Over 2026-12-04 to 2026-12-06, 39 Opus responses on the live relay ended with Chat
+`finish_reason=content_filter`, which Claude Code shows as "safeguards flagged".
+All were on `/chat/completions`; Gemini, GPT and Grok had none. The benchmark had no
+refusal on either route; it does not show why the chat route refused.
 
 ### Isolated Claude Code checks (2026-09-30)
 
@@ -1236,7 +1261,7 @@ endpoint and the fallback decision separately for requests and token counts. A C
 Chat request can fall back in `auto` mode when its endpoint metadata is absent, or when
 it advertises Chat and Responses but not native Messages. Its operator turns retain
 `role: "system"` on both attempts; explicit breakpoints appear only on the Chat wire.
-The same separation applies to non-Claude Chat models, which always keep system roles. With the default
+The same separation applies to non-Claude Chat models, which always keep system roles. With
 `claudeUpstreamApi: chat-completions`, a Claude model never falls back. Validation and effort
 selection run on the original messages first. GPT models keep `role: "system"`: with the
 reminder sent as `role: "system"` on every request, gpt-6-astra on `/responses` read

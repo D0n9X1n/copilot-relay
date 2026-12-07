@@ -829,9 +829,9 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
       refreshCopilotToken: async () => {
         throw new Error("Unrecorded replay refresh")
       },
-      ...(manifest.config.claudeUpstreamApi && {
-        claudeUpstreamApi: manifest.config.claudeUpstreamApi as ProxyConfig["claudeUpstreamApi"],
-      }),
+      // Captures record the effective policy. One without it was recorded under the earlier
+      // Chat default, so it replays on the route it actually used.
+      claudeUpstreamApi: (manifest.config.claudeUpstreamApi ?? "chat-completions") as ProxyConfig["claudeUpstreamApi"],
     }
     const runtime = {
       modelRouting: { models: manifest.runtime.selectedModelIds },

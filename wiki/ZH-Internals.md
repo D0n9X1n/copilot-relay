@@ -426,7 +426,7 @@ Claude Code 用顶层 `output_config.format`（类型 `json_schema`）请求结�
 
 `src/copilot/native.ts` 的 `shouldUseNativeMessages` 仅作用于路由后以 `claude-` 开头
 的 ID。`auto` 要求当前上游目录公布 `/v1/messages` 支持，`messages` 强制原生，
-`chat-completions` 固定 Chat 翻译。最后一项仍是默认值；非 Claude 模型不受该
+`chat-completions` 固定 Chat 翻译。`auto` 是默认值；非 Claude 模型不受该
 Claude 专属设置影响，按目录选择翻译接口。
 
 `createNativeMessages` 保留消息/block 结构、签名 thinking 与 redacted-thinking block、
@@ -977,9 +977,29 @@ native；其首次冷请求返回拒答，试验随后停止。中断也是结�
 
 这些小规模 `low` effort 观察只说明被测序列存在热缓存复用，不能证明跨 effort、并发、
 缓存到期、长会话或接近容量上限时广泛无退化。**无法确定计费成本等价**：native 明确
-报告冷缓存写入，chat 没有暴露对应类别。默认值继续保持
-`claudeUpstreamApi: chat-completions`，现有证据不足以提升原生为默认。保留签名历史是
+报告冷缓存写入，chat 没有暴露对应类别。仅凭这次试验不足以提升原生为默认。保留签名历史是
 正确性要求，但仍未证明历史拒答是推理内容扁平化导致的。
+
+### Claude Code 匹配基准测试（2026-12-07）
+
+这次基准测试把 `auto` 提升为发布默认值。两个 relay 使用隔离的 home 和不同端口，只有
+`claudeUpstreamApi` 不同（`chat-completions` 对 `auto`）。真实 Claude Code 驱动
+`claude-opus-5.5`，在新文件夹上跑同样的三个会话：用独立工具调用读取六个文件并写出 index，
+添加一个函数，再回答关于它的问题。共跑两轮，一轮 chat 先，一轮 native 先。
+
+| 路由 | 调用 | 提示 token | 缓存读取 | 缓存写入 | 未缓存 | 输出 | 拒答 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `/chat/completions` | 29 | 498,810 | 469,437（94.11%） | 未报告 | 29,373 | 3,306 | 0 |
+| `/v1/messages` | 21 | 359,264 | 340,495（94.78%） | 18,487 | 282 | 3,229 | 0 |
+
+两条路由的提示 token 都按上文方法计入所有输入类别。十二个会话产生的文件相同。native
+调用更少，因为 Claude Code 在那里把并行工具调用放在同一回合。计费是否等价仍未测量：chat
+没有缓存写入类别，所以它的未缓存数包含了 native 报告为写入的部分。
+
+2026-12-04 到 2026-12-06 期间，线上 relay 有 39 个 Opus 响应以 Chat
+`finish_reason=content_filter` 结束，Claude Code 显示为 "safeguards flagged"。它们全部
+发生在 `/chat/completions`；Gemini、GPT 和 Grok 没有。这次基准测试两条路由都没有拒答；
+它不能说明 chat 路由为何拒答。
 
 ### 隔离 Claude Code 检查（2026-09-30）
 
@@ -1029,7 +1049,7 @@ system 回合，会把缓存读取限制在工具加原始 system prompt；只�
 计数时分别传递首选端点与是否允许回退。在 `auto` 模式下，若 Claude 模型的端点元数据缺失，或目录
 只列出 Chat 和 Responses 而没有原生 Messages，Chat 请求可以回退。这时两次尝试中的操作者消息
 都保留 `role: "system"`；只有发往 Chat 的请求携带显式断点。非 Claude 模型采用同样的断点处理，
-并始终保留 system 角色。在默认的
+并始终保留 system 角色。在
 `claudeUpstreamApi: chat-completions` 下，Claude 模型从不回退。校验和 effort 选择先基于
 原始消息执行。GPT 模型保留 `role: "system"`：
 每次请求都以 `role: "system"` 发送提醒时，`/responses` 上的 gpt-6-astra 每个热请求仍有

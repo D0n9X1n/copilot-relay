@@ -3,7 +3,7 @@ import fs, { type FileHandle } from "node:fs/promises"
 import type { Stats } from "node:fs"
 import path from "node:path"
 
-import type { ProxyConfig } from "./config"
+import { claudeUpstreamPolicy, type ProxyConfig } from "./config"
 import { createUpstreamDeadline } from "./deadline"
 import { sameFile, sameOpenedFile } from "./file-identity"
 import { log, registerLogSecret } from "./log"
@@ -628,7 +628,6 @@ export class RequestTrace {
 
     const { modelCatalog, modelRouting, upstreamBaseUrl: _base, ...policy } = runtime
     const catalog = modelCatalog ?? config.modelCatalog
-    const nativeMode = (config as ProxyConfig & { claudeUpstreamApi?: string }).claudeUpstreamApi
     this.manifest = {
       format: 2,
       relayVersion: appVersion,
@@ -649,7 +648,8 @@ export class RequestTrace {
         upstreamTimeoutMs: config.upstreamTimeoutMs,
         vsCodeVersion: config.vsCodeVersion,
         webSearchBackend: config.webSearchBackend,
-        ...(nativeMode && { claudeUpstreamApi: nativeMode }),
+        // The effective policy, so a replay never depends on the default of the replaying release.
+        claudeUpstreamApi: claudeUpstreamPolicy(config),
       },
       runtime: {
         ...policy,

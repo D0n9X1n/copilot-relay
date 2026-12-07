@@ -835,6 +835,7 @@ test("passes config values through unchanged except unset optional keys", () => 
   assert.deepEqual(status.models, ["gpt-x", "opus-x"])
   assert.equal(status.webSearchBackend, null)
   assert.equal(status.upstreamProxy, null)
+  assert.equal(status.claudeUpstreamApi, "auto")
 })
 
 // Config carrying a credential in the URL path, used for the disclosure tests
