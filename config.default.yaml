@@ -74,7 +74,7 @@ youngGenerationMiB: 4
 webSearchBackend:
 
 # Claude upstream protocol: auto uses native Messages when the catalog advertises it,
-# else the translated chat route. Alternatives: messages, chat-completions.
+# else the translated route the catalog advertises. Alternatives: messages, chat-completions.
 claudeUpstreamApi: auto
 
 # Ordered upstream Copilot model IDs. The first is the default.

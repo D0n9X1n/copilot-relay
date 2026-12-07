@@ -94,7 +94,7 @@ upstream ID starting with `claude-`, `claudeUpstreamApi` then chooses:
 | Value | Behavior |
 | --- | --- |
 | `chat-completions` | Keep the translated Copilot `/chat/completions` path. |
-| `auto` | Default. Use native `/v1/messages` when the current provider's cached model catalog advertises that endpoint; otherwise use the translated path. |
+| `auto` | Default. Use native `/v1/messages` when the current provider's cached model catalog advertises that endpoint; otherwise use the translated route the catalog advertises (`/chat/completions` or `/responses`). |
 | `messages` | Force native `/v1/messages` for Claude models, even without an advertised capability. Upstream rejection remains an error. |
 
 Non-Claude models use catalog-driven chat/Responses selection in every mode.
@@ -287,7 +287,7 @@ authentication, or discovery failure; `2` any other non-pass result or no models
 
 ### Switching models within a conversation
 
-For example, `claude-opus-5.5` uses Chat Completions under the default Claude policy, while a selected GPT model that only advertises Responses uses Responses. A new request selects its destination from the current model
+For example, `claude-opus-5.5` uses native Messages under the default Claude policy, while a selected GPT model that only advertises Responses uses Responses. A new request selects its destination from the current model
 selector and resolves effort from that request's fields and history. An admitted
 request keeps its routing and effort snapshot even if configuration changes
 while its response or WebSearch passes are in flight.

@@ -89,7 +89,7 @@ models:
 | 值 | 行为 |
 | --- | --- |
 | `chat-completions` | 保留经翻译的 Copilot `/chat/completions` 路径。 |
-| `auto` | 默认值。当前上游的缓存模型目录公布了 `/v1/messages` 时使用该原生接口，否则走翻译路径。 |
+| `auto` | 默认值。当前上游的缓存模型目录公布了 `/v1/messages` 时使用该原生接口，否则走目录公布的翻译路由（`/chat/completions` 或 `/responses`）。 |
 | `messages` | 强制 Claude 模型走原生 `/v1/messages`，即使目录未公布支持；上游拒绝仍作为错误返回。 |
 
 所有模式下，非 Claude 模型都根据目录选择 chat/Responses。当前提供方的
@@ -244,7 +244,7 @@ ID `claude-opus-5.5` 时，还接受已观察到的 provider 拼写 `claude-opus
 
 ### 在同一会话中切换模型
 
-例如，`claude-opus-5.5` 在默认 Claude 协议策略下使用 Chat Completions，而只公布 Responses 的 GPT 模型使用 Responses。每个新请求按当前模型选择器决定目标，
+例如，`claude-opus-5.5` 在默认 Claude 协议策略下使用原生 Messages，而只公布 Responses 的 GPT 模型使用 Responses。每个新请求按当前模型选择器决定目标，
 并从该请求的字段和历史中解析 effort。请求接入后，即使配置在响应或 WebSearch
 各阶段执行期间发生变化，它仍保留原来的路由和 effort 快照。
 

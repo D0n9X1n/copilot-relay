@@ -462,7 +462,7 @@ Do not reintroduce these without a product decision:
 - public `/v1/embeddings`
 - `/usage`
 - Codex support
-- Automatic model-selection mode (not the opt-in `claudeUpstreamApi: auto` protocol selector)
+- Automatic model-selection mode (not the `claudeUpstreamApi: auto` protocol selector)
 - rate limiting
 - Bun-only scripts
 - `configVersion` migration machinery (removed in #26)

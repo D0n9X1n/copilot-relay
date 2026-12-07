@@ -113,13 +113,13 @@ The upstream paths are `/chat/completions`, `/responses`, and native
 family use `/responses`. Claude models use native `/v1/messages` by default.
 
 The default `claudeUpstreamApi: auto` enables native Claude when the catalog
-advertises it and otherwise uses `/chat/completions`; `messages` forces native, and
-`chat-completions` keeps the translated route. Non-Claude routing does not change. Native transport
+advertises it and otherwise takes the translated route the catalog advertises;
+`messages` forces native, and `chat-completions` keeps `/chat/completions`. Non-Claude routing does not change. Native transport
 preserves signed thinking and controls without a covert failure/refusal fallback.
 Old chat-bridge conversations cannot be assumed interchangeable with native
-history. The bounded 2026-09-30 cache trial and isolated client checks provide
-limited native evidence, not broad non-regression or production validation; chat
-remains the default. Results, including an interrupted trial's refusal, are in
+history. A 2026-12-07 matched benchmark of real Claude Code sessions found the
+native cache rate no lower than chat's, with fewer prompt tokens and no refusal on
+either route. Results, including the earlier interrupted trial, are in
 [Internals](EN-Internals.md); protocol selection is in [Configuration](EN-Configuration.md).
 
 ## Auth and tokens

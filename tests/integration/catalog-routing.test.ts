@@ -965,6 +965,46 @@ for (const position of ["active", "pending", "clear-at"] as const) {
   }
 }
 
+// An unset policy is the auto default, so a native-only control waits for catalog
+// discovery instead of being rejected as translated history first.
+for (const mode of [undefined, "auto"] as const) {
+  test(`${mode ?? "default"} policy discovers native Messages before validating a clear_at control`, async () => {
+    const id = "claude-discovered"
+    const config = { ...configFor("previous-model", {}), claudeUpstreamApi: mode }
+    const paths: string[] = []
+
+    runtimeState.modelRouting = { models: [id] }
+
+    await withRecordedTransport(
+      {
+        fetch: async (request) => {
+          paths.push(request.path)
+
+          if (request.path === "/models") {
+            return Response.json({ data: [{ id, supported_endpoints: ["/chat/completions", "/v1/messages"], capabilities: { type: "chat" } }] })
+          }
+
+          return reply(request)
+        },
+        refresh: async () => {},
+      },
+      async () => {
+        const response = await post(config, {
+          model: id,
+          messages: [
+            { role: "user", content: "Fixture" },
+            { role: "system", content: "Remember the question.", clear_at: "next_user_message" },
+          ],
+        })
+
+        assert.equal(response.status, 200, await response.clone().text())
+      },
+    )
+
+    assert.deepEqual(paths, ["/models", "/v1/messages"])
+  })
+}
+
 test("catalog Responses preserves cache key and prefix across appended turns and effort changes", async () => {
   const id = "grok-4.7"
   const config = configFor(id, {

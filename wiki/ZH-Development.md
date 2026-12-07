@@ -394,7 +394,7 @@ HTTP 200 分开报告。不能把有界错误上下文当作逐字节记录。�
 - 公开的 `/v1/embeddings`
 - `/usage`
 - Codex 支持
-- 自动模型选择模式（不是可选的 `claudeUpstreamApi: auto` 协议选择器）
+- 自动模型选择模式（不是 `claudeUpstreamApi: auto` 协议选择器）
 - 限流
 - 仅 Bun 可用的脚本
 - `configVersion` 迁移机制（在 #26 中移除）
