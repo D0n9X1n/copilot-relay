@@ -574,6 +574,67 @@ test("an entry after the active file is replaced goes to the new file even when 
   assert.match(await fs.readFile(getLogPath(), "utf8"), /^\S+ info after identical replace\n$/)
 })
 
+// Why: a copy back to the path has the renamed file's size too, so size alone cannot tell them apart.
+// Its birth time differs, where the platform reports one.
+test("an entry after the active file is copied back goes to the copy even with the old identity and size", async (t) => {
+  pinClock(t)
+
+  log.info("before copy back")
+  await readActiveLog()
+  const original = await fs.lstat(getLogPath())
+  await fs.rename(getLogPath(), `${getLogPath()}.old`)
+  await fs.copyFile(`${getLogPath()}.old`, getLogPath())
+  const copy = await fs.lstat(getLogPath())
+  if (copy.birthtimeMs === 0 || copy.birthtimeMs === original.birthtimeMs) {
+    t.skip("this file system reports no distinct birth time")
+    return
+  }
+
+  const lstat = fs.lstat
+  let spoofed = false
+  t.mock.method(fs, "lstat", async (target: Parameters<typeof fs.lstat>[0]) => {
+    const stat = await lstat(target)
+    if (String(target) === getLogPath() && !spoofed) {
+      spoofed = true
+      stat.dev = original.dev
+      stat.ino = original.ino
+    }
+
+    return stat
+  })
+
+  log.info("after copy back")
+  await flushLogs()
+
+  assert.equal(spoofed, true, "the reuse check must have run")
+  assert.match(await fs.readFile(`${getLogPath()}.old`, "utf8"), /^\S+ info before copy back\n$/)
+  assert.match(await fs.readFile(getLogPath(), "utf8"), /info before copy back\n\S+ info after copy back\n$/)
+})
+
+// Why: another process appending to the same file changes its size between batches. The writer
+// compares the path with the open file as it is now, so it keeps one open handle.
+test("another writer appending between batches does not reopen the file", async (t) => {
+  pinClock(t)
+  const open = t.mock.method(fs, "open")
+
+  log.info("first own batch")
+  await readActiveLog()
+  for (const index of [1, 2, 3]) {
+    await fs.appendFile(getLogPath(), `2026-12-07T00:00:0${index}.000Z info other writer ${index}\n`)
+    log.info(`own batch ${index}`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+
+  await flushLogs()
+
+  assert.equal(open.mock.calls.filter((call) => call.arguments[0] === getLogPath()).length, 1)
+  const content = await fs.readFile(getLogPath(), "utf8")
+  for (const index of [1, 2, 3]) {
+    assert.match(content, new RegExp(`other writer ${index}\\n`))
+    assert.match(content, new RegExp(`own batch ${index}\\n`))
+  }
+})
+
 // Why: reusing one open handle across batches is the point of the writer. A reuse check that never
 // passed would reopen the file for every batch and still pass the tests above.
 test("batches written within a second share one open of the unchanged file", async (t) => {

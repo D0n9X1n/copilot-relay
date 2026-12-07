@@ -253,9 +253,6 @@ interface ActiveLog {
   filePath: string
   handle: FileHandle
   identity: Stats
-  // The file's size as this writer last saw it on the open handle. A file that replaced it at the
-  // same path can report the same identity on Windows, but not, in practice, the same size.
-  size: number
   // The log directories as checked when the file was opened, in logDirectories order.
   directories: Array<Stats>
 }
@@ -277,6 +274,10 @@ const maxLogWriteBytes = 256 * 1024
 const hasMode = (stats: Stats, mode: number): boolean =>
   process.platform === "win32" || (stats.mode & 0o777) === mode
 
+// A birth time of 0 means the platform or file system does not report one, so it proves nothing.
+const sameBirth = (path: Stats, opened: Stats): boolean =>
+  path.birthtimeMs === 0 || opened.birthtimeMs === 0 || path.birthtimeMs === opened.birthtimeMs
+
 const isSameDirectory = (current: Stats | undefined, checked: Stats): boolean =>
   current !== undefined
     && current.isDirectory()
@@ -287,16 +288,24 @@ const isSameDirectory = (current: Stats | undefined, checked: Stats): boolean =>
 // inside the same private directories. lstat of the file follows links in its parent path, so the
 // directories are checked too. A rename, deletion, replacement, second hard link, replaced
 // directory or loosened mode reopens with the full checks.
+//
+// On Windows a file created at once at the same path can report the renamed file's index while its
+// path stat reports dev 0, so the identity alone is not proof. The path must also show the open
+// file's current size, read now from the handle, so another writer's appends do not force a reopen,
+// and the same birth time where the platform reports one, which a copy or a new file does not share.
 const isStillActive = async (active: ActiveLog): Promise<boolean> => {
   const [current, ...directories] = await Promise.all(
     [active.filePath, ...logDirectories].map((target) => fs.lstat(target).catch(() => undefined)),
   )
+  const opened = await active.handle.stat().catch(() => undefined)
 
   return current !== undefined
+    && opened !== undefined
     && current.isFile()
     && current.nlink === 1
     && sameOpenedFile(current, active.identity)
-    && current.size === active.size
+    && current.size === opened.size
+    && sameBirth(current, opened)
     && hasMode(current, 0o600)
     && active.directories.every((checked, index) => isSameDirectory(directories[index], checked))
 }
@@ -338,7 +347,7 @@ const openPrivateLog = async (filePath: string, directories: Array<Stats>): Prom
       await handle.chmod(0o600)
     }
 
-    return { filePath, handle, identity: opened, size: opened.size, directories }
+    return { filePath, handle, identity: opened, directories }
   } catch (error) {
     await handle.close().catch(() => undefined)
     throw error
@@ -395,11 +404,6 @@ const appendLogLines = async (filePath: string, lines: Array<string>): Promise<v
   }
 
   await handle.appendFile(chunk)
-
-  // Another writer may have appended too, so the size comes from the file, not from what was written.
-  if (activeLog?.handle === handle) {
-    activeLog.size = (await handle.stat()).size
-  }
 }
 
 const drainLogQueue = async (): Promise<void> => {
