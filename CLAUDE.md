@@ -31,12 +31,17 @@ npm version X.Y.Z --no-git-tag-version
 npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
 git checkout -b release/vX.Y.Z && git commit -am "Release vX.Y.Z"   # a release PR, like any change
 gh pr checks <release-PR> && gh pr merge <release-PR> --merge --delete-branch
-git checkout main && git pull --ff-only   # main CI must pass on this exact merge commit
-python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>   # read the notes first
-git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # ← point of no return
+git checkout main && git pull --ff-only
+sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one SHA for every step below
+gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
+python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # read the notes first
+gh issue list --state open && gh pr list --state open   # both must be empty
+git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
 
 Release notes list one line per merged pull request — its title and `#N` — plus any commit pushed directly to `main`, so the PR title is what readers see. Write it for them.
+
+**Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you previewed and checked; never tag an implicit `HEAD` that another merge may have moved.
 
 Then verify it actually shipped — `npm view copilot-relay version` and `gh release view vX.Y.Z` — and close the milestone.
 

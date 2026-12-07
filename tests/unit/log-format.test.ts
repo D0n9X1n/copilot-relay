@@ -539,6 +539,41 @@ test("an entry logged after the active file is replaced goes to the new file", a
   assert.match(await fs.readFile(getLogPath(), "utf8"), /^\S+ info after replace\n$/)
 })
 
+// Why: NTFS can give a file created at once in the same directory the file index of one just renamed
+// away, and a Windows path stat can report dev 0, so the identity alone looks unchanged. This
+// reproduces that on any platform: while the handle is still open, the replaced path reports the old
+// identity to the writer's reuse check.
+test("an entry after the active file is replaced goes to the new file even when the path reports the old identity", async (t) => {
+  pinClock(t)
+
+  log.info("before identical replace")
+  await readActiveLog()
+  const original = await fs.lstat(getLogPath())
+  await fs.rename(getLogPath(), `${getLogPath()}.old`)
+  await fs.writeFile(getLogPath(), "", { mode: 0o600 })
+
+  // Only the reuse check sees the old identity; opening the new file checks the real one.
+  const lstat = fs.lstat
+  let spoofed = false
+  t.mock.method(fs, "lstat", async (target: Parameters<typeof fs.lstat>[0]) => {
+    const stat = await lstat(target)
+    if (String(target) === getLogPath() && !spoofed) {
+      spoofed = true
+      stat.dev = original.dev
+      stat.ino = original.ino
+    }
+
+    return stat
+  })
+
+  log.info("after identical replace")
+  await flushLogs()
+
+  assert.equal(spoofed, true, "the reuse check must have run")
+  assert.match(await fs.readFile(`${getLogPath()}.old`, "utf8"), /^\S+ info before identical replace\n$/)
+  assert.match(await fs.readFile(getLogPath(), "utf8"), /^\S+ info after identical replace\n$/)
+})
+
 // Why: reusing one open handle across batches is the point of the writer. A reuse check that never
 // passed would reopen the file for every batch and still pass the tests above.
 test("batches written within a second share one open of the unchanged file", async (t) => {

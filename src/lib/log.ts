@@ -253,6 +253,9 @@ interface ActiveLog {
   filePath: string
   handle: FileHandle
   identity: Stats
+  // The file's size as this writer last saw it on the open handle. A file that replaced it at the
+  // same path can report the same identity on Windows, but not, in practice, the same size.
+  size: number
   // The log directories as checked when the file was opened, in logDirectories order.
   directories: Array<Stats>
 }
@@ -293,6 +296,7 @@ const isStillActive = async (active: ActiveLog): Promise<boolean> => {
     && current.isFile()
     && current.nlink === 1
     && sameOpenedFile(current, active.identity)
+    && current.size === active.size
     && hasMode(current, 0o600)
     && active.directories.every((checked, index) => isSameDirectory(directories[index], checked))
 }
@@ -334,7 +338,7 @@ const openPrivateLog = async (filePath: string, directories: Array<Stats>): Prom
       await handle.chmod(0o600)
     }
 
-    return { filePath, handle, identity: opened, directories }
+    return { filePath, handle, identity: opened, size: opened.size, directories }
   } catch (error) {
     await handle.close().catch(() => undefined)
     throw error
@@ -391,6 +395,11 @@ const appendLogLines = async (filePath: string, lines: Array<string>): Promise<v
   }
 
   await handle.appendFile(chunk)
+
+  // Another writer may have appended too, so the size comes from the file, not from what was written.
+  if (activeLog?.handle === handle) {
+    activeLog.size = (await handle.stat()).size
+  }
 }
 
 const drainLogQueue = async (): Promise<void> => {

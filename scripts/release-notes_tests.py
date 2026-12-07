@@ -172,7 +172,13 @@ class ReleaseNotesTests(unittest.TestCase):
             self.commit(message)
 
         if merge_main:
+            # Main moves on while the branch is open, so the branch really merges it back in.
+            self.git("checkout", "-q", main)
+            self.commit(f"main moved during #{number}")
+            self.git("checkout", "-q", f"topic-{number}")
             self.git("merge", "--no-ff", "-qm", f"Merge main into topic-{number}", main)
+            parents = self.git("log", "-1", "--format=%P").split()
+            self.assertEqual(len(parents), 2, "the branch must hold a real merge of main")
 
         self.git("checkout", "-q", main)
         self.git("merge", "--no-ff", "-q", "-m", f"Merge pull request #{number} from owner/topic-{number}",
@@ -198,11 +204,19 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(changes[0].rsplit(" (", 1)[0], "- Direct push to main")
         self.assertEqual(changes[1], "- Forward structured output on the translated routes (#81)")
         self.assertEqual(changes[2], "- Route Claude models through native Messages by default (#80)")
-        self.assertEqual(changes[3].rsplit(" (", 1)[0], "- implement release notes")
-        self.assertEqual(len(changes), 4)
+        # A commit that landed on main while #80 was open is on the first-parent line, so it is listed.
+        self.assertEqual(changes[3].rsplit(" (", 1)[0], "- main moved during \\#80")
+        self.assertEqual(changes[4].rsplit(" (", 1)[0], "- implement release notes")
+        self.assertEqual(len(changes), 5)
         for hidden in ("wip: first try", "Fix review findings", "Test the unset policy", "implement (",
                        "fix typo", "Merge main into", "Merge pull request"):
             self.assertNotIn(hidden, rendered)
+
+    def test_commit_text_with_record_separator_bytes_still_renders(self):
+        self.git("commit", "--allow-empty", "-qm", "subject\x1eafter", "-m", "body one\x1etwo\x1f")
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- subject after (", rendered)
 
     def test_merge_without_a_title_body_falls_back_to_its_subject(self):
         branch = self.git("branch", "--show-current")
@@ -230,14 +244,24 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("[#75]", rendered)
         self.assertNotIn("- feature body (", rendered)
 
-    def test_preview_renders_changes_for_a_commit_without_a_tag_or_assets(self):
+    def test_preview_renders_issues_and_changes_without_a_tag_or_assets(self):
         self.merge_pr(83, "Preview the notes before tagging", ["work"])
         merge = self.git("rev-parse", "HEAD")
         for sha in self.git("rev-list", f"{self.base}..{merge}").splitlines():
             self.association(sha)
 
+        self.association(merge, [83])
+        self.pr(83, merge, [84])
+        self.issue(84, [helpers.pr_closer(83, merge)])
+        # No release assets exist for a commit that is not tagged yet.
+        for path in self.assets.iterdir():
+            path.unlink()
+
+        self.assets.rmdir()
         result = self.cli("--preview", merge, "v0.3.8")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## Resolved issues", result.stdout)
+        self.assertIn("[#84]", result.stdout)
         self.assertIn("## Changes since v0.3.8", result.stdout)
         self.assertIn("- Preview the notes before tagging (#83)", result.stdout)
         self.assertNotIn("## Downloads", result.stdout)

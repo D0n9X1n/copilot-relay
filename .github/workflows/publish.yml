@@ -29,12 +29,16 @@ jobs:
       contents: read
       # Reads main's CI runs to confirm the tagged commit passed them.
       actions: read
+    outputs:
+      # validate publishes only this commit, so a tag moved after this check cannot ship unchecked.
+      commit: ${{ steps.main.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           fetch-depth: 0
       - name: Verify the release commit is on main and passed main CI
+        id: main
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,10 +50,13 @@ jobs:
           runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=${commit}&per_page=100" --jq '.total_count')"
           test "${runs:-0}" -ge 1 \
             || { printf '%s\n' "No successful main CI run for ${commit}; refusing." >&2; exit 1; }
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
 
   validate:
     needs: provenance
     runs-on: ubuntu-latest
+    env:
+      CHECKED_COMMIT: ${{ needs.provenance.outputs.commit }}
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
       version: ${{ steps.tag.outputs.version }}
@@ -82,6 +89,8 @@ jobs:
           const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
           const commit = git('rev-parse', '--verify', '--end-of-options', `refs/tags/${tag}^{commit}`);
           assert.equal(git('rev-parse', 'HEAD'), commit);
+          // The tag must still name the commit provenance checked.
+          assert.equal(commit, process.env.CHECKED_COMMIT, 'tag moved after the main and CI check');
           const owner = process.env.GITHUB_REPOSITORY_OWNER.toLowerCase();
           assert.match(owner, /^[a-z0-9][a-z0-9-]*$/);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `commit=${commit}\nversion=${manifest.version}\nowner=${owner}\n`);

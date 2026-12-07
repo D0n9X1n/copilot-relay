@@ -44,15 +44,21 @@ def change_lines(git, base, head):
     brought in, and any "Merge main into ..." commits inside its branch, are not listed; the
     pull request appears once, under its title.
     """
-    log = git("log", "--first-parent", "--no-color", "--format=%H%x00%h%x00%P%x00%s%x00%b%x1e",
+    # Commit messages may contain any byte except NUL, which Git forbids, so fields and records are
+    # NUL-terminated: -z ends each record with NUL and every field is terminated by one too.
+    log = git("log", "-z", "--first-parent", "--no-color", "--format=%H%x00%h%x00%P%x00%s%x00%b%x00",
               f"{base}..{head}" if base else head)
-    lines = []
-    for record in log.split("\x1e") if log else []:
-        record = record.strip("\n")
-        if not record:
-            continue
+    # Each record is five NUL-terminated fields followed by the empty field -z leaves, so the
+    # stream is a whole number of six-field records, with one more empty field at its end.
+    fields = log.split("\x00") if log else []
+    if fields and fields[-1] == "":
+        fields.pop()
 
-        full_sha, short_sha, parents, subject, body = record.split("\x00", 4)
+    issues.require(len(fields) % 6 == 0, "invalid Git log record count")
+    lines = []
+    for start in range(0, len(fields), 6):
+        full_sha, short_sha, parents, subject, body, separator = fields[start:start + 6]
+        issues.require(separator == "", "invalid Git log record separator")
         issues.require(re.fullmatch(r"[0-9a-f]{40,64}", full_sha) and re.fullmatch(r"[0-9a-f]{4,40}", short_sha),
                        "invalid Git log commit identifier")
         merge = PULL_REQUEST_MERGE.fullmatch(subject)

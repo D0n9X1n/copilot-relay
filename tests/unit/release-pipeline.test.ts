@@ -253,28 +253,49 @@ test("release graph validates tags then gates immutable publishers on every plat
   assert.doesNotMatch(publish + ci, /npm install --no-audit/)
 })
 
-test("only version tags start a release, and the release must come from green main", async () => {
+test("only version tags start a release", async () => {
   const publish = await fs.readFile(publishWorkflow, "utf8")
   const jobs = workflowJobs(publish)
 
   // A mistyped tag such as "vnext" must not start a run that fails late.
   assert.ok(publish.includes('      - "v[0-9]+.[0-9]+.[0-9]+*"'), "tag trigger must require a version")
   assert.ok(!publish.includes('      - "v*"'), "a bare v* trigger starts runs for any v-prefixed tag")
-
-  // The tagged commit is on main, and main CI passed for that exact commit, before anything else runs.
   assert.match(jobs.provenance, /actions: read/)
-  assert.match(jobs.provenance, /merge-base --is-ancestor/)
-  assert.match(jobs.provenance, /refs\/remotes\/origin\/main/)
-  assert.match(jobs.provenance, /actions\/workflows\/ci\.yml\/runs\?branch=main&event=push&status=success&head_sha=/)
   assert.match(jobs.validate, /needs: provenance/)
+})
+
+test("offline provenance passes the checked commit on for a commit on main with green main CI", async () => {
+  const result = await offlineWorkflow("provenance")
+
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.outputs, `commit=${fixtureCommit}\n`)
+})
+
+for (const [label, scenario, refusal] of [
+  ["a commit that is not on main", { onMain: false }, /is not on main; refusing/],
+  ["a commit with no successful main CI run", { mainRuns: 0 }, /No successful main CI run/],
+] as const) {
+  test(`offline provenance refuses ${label}`, async () => {
+    const result = await offlineWorkflow("provenance", scenario)
+
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr, refusal)
+    assert.equal(result.outputs, "", "a refused commit must not be passed on")
+  })
+}
+
+test("offline validation refuses a tag that moved after provenance checked it", async () => {
+  const result = await offlineWorkflow("validate", { checkedCommit: "b".repeat(40) })
+
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /tag moved after the main and CI check/)
+  assert.equal(result.outputs, "")
 })
 
 test("a release is titled with the package name, and a prerelease never becomes latest", async () => {
   const jobs = workflowJobs(await fs.readFile(publishWorkflow, "utf8"))
 
   assert.match(jobs["github-release"], /--title "copilot-relay \$\{tag\}"/)
-  assert.doesNotMatch(jobs["github-release"], /--title "\$tag"/)
-  assert.match(jobs["github-release"], /--prerelease/)
   for (const id of ["publish-npm", "publish-github"]) {
     assert.match(jobs[id], /--tag next/, id)
   }
@@ -284,6 +305,9 @@ type OfflineOperation = { sentinel: string; program: string; args: string[]; byt
 type OfflineScenario = {
   tag?: string; version?: string; packageName?: string; lockVersion?: string; lockRootVersion?: string
   head?: string; registry?: "matching" | "different" | "missing" | "unavailable"
+  // provenance: whether the commit is on main, how many successful main CI runs it has, and the
+  // commit provenance checked, which validate must still see.
+  onMain?: boolean; mainRuns?: number; checkedCommit?: string
   release?: "matching" | "different" | "missing-tarball" | "missing-checksum" | "partial-different" | "missing" | "unavailable"
 }
 
@@ -325,7 +349,7 @@ test("release workflow extraction preserves the same jobs and shell blocks with 
   assert.deepEqual(Object.keys(jobs), ["provenance", "validate", "candidates", "test", "publish-npm", "publish-github", "github-release"])
   assert.deepEqual(Object.fromEntries(Object.entries(workflowJobs(crlf))
     .map(([name, body]) => [name, body.replace(/\r\n/g, "\n")])), jobs)
-  for (const name of ["validate", "candidates", "publish-npm", "publish-github", "github-release"]) {
+  for (const name of ["provenance", "validate", "candidates", "publish-npm", "publish-github", "github-release"]) {
     assert.equal(workflowRunBlock(crlf, name), workflowRunBlock(lf, name))
   }
 })
@@ -408,6 +432,7 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
     const state = {
       sentinel: path.basename(work), tag, commit: fixtureCommit, head: scenario.head ?? fixtureCommit,
       registry: scenario.registry ?? "matching", release: scenario.release ?? "matching", assets,
+      onMain: scenario.onMain ?? true, mainRuns: scenario.mainRuns ?? 1,
       integrity: `sha512-${createHash("sha512").update(fixtureBytes).digest("base64")}`,
     }
 
@@ -448,7 +473,11 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
         } else { assert.equal(args[0], "publish"); assert.ok(file.endsWith(".tgz")); }
       } else if (program === "git") {
         if (args.length === 2 && args.join(" ") === "rev-parse HEAD") console.log(state.head);
-        else {
+        else if (args[0] === "fetch") assert.deepEqual(args, ["fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+        else if (args[0] === "merge-base") {
+          assert.deepEqual(args, ["merge-base", "--is-ancestor", state.commit, "refs/remotes/origin/main"]);
+          if (!state.onMain) process.exitCode = 1;
+        } else {
           assert.deepEqual(args, ["rev-parse", "--verify", "--end-of-options", "refs/tags/" + state.tag + "^{commit}"]);
           console.log(state.commit);
         }
@@ -456,7 +485,10 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
         assert.deepEqual(args, ["scripts/release-notes.py", state.tag, "release"]);
         console.log("Offline release notes fixture.");
       } else if (program === "gh") {
-        if (args[0] === "api") {
+        if (args[0] === "api" && args[1].includes("/actions/workflows/ci.yml/runs?")) {
+          assert.deepEqual(args, ["api", "repos/owner/copilot-relay/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=" + state.commit + "&per_page=100", "--jq", ".total_count"]);
+          console.log(String(state.mainRuns));
+        } else if (args[0] === "api") {
           assert.deepEqual(args, ["api", "repos/owner/copilot-relay/releases/tags/" + state.tag]);
           if (state.release === "missing" || state.release === "unavailable") {
             console.error("gh: fixture (HTTP " + (state.release === "missing" ? "404" : "503") + ")"); process.exitCode = 1;
@@ -498,7 +530,7 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       FIXTURE_STATE: path.join(work, "state.json"), FIXTURE_LOG: path.join(work, "operations.jsonl"),
       FIXTURE_GUARD: path.join(work, "guard-active"), GITHUB_OUTPUT: path.join(work, "outputs"),
       GITHUB_REPOSITORY: "owner/copilot-relay", GITHUB_REPOSITORY_OWNER: "OwNeR",
-      RELEASE_TAG: tag, VERSION: version, OWNER: "owner",
+      RELEASE_TAG: tag, VERSION: version, OWNER: "owner", CHECKED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
     })
     for (const program of ["npm", "gh", "git", "python3", "node"]) {
       const command = program === "node" ? 'exec "$FIXTURE_NODE" "$@"'
@@ -782,6 +814,22 @@ test("offline GitHub release 404 creates only the candidate archive and checksum
   assert.deepEqual(operations[1].args.slice(6, 8), ["--title", `copilot-relay v${fixtureVersion}`])
   assert.ok(!operations[1].args.includes("--prerelease"), "a stable release is not a prerelease")
 })
+
+for (const [label, release, command] of [
+  ["creates", "missing", "create"],
+  ["edits", "matching", "edit"],
+] as const) {
+  test(`offline GitHub release ${label} a prerelease for an RC tag, titled with the package name`, async () => {
+    const version = "1.2.4-rc.1"
+    const result = await offlineWorkflow("github-release", { release, version })
+
+    assert.equal(result.code, 0, result.stderr)
+    const call = githubOperations(result).find(op => op.args[1] === command)
+    assert.ok(call, `gh release ${command} must run`)
+    assert.equal(call.args[call.args.indexOf("--title") + 1], `copilot-relay v${version}`)
+    assert.ok(call.args.includes("--prerelease"), "an RC tag must be a GitHub prerelease")
+  })
+}
 
 test("offline GitHub release non-404 lookup fails without uploads, creates or edits", async () => {
   const result = await offlineWorkflow("github-release", { release: "unavailable" })
