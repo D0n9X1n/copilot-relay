@@ -220,6 +220,8 @@ test("runLogsCommand reports nonzero follower errors with sanitized stderr", asy
 test("runLogsCommand reports spawn errors and exits 1", async () => {
   await seedTodayLog("hello\n")
   let diagnostic = ""
+  const sigintBefore = process.listenerCount("SIGINT")
+  const sigtermBefore = process.listenerCount("SIGTERM")
 
   const code = await runLogsCommand({
     platform: "linux",
@@ -243,6 +245,8 @@ test("runLogsCommand reports spawn errors and exits 1", async () => {
 
   assert.equal(code, 1)
   assert.match(diagnostic, /^Could not start tail to follow .*: spawn tail ENOENT\n$/)
+  assert.equal(process.listenerCount("SIGINT"), sigintBefore)
+  assert.equal(process.listenerCount("SIGTERM"), sigtermBefore)
 })
 
 test("runLogsCommand stops only its child on SIGINT and exits 0", async () => {
@@ -284,50 +288,77 @@ test("runLogsCommand stops only its child on SIGINT and exits 0", async () => {
   assert.equal(process.listenerCount("SIGINT"), sigintBefore.length)
 })
 
-test("runLogsCommand handles a SIGINT that arrives while it is starting the follower", async () => {
+for (const signalName of ["SIGINT", "SIGTERM"] as const) {
+  test(`runLogsCommand handles a ${signalName} that arrives while it is starting the follower`, async () => {
+    await seedTodayLog("hello\n")
+    let capturedChild: FakeChild | undefined
+    const before = process.listeners(signalName)
+    let handledDuringSpawn = false
+
+    const code = await runLogsCommand({
+      platform: "linux",
+      stderr: { write: () => true },
+      spawnFollower: (() => {
+        // The signal arrives before spawn returns: only a handler installed beforehand catches it.
+        const added = process.listeners(signalName).filter((listener) => !before.includes(listener))
+        handledDuringSpawn = added.length > 0
+        for (const listener of added) {
+          listener(signalName)
+        }
+
+        // A real child reports its exit on a later tick, after the command has attached its listeners.
+        const child = createFakeChild((signal, target) => {
+          target.signalCode = (signal as NodeJS.Signals | undefined) ?? "SIGTERM"
+          setImmediate(() => {
+            target.emit("exit", null, target.signalCode)
+            target.emit("close", null, target.signalCode)
+          })
+        })
+        capturedChild = child
+
+        // Without an early handler nothing stops this child; end it so the test fails rather than hangs.
+        if (!handledDuringSpawn) {
+          setTimeout(() => {
+            child.exitCode = 0
+            child.emit("exit", 0, null)
+            child.emit("close", 0, null)
+          }, 50)
+        }
+
+        return child as unknown as ChildProcess
+      }) as typeof import("node:child_process").spawn,
+    })
+
+    assert.equal(handledDuringSpawn, true)
+    assert.equal(code, 0)
+    assert.deepEqual(capturedChild?.kills, ["SIGTERM"])
+    assert.equal(process.listenerCount(signalName), before.length)
+  })
+}
+
+test("runLogsCommand leaves no signal listener behind when spawning the follower throws", async () => {
   await seedTodayLog("hello\n")
-  let capturedChild: FakeChild | undefined
-  const sigintBefore = process.listeners("SIGINT")
-  let handledDuringSpawn = false
+  const sigintBefore = process.listenerCount("SIGINT")
+  const sigtermBefore = process.listenerCount("SIGTERM")
+  let diagnostic = ""
 
   const code = await runLogsCommand({
     platform: "linux",
-    stderr: { write: () => true },
+    stderr: {
+      write(chunk: string | Uint8Array): boolean {
+        diagnostic += String(chunk)
+        return true
+      },
+    },
     spawnFollower: (() => {
-      // The signal arrives before spawn returns: only a handler installed beforehand catches it.
-      const added = process.listeners("SIGINT").filter((listener) => !sigintBefore.includes(listener))
-      handledDuringSpawn = added.length > 0
-      for (const listener of added) {
-        listener("SIGINT")
-      }
-
-      // A real child reports its exit on a later tick, after the command has attached its listeners.
-      const child = createFakeChild((signal, target) => {
-        target.signalCode = (signal as NodeJS.Signals | undefined) ?? "SIGTERM"
-        setImmediate(() => {
-          target.emit("exit", null, target.signalCode)
-          target.emit("close", null, target.signalCode)
-        })
-      })
-      capturedChild = child
-
-      // Without an early handler nothing stops this child; end it so the test fails rather than hangs.
-      if (!handledDuringSpawn) {
-        setTimeout(() => {
-          child.exitCode = 0
-          child.emit("exit", 0, null)
-          child.emit("close", 0, null)
-        }, 50)
-      }
-
-      return child as unknown as ChildProcess
+      throw new Error("spawn refused")
     }) as typeof import("node:child_process").spawn,
   })
 
-  assert.equal(handledDuringSpawn, true)
-  assert.equal(code, 0)
-  assert.deepEqual(capturedChild?.kills, ["SIGTERM"])
-  assert.equal(process.listenerCount("SIGINT"), sigintBefore.length)
+  assert.equal(code, 1)
+  assert.match(diagnostic, /spawn refused/)
+  assert.equal(process.listenerCount("SIGINT"), sigintBefore)
+  assert.equal(process.listenerCount("SIGTERM"), sigtermBefore)
 })
 
 test("runLogsCommand treats Windows Ctrl-C exit codes as clean exit 0", async () => {
