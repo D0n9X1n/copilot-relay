@@ -318,6 +318,22 @@ export const runLogsCommand = async (options: RunLogsOptions = {}): Promise<numb
 
   const invocation = buildFollowerInvocation(logPath, platform)
 
+  // The follower can write to the shared stdout before spawn returns, so a Ctrl+C can arrive before
+  // the handlers below exist. Catch it from here on; Node's default handler would end the CLI by
+  // signal instead of stopping the follower and exiting 0.
+  let signalledBeforeFollower = false
+  const onEarlySignal = (): void => {
+    signalledBeforeFollower = true
+  }
+
+  const removeEarlySignalHandlers = (): void => {
+    process.off("SIGINT", onEarlySignal)
+    process.off("SIGTERM", onEarlySignal)
+  }
+
+  process.on("SIGINT", onEarlySignal)
+  process.on("SIGTERM", onEarlySignal)
+
   let child: ChildProcess
   try {
     child = spawnFollower(invocation.command, invocation.args, {
@@ -327,6 +343,7 @@ export const runLogsCommand = async (options: RunLogsOptions = {}): Promise<numb
       windowsHide: true,
     })
   } catch (error) {
+    removeEarlySignalHandlers()
     const rawDetail = error instanceof Error ? error.message : String(error)
     const detail = sanitizeOneLine(rawDetail.replaceAll(logPath, displayLogPath(logPath))) || "spawn failed"
     writeDiagnostic(`Could not start ${invocation.command} to follow ${displayLogPath(logPath)}: ${detail}`, options.stderr)
@@ -392,6 +409,11 @@ export const runLogsCommand = async (options: RunLogsOptions = {}): Promise<numb
 
     process.on("SIGINT", onSignal)
     process.on("SIGTERM", onSignal)
+    removeEarlySignalHandlers()
+
+    if (signalledBeforeFollower) {
+      onSignal()
+    }
 
     child.stderr?.on("error", () => {})
 
