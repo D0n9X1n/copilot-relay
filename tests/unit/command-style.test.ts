@@ -113,6 +113,7 @@ test("setup, usage, cache and replay emphasize their headings", () => {
   const cache = renderCacheReport([{
     bucket: null, model: "claude-opus-5.5", route: "/v1/messages", requests: 3, unknownCacheRequests: 0, zeroCacheReadRequests: 0,
     totalInputTokens: 100, cacheReadTokens: 96, uncachedInputTokens: 4, cacheWriteTokens: null, hitRate: 0.96, belowGoal: false,
+    warmRequests: 0, warmInputTokens: 0, warmCacheReadTokens: 0, warmHitRate: null,
   }], { view: "summary", goal: 95 }, true, true)
   assert.ok(cache[0].startsWith(`${bold("Prompt-cache hit rate")} · `), cache[0])
   assert.ok(cache[2].startsWith(`  ${bold("MODEL")}`))

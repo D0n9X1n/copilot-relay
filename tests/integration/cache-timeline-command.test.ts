@@ -271,10 +271,10 @@ test("cache --timeline --json emits the exact same rows as explicit --hourly/--d
   const rows = JSON.parse(timelineDaily.stdout) as Array<CacheRow>
   assert.ok(rows.some((row) => row.bucket === localDateLabel(olderDay)))
 
-  // Existing --hourly table output without --timeline remains unchanged.
+  // Without --timeline, --hourly still prints the table.
   const plainTable = await run(["cache", "--hourly"])
   assert.equal(plainTable.code, 0, plainTable.stderr)
-  assert.match(plainTable.stdout, /^ {2}HOUR +MODEL +KNOWN\/ALL +TOKENS +HIT RATE$/m)
+  assert.match(plainTable.stdout, /^ {2}HOUR +MODEL +KNOWN\/ALL +TOKENS +HIT RATE +WARM$/m)
 })
 
 test("cache --timeline honors --daily, --model, --goal, ASCII locale, narrow width, and rejects --hourly --daily", async () => {

@@ -236,8 +236,16 @@ test("a capture-off WebSearch turn logs and counts what v0.7.1 did", async () =>
     assert.deepEqual(normalizedTurnLines(await readLogs(), trace.requestId), golden.lines)
 
     // What `cache --json` prints: the summary rows of this home's log, the turn's log only.
+    // The golden holds the fields v0.7.1 printed; the warm fields came later and are checked apart.
     const rows = await buildCacheReport({ view: "summary", since: new Date(started - 60_000), goal: 95 })
-    assert.deepEqual(rows, golden.cacheRows)
+    const recordedFields = rows.map(({ warmRequests, warmInputTokens, warmCacheReadTokens, warmHitRate, ...recorded }) => recorded)
+    assert.deepEqual(recordedFields, golden.cacheRows)
+
+    // The turn's second chat call came straight after its first, so it is warm.
+    assert.deepEqual(rows.map((row) => [row.model, row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens]), [
+      ["claude-opus-4.8", 1, 1500, 1400],
+      ["gpt-5.5", 0, 0, 0],
+    ])
   } finally {
     delete runtimeState.thinkEffort
     delete runtimeState.modelRouting

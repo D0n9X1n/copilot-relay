@@ -140,6 +140,10 @@ const timelineFixture = (model: string, total: number, read: number | null, buck
   cacheWriteTokens: null,
   hitRate: read !== null && total > 0 ? read / total : null,
   belowGoal: read !== null && total > 0 && read / total < 0.95,
+  warmRequests: 0,
+  warmInputTokens: 0,
+  warmCacheReadTokens: 0,
+  warmHitRate: null,
 })
 
 test("an unknown model's absent token count takes no extra columns when styled", () => {

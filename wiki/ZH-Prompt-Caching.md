@@ -191,13 +191,14 @@ copilot-relay cache --json               # 行数组，供脚本使用
 ```text
 Prompt-cache hit rate · last 24 h · goal 95%
 
-  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE
-  gpt-unused          –                        0/0       –         –
-  claude-opus-5.5     /chat/completions        1/2   31.4K  ✓ 98.38%
-  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%
-  gpt-5.5-2026-04-23  /responses               1/1   19.3K  ✗ 92.86%
+  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE    WARM
+  gpt-unused          –                        0/0       –         –       –
+  claude-opus-5.5     /chat/completions        1/2   31.4K  ✓ 98.38%       –
+  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%       –
+  gpt-5.5-2026-04-23  /responses               3/3   19.3K  ✗ 92.86%  98.75%
 
 1 of 3 rows with a known rate is below the goal.
+WARM: hit rate of calls within 5 min of the last call on that model and route.
 0/0: no eligible completion observed in retained logs for this window.
 HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 ```
@@ -208,6 +209,12 @@ HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 | `KNOWN/ALL` | 该行报告缓存读取计数的调用数 / 符合条件的上游调用数，即 JSON 中的 `(requests - unknownCacheRequests) / requests`。`1/2` 表示两次调用中只有一次计入 token；`0/0` 表示窗口内没有符合条件的调用。 |
 | `TOKENS` | 缓存情况已知的调用的总输入，缩写为 K、M 或 B。它说明命中率依据的流量有多大：12K token 的 0% 小时，远不如 300M 的那么重要。 |
 | `HIT RATE` | 由 prompt 缓存提供的输入 token 除以总输入，截断到两位小数，前面带一个标记：达到 `--goal` 时为 `✓`，低于时为 `✗`。在彩色终端中，标记与命中率同时显示为绿色或红色。输入总量为正、实测读取为零时显示 `0.00%`；实测输入总量为零时显示 `n/a`；`–` 表示没有测量值。终端无法显示这些标记时（Windows Terminal 之外的 Windows 控制台主机，或非 UTF-8 的 locale），它们显示为 `ok`、`x` 和 `-`。 |
+| `WARM` | 只算热调用的命中率：同一模型、同一路由上，距上一次缓存情况已知的调用不超过 5 分钟的调用。它没有标记，也没有颜色；只有 `HIT RATE` 与目标比较。`–` 表示该行没有热调用；`n/a` 表示热调用的输入为零。 |
+
+`WARM` 把冷调用和稳定状态分开。会话的第一次调用，以及停顿超过 5 分钟后的调用，通常很少或完全读不到缓存，
+所以这类调用多的行，即使每次热调用都命中，`HIT RATE` 也会偏低。窗口开始前 5 分钟内的调用，
+决定窗口里最先几次调用是不是热调用。缓存情况未知的调用不算热调用，也不重新开始计算这 5 分钟。
+`WARM` 是最后一列；加上它会让表格超过 80 列时，这一列和它的说明都不显示。`--timeline` 不显示它。
 
 条目中没有 `cache_read_input_tokens` 的调用，缓存情况是未知，不是零。它计入 `ALL`，但其 token 均不计入命中率，写入量也不例外；表格下方一行说明这样的调用有多少，没有时不显示这一行。
 命中率所依据的 token 计数（总输入、缓存读取、未缓存与缓存写入），
@@ -226,10 +233,10 @@ HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 ```text
 Prompt-cache hit rate by hour · last 24 h · goal 95%
 
-  HOUR         MODEL               KNOWN/ALL  TOKENS  HIT RATE
-  10-03 12:00  claude-opus-5-5           1/1   31.7K  ✓ 98.36%
-               claude-opus-5.5           1/2   31.4K  ✓ 98.38%
-               gpt-5.5-2026-04-23        1/1   19.3K  ✗ 92.86%
+  HOUR         MODEL               KNOWN/ALL  TOKENS  HIT RATE    WARM
+  10-03 12:00  claude-opus-5-5           1/1   31.7K  ✓ 98.36%       –
+               claude-opus-5.5           1/2   31.4K  ✓ 98.38%       –
+               gpt-5.5-2026-04-23        3/3   19.3K  ✗ 92.86%  98.75%
 ```
 
 时钟回拨时，重复出现的本地小时按每个真实小时各占一行，表格里带简短的 UTC 偏移量，例如
@@ -246,8 +253,9 @@ Prompt-cache hit rate by hour · last 24 h · goal 95%
 
 `--json` 为每一行打印一个对象，包含 `bucket`、`model`、`route`、`requests`、
 `unknownCacheRequests`、`zeroCacheReadRequests`、`totalInputTokens`、
-`cacheReadTokens`、`uncachedInputTokens`、`cacheWriteTokens`、`hitRate` 和
-`belowGoal`。`hitRate` 是 0 到 1 之间的小数，或 `null`；汇总中 `bucket` 为 `null`，
+`cacheReadTokens`、`uncachedInputTokens`、`cacheWriteTokens`、`hitRate`、
+`belowGoal`、`warmRequests`、`warmInputTokens`、`warmCacheReadTokens` 和
+`warmHitRate`。`hitRate` 和 `warmHitRate` 是 0 到 1 之间的小数，或 `null`；汇总中 `bucket` 为 `null`，
 该行的已测量调用均没有报告缓存写入时 `cacheWriteTokens` 为 `null`。选定模型没有符合条件的调用时，
 其行包含 `route: null`、`requests: 0`、`hitRate: null` 和 `belowGoal: false`：不推测路由，也不算作未命中。
 既没有匹配的观测也没有匹配的选定模型时数组为空。
