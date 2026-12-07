@@ -109,6 +109,25 @@ copilot-relay status --deep
 捕获。原始提示/工具结果可能含敏感数据，只分享人工核对后的状态/ID 和结构性 replay
 结果。
 
+### "Safeguards flagged this message"
+
+当回复以 `stop_reason: refusal` 结束时，Claude Code 会显示 "Opus 5.5's safeguards flagged
+this message"。经过中继时，这个拒答可能来自 Copilot：在 `/chat/completions` 上，Copilot 以
+`finish_reason=content_filter` 结束回复，中继将其报告为拒答。中继不会改走其他路由重试。
+
+按路由统计今天日志中的这类中止：
+
+```sh
+grep 'completion path=' ~/.copilot-relay/logs/copilot-relay.$(date +%F).log \
+  | grep -oE 'path=[^ ]+ .*finish_reason=content_filter' | grep -oE 'path=[^ ]+' | sort | uniq -c
+```
+
+2026-12-04 至 2026-12-06 线上中继的 39 次这类中止全部是 `/chat/completions` 上的 Opus；
+Gemini、GPT 和 Grok 都没有，而且被拦截的回复通常已经流式输出了数千个 token。
+使用 `claudeUpstreamApi: auto` 时，Claude 模型会在目录公布时走原生 `/v1/messages`，
+那里的拒答带有提供方自己的 stop reason。进一步解读一次中止之前，先检查这个设置。
+中止之后，请在新会话中重试：被扣下的回复仍留在旧上下文里。
+
 ## 日志文件
 
 当前文件带**本地**日历日期，每天本地零点轮转：

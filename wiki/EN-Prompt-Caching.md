@@ -137,53 +137,63 @@ point: a different system prompt, a changed tool list, or edited or compacted
 history. Copilot decides what to cache and when an entry expires, so a stable prefix
 makes a hit possible, not certain.
 
-## Measured cache rates by model (2026-12-06 UTC)
+## Measured cache rates by model (2026-12-07 UTC)
 
-**26 of 37 chat models reused more than 90% of their input tokens across the two follow-ups. None exceeded 90% when the initial request was included.** These are observations from one controlled run, not expected rates for everyday traffic or a comparison with an earlier build.
+**26 of 37 chat models reused more than 90% of their input tokens across the two follow-ups. None exceeded 90% when the initial request was included.** These are observations from one controlled run, not expected rates for everyday traffic.
 
-An isolated relay running the [cache trial build `8a31497`](https://github.com/D0n9X1n/copilot-relay/commit/8a31497591ac9f210d7e79b004c93edd95978b04) tested all 37 chat models in the 45-entry Copilot catalog. Each model received a fresh session and a synthetic prefix of about 4,600 tokens (`o200k_base`), followed by two short appended turns that retained the prefix. Requests entered through `/v1/messages`; the table names the upstream route that returned usage. All 111 calls reported input and cache-read counts.
+An isolated relay running commit `d779387`, which routes Claude models through native Messages by default (`claudeUpstreamApi: auto`), tested all 37 chat models in the 45-entry Copilot catalog. Each model received a fresh session and a synthetic system prefix of about 5,300–9,700 tokens as the upstream counted it, marked with `cache_control`, followed by two short appended turns that kept the prefix. Requests entered through `/v1/messages`; the table names the upstream route that returned usage. All 111 calls returned HTTP 200 and reported input and cache-read counts.
 
-Each percentage is **total cached input tokens divided by total input tokens** for the indicated calls, rounded to two decimal places. The warm column includes both follow-ups, even when one read zero tokens. For example, Grok 4.7 reused 98.28% on its first follow-up and 0% on its second, giving 49.08% across both. A zero in this table is a measured zero, not a missing counter. For `gpt-5.3-codex`, the first follow-up reported zero total input, so its individual rate is undefined; the warm rate comes from the second follow-up (4,480 cached out of 4,654 input tokens).
+Each percentage is **total cached input tokens divided by total input tokens** for the indicated calls, rounded to two decimal places. On `/v1/messages` the input total adds the uncached, cache-write and cache-read counts. The warm column includes both follow-ups, even when one read zero tokens. A zero in this table is a measured zero, not a missing counter.
 
 | Copilot model ID | Upstream route | Warm: both follow-ups | All 3 calls |
 | --- | --- | ---: | ---: |
-| `claude-haiku-4.5` | `/chat/completions` | 99.67% | 66.54% |
-| `claude-haiku-5.5` | `/chat/completions` | 99.67% | 66.54% |
-| `claude-opus-5.5` | `/chat/completions` | 99.67% | 66.54% |
-| `claude-sonnet-5` | `/chat/completions` | 99.70% | 66.56% |
-| `claude-sonnet-5.5` | `/chat/completions` | 99.67% | 66.54% |
-| `gemini-4-neon` | `/chat/completions` | 30.70% | 20.50% |
-| `gpt-3.5-turbo` | `/chat/completions` | 97.88% | 65.37% |
-| `gpt-3.5-turbo-0613` | `/chat/completions` | 97.98% | 65.44% |
-| `gpt-4` | `/chat/completions` | 0.00% | 0.00% |
-| `gpt-4-0125-preview` | `/chat/completions` | 96.54% | 64.48% |
-| `gpt-4-0613` | `/chat/completions` | 0.00% | 0.00% |
-| `gpt-4-o-preview` | `/chat/completions` | 0.00% | 0.00% |
-| `gpt-4.1` | `/chat/completions` | 48.30% | 32.26% |
-| `gpt-4.1-2025-04-14` | `/chat/completions` | 96.56% | 64.49% |
-| `gpt-4o` | `/chat/completions` | 48.24% | 32.22% |
+| `claude-haiku-4.5` | `/v1/messages` | 99.47% | 66.39% |
+| `claude-haiku-5.5` | `/v1/messages` | 99.64% | 66.48% |
+| `claude-opus-5.5` | `/v1/messages` | 99.64% | 66.48% |
+| `claude-sonnet-5` | `/v1/messages` | 99.66% | 66.49% |
+| `claude-sonnet-5.5` | `/v1/messages` | 99.62% | 66.47% |
+| `gemini-4-neon` | `/chat/completions` | 67.80% | 45.26% |
+| `gpt-3.5-turbo` | `/chat/completions` | 97.76% | 65.27% |
+| `gpt-3.5-turbo-0613` | `/chat/completions` | 97.74% | 65.25% |
+| `gpt-4` | `/chat/completions` | 47.68% | 31.83% |
+| `gpt-4-0125-preview` | `/chat/completions` | 95.35% | 63.66% |
+| `gpt-4-0613` | `/chat/completions` | 95.38% | 63.67% |
+| `gpt-4-o-preview` | `/chat/completions` | 47.68% | 31.83% |
+| `gpt-4.1` | `/chat/completions` | 95.38% | 63.67% |
+| `gpt-4.1-2025-04-14` | `/chat/completions` | 0.00% | 0.00% |
+| `gpt-4o` | `/chat/completions` | 0.00% | 0.00% |
 | `gpt-4o-2024-05-13` | `/chat/completions` | 0.00% | 0.00% |
-| `gpt-4o-2024-08-06` | `/chat/completions` | 96.56% | 64.49% |
-| `gpt-4o-2024-11-20` | `/chat/completions` | 0.00% | 0.00% |
-| `gpt-4o-mini` | `/chat/completions` | 97.86% | 65.36% |
-| `gpt-4o-mini-2024-07-18` | `/chat/completions` | 98.00% | 65.46% |
-| `gpt-5.3-codex` | `/responses` | 96.26% | 48.33% |
-| `gpt-5.4-nano` | `/responses` | 82.71% | 55.26% |
-| `gpt-5.6-luna` | `/responses` | 99.53% | 66.49% |
-| `gpt-5.6-sol` | `/responses` | 99.53% | 66.49% |
-| `gpt-5.6-sol-fast` | `/responses` | 99.53% | 66.49% |
-| `gpt-6-astra` | `/responses` | 99.53% | 66.49% |
-| `gpt-6-luna` | `/responses` | 99.53% | 66.49% |
-| `gpt-6-sol` | `/responses` | 99.53% | 66.49% |
-| `gpt-6.1-sol` | `/responses` | 99.53% | 66.49% |
-| `gpt-6.1-terra` | `/responses` | 99.53% | 66.49% |
-| `gpt-6.2-astra` | `/responses` | 99.53% | 66.49% |
-| `gpt-6.2-sol` | `/responses` | 99.53% | 66.49% |
-| `grok-4.6` | `/responses` | 98.10% | 73.14% |
-| `grok-4.7` | `/responses` | 49.08% | 32.76% |
-| `mai-code-1.1-flash` | `/responses` | 99.28% | 66.32% |
-| `mai-code-2` | `/responses` | 93.74% | 62.62% |
-| `mai-code-2-flash` | `/responses` | 41.37% | 27.63% |
+| `gpt-4o-2024-08-06` | `/chat/completions` | 96.33% | 64.36% |
+| `gpt-4o-2024-11-20` | `/chat/completions` | 47.68% | 31.83% |
+| `gpt-4o-mini` | `/chat/completions` | 97.74% | 65.25% |
+| `gpt-4o-mini-2024-07-18` | `/chat/completions` | 48.87% | 32.63% |
+| `gpt-5.3-codex` | `/responses` | 97.73% | 65.25% |
+| `gpt-5.4-nano` | `/responses` | 90.58% | 60.48% |
+| `gpt-5.6-luna` | `/responses` | 99.63% | 66.52% |
+| `gpt-5.6-sol` | `/responses` | 99.63% | 66.52% |
+| `gpt-5.6-sol-fast` | `/responses` | 99.63% | 66.52% |
+| `gpt-6-astra` | `/responses` | 99.63% | 66.52% |
+| `gpt-6-luna` | `/responses` | 99.63% | 66.52% |
+| `gpt-6-sol` | `/responses` | 99.61% | 66.52% |
+| `gpt-6.1-sol` | `/responses` | 99.63% | 66.52% |
+| `gpt-6.1-terra` | `/responses` | 99.61% | 66.52% |
+| `gpt-6.2-astra` | `/responses` | 99.63% | 66.52% |
+| `gpt-6.2-sol` | `/responses` | 99.63% | 66.52% |
+| `grok-4.6` | `/responses` | 98.85% | 65.97% |
+| `grok-4.7` | `/responses` | 49.42% | 39.83% |
+| `mai-code-1.1-flash` | `/responses` | 97.73% | 65.25% |
+| `mai-code-2` | `/responses` | 45.29% | 30.24% |
+| `mai-code-2-flash` | `/responses` | 45.29% | 30.24% |
+
+### What limits each model
+
+These patterns come from the table above, a two-session comparison with Copilot CLI on 2026-12-06, and the live relay's logs from 2026-12-04 to 2026-12-06.
+
+- **Copilot's own client does not cache better.** With the same task, Copilot CLI and the relay usually left about the same number of tokens uncached on each call after the first: `gemini-4-neon` 2,138–2,363 direct against 2,133–2,260 through the relay, and mostly 65–265 for Opus, GPT and Grok on both. One warm GPT call through the relay left 2,292 uncached. Most of the gap in hit rate came from prompt size: Copilot CLI sent about 18,000 tokens, Claude Code about 11,000.
+- **Gemini leaves a tail uncached.** On warm calls `gemini-4-neon` left about 2,100 tokens at the end uncached, on both clients tested, and reused nothing across sessions. Its warm rate rises as the prompt grows.
+- **Some models cache intermittently.** `grok-4.7`, `mai-code-2`, `mai-code-2-flash` and several older GPT chat models read part or all of the prefix on one call and nothing on the next. A single run can land on either side.
+- **Idle gaps expire the cache.** On live traffic (calls above 5,000 tokens), Opus read 96% within a minute of its previous call, 90% at 1–5 minutes and 11% at 5–60 minutes; GPT 96%, 91% and 73%; Grok 62%, 22% and 5%. A model used in bursts, such as a small fast model, looks worse for this reason.
+- **The first call of a session is usually cold.** 36 of 37 first calls read nothing from cache; `grok-4.7` read 1,408 tokens. A session that is short or started often reports a lower rate than the warm column.
 
 ## Measure the hit rate
 

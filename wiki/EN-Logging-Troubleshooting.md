@@ -126,6 +126,28 @@ just to reproduce it, enable debug globally without considering concurrent
 requests, or upload an entire capture. Raw prompts/tool results can contain
 sensitive data; share only reviewed status/ID fields and structural replay results.
 
+### "Safeguards flagged this message"
+
+Claude Code prints "Opus 5.5's safeguards flagged this message" when a reply ends
+with `stop_reason: refusal`. Behind the relay, that refusal can come from Copilot:
+on `/chat/completions` Copilot ends the reply with `finish_reason=content_filter`, and
+the relay reports it as a refusal. The relay does not retry it on another route.
+
+Count these stops per route in today's log:
+
+```sh
+grep 'completion path=' ~/.copilot-relay/logs/copilot-relay.$(date +%F).log \
+  | grep -oE 'path=[^ ]+ .*finish_reason=content_filter' | grep -oE 'path=[^ ]+' | sort | uniq -c
+```
+
+On the live relay from 2026-12-04 to 2026-12-06, all 39 such stops were Opus on
+`/chat/completions`; Gemini, GPT and Grok had none, and a blocked reply had often
+streamed thousands of output tokens first. With `claudeUpstreamApi: auto`, Claude
+models use native `/v1/messages` where the catalog advertises it, and a refusal
+there carries the provider's own stop reason. Check your setting before reading
+more into a stop. After a stop, start the next attempt in a fresh session: the
+withheld reply stays in the old context.
+
 ## The log file
 
 The active file carries the **local** calendar date and rotates at local
