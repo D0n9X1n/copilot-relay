@@ -11,7 +11,7 @@ import {
 } from "~/lib/cache-report"
 import { defaultModelRouting } from "~/lib/models"
 import { paths } from "~/lib/paths"
-import { colorEnabled, terminalText, unicodeEnabled } from "~/lib/terminal"
+import { colorDepth, terminalText, unicodeEnabled } from "~/lib/terminal"
 
 export const cache = defineCommand({
   meta: {
@@ -28,7 +28,7 @@ export const cache = defineCommand({
       type: "boolean",
     },
     timeline: {
-      description: "Show a monochrome hit-rate timeline by observed local hour, or by day with --daily.",
+      description: "Show a colored hit-rate timeline per model by observed local hour, or by day with --daily.",
       type: "boolean",
     },
     since: {
@@ -68,7 +68,8 @@ export const cache = defineCommand({
       if (args.json) {
         console.log(JSON.stringify(rows, null, 2))
       } else {
-        console.log(renderCacheReport(rows, options, colorEnabled(), unicodeEnabled(), process.stdout.columns).join("\n"))
+        const depth = colorDepth()
+        console.log(renderCacheReport(rows, options, depth !== 0, unicodeEnabled(), process.stdout.columns, depth).join("\n"))
       }
     } catch (error) {
       // Reported here rather than thrown. citty prints a thrown error with consola.error, which

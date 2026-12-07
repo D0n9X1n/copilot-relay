@@ -17,16 +17,20 @@ import path from "node:path"
 import { formatLogDate, homeRelative, paths } from "~/lib/paths"
 import {
   boldText,
+  colorText,
   displayWidth,
   formatCount,
   formatTokens,
   heading,
   italicText,
   mark,
+  printableCell,
   renderTable,
   terminalText,
   unicodeEnabled,
+  wrapCells,
   wrapText,
+  type ColorDepth,
   type TableColumn,
   type TerminalTone,
 } from "~/lib/terminal"
@@ -105,7 +109,7 @@ export interface CacheTimelinePoint {
 
 export interface CacheReportOptions {
   view: CacheView
-  /** Render the trend as a monochrome horizontal timeline rather than a per-model table. */
+  /** Render the trend as a horizontal timeline, one bar per bucket and per model, rather than a table. */
   timeline?: boolean
   /** Selected upstream IDs, in configuration order; only the summary includes unobserved IDs. */
   selectedIds?: readonly string[]
@@ -1019,7 +1023,7 @@ const eighthBlocks = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"
 const minBarWidth = 10
 const maxBarWidth = 40
 
-// One horizontal 0-100% bar in monochrome ink, keeping 0.00%, tiny non-zero rates, 99.99%, 100%,
+// One horizontal 0-100% bar as plain text, keeping 0.00%, tiny non-zero rates, 99.99%, 100%,
 // known zero-input (n/a), and unknown-only buckets visually distinct.
 const renderTimelineBar = (point: CacheTimelinePoint, barWidth: number, unicode: boolean): string => {
   const kind = timelineKind(point)
@@ -1184,24 +1188,207 @@ const renderEmptyTimeline = (options: CacheReportOptions, style: boolean, column
   return [...firstWrapped, ...sourceWrapped, ...hintWrapped]
 }
 
+// Status colors for a rate: at or above the goal, within nearGoalPoints below it, or further below.
+// Green, amber and red read on a dark and a light background at each depth; sixteen colors use
+// the terminal's own green, yellow and red.
+type TimelineStatus = "good" | "near" | "bad" | "muted"
+
+const nearGoalBasisPoints = 500
+
+const statusShades: Record<Exclude<ColorDepth, 0>, Record<Exclude<TimelineStatus, "muted">, string>> = {
+  4: { good: "32", near: "33", bad: "31" },
+  8: { good: "38;5;34", near: "38;5;172", bad: "38;5;160" },
+  24: { good: "38;2;22;163;74", near: "38;2;217;119;6", bad: "38;2;220;38;38" },
+}
+
+// One color per model, chosen away from green, amber and red, which carry the goal status, so a
+// model never reads as a verdict. Blue, purple, cyan, pink, indigo and sky, in that order; a
+// seventh model reuses the first.
+const modelShades: Record<Exclude<ColorDepth, 0>, Array<string>> = {
+  4: ["94", "95", "96", "34", "35", "36"],
+  8: ["38;5;33", "38;5;135", "38;5;44", "38;5;205", "38;5;99", "38;5;39"],
+  24: [
+    "38;2;59;130;246",
+    "38;2;168;85;247",
+    "38;2;6;182;212",
+    "38;2;236;72;153",
+    "38;2;99;102;241",
+    "38;2;14;165;233",
+  ],
+}
+
+const timelineStatus = (point: CacheTimelinePoint, goal: number): TimelineStatus => {
+  if (timelineKind(point) !== "rate") {
+    return "muted"
+  }
+
+  if (!point.belowGoal) {
+    return "good"
+  }
+
+  const gap = Math.round(goal * 100) - hitBasisPoints(point.cacheReadTokens, point.totalInputTokens)
+
+  return gap <= nearGoalBasisPoints ? "near" : "bad"
+}
+
+interface TimelineStyle {
+  depth: ColorDepth
+  bold: boolean
+}
+
+const statusShade = (status: TimelineStatus, depth: Exclude<ColorDepth, 0>): string =>
+  status === "muted" ? "muted" : statusShades[depth][status]
+
+// Paints a bar drawn by renderTimelineBar: muted rails, the filled part in the status color, and
+// the empty part left plain. The text is unchanged, so color only adds meaning to it.
+const paintTimelineBar = (bar: string, status: TimelineStatus, style: TimelineStyle): string => {
+  if (style.depth === 0) {
+    return bar
+  }
+
+  if (status === "muted") {
+    return colorText(bar, "muted", true)
+  }
+
+  const characters = [...bar]
+  const inner = characters.slice(1, -1).join("")
+  const filled = inner.replace(/ +$/, "")
+  const empty = inner.slice(filled.length)
+  const rail = (text: string): string => colorText(text, "muted", true)
+
+  const fill = filled === "" ? "" : colorText(filled, statusShade(status, style.depth), true)
+
+  return `${rail(characters[0])}${fill}${empty}${rail(characters.at(-1) ?? "")}`
+}
+
+const paintStatusText = (text: string, status: TimelineStatus, style: TimelineStyle): string => {
+  if (style.depth === 0) {
+    return text
+  }
+
+  return colorText(text, statusShade(status, style.depth), true)
+}
+
+// One point per model in each bucket, token-weighted across that model's routes. Models keep one
+// order, alphabetical, in every bucket, so a model sits in the same place and color each hour.
+const modelTimeline = (rows: ReadonlyArray<CacheRow>, goal: number): Map<string, Array<CacheTimelinePoint & { model: string }>> => {
+  const groups = new Map<string, Map<string, Array<CacheRow>>>()
+
+  for (const row of rows) {
+    if (row.bucket === null) {
+      continue
+    }
+
+    let models = groups.get(row.bucket)
+
+    if (models === undefined) {
+      models = new Map()
+      groups.set(row.bucket, models)
+    }
+
+    const modelRows = models.get(row.model) ?? []
+    modelRows.push(row)
+    models.set(row.model, modelRows)
+  }
+
+  const byBucket = new Map<string, Array<CacheTimelinePoint & { model: string }>>()
+
+  for (const [bucket, models] of groups) {
+    const points = [...models.keys()]
+      .sort(compareText)
+      .map((model) => ({ ...buildCacheTimeline(models.get(model) ?? [], goal)[0], model }))
+    byBucket.set(bucket, points)
+  }
+
+  return byBucket
+}
+
+const timelineTokens = (point: CacheTimelinePoint): string =>
+  timelineKnownRequests(point) > 0 ? formatTokens(point.totalInputTokens) : ""
+
+interface TimelineRow {
+  // Plain label text, used for width; the painted label may add color.
+  label: string
+  painted: string
+  // A model row's label with one space before the token count, for a stacked row too narrow to
+  // align the counts, and its bullet and name alone, wrapped when even that does not fit.
+  compact?: { label: string; painted: string }
+  name?: string
+  point: CacheTimelinePoint
+  isModel: boolean
+}
+
 const renderCacheTimeline = (
   rows: Array<CacheRow>,
   options: CacheReportOptions,
-  style: boolean,
+  style: TimelineStyle,
   unicode: boolean,
   width: number | undefined,
 ): Array<string> => {
   const columns = resolveColumns(width)
+  const bold = style.bold
 
   if (rows.length === 0) {
-    return renderEmptyTimeline(options, style, columns)
+    return renderEmptyTimeline(options, bold, columns)
   }
 
   const points = buildCacheTimeline(rows, options.goal)
 
   if (points.length === 0) {
-    return renderEmptyTimeline(options, style, columns)
+    return renderEmptyTimeline(options, bold, columns)
   }
+
+  const models = modelTimeline(rows, options.goal)
+  const modelOrder = [...new Set(rows.filter((row) => row.bucket !== null).map((row) => row.model))].sort(compareText)
+  const modelIndex = new Map(modelOrder.map((model, index) => [model, index]))
+  const bullet = unicode ? "●" : "*"
+  // Model names are never cut: IDs that share a long prefix, such as claude-sonnet-4.5 and
+  // claude-sonnet-4.6, would print the same label, and color alone would tell them apart.
+  const names = new Map(modelOrder.map((model) => [model, printableCell(model)]))
+  let nameWidth = 0
+  let tokenWidth = 0
+  for (const name of names.values()) {
+    nameWidth = Math.max(nameWidth, displayWidth(name))
+  }
+
+  for (const bucketModels of models.values()) {
+    for (const point of bucketModels) {
+      tokenWidth = Math.max(tokenWidth, timelineTokens(point).length)
+    }
+  }
+
+  const paintModel = (model: string, text: string): string => {
+    if (style.depth === 0) {
+      return text
+    }
+
+    const shades = modelShades[style.depth]
+    return colorText(text, shades[(modelIndex.get(model) ?? 0) % shades.length], true)
+  }
+
+  const modelLabel = (point: CacheTimelinePoint & { model: string }): Pick<TimelineRow, "label" | "painted" | "compact" | "name"> => {
+    const name = names.get(point.model)!
+    const label = `  ${bullet} ${name}`
+    const painted = `  ${paintModel(point.model, `${bullet} ${name}`)}`
+    const tokens = timelineTokens(point)
+    if (!tokens) {
+      return { label, painted, name: `${bullet} ${name}` }
+    }
+
+    const mutedTokens = colorText(tokens, "muted", style.depth !== 0)
+    const padding = " ".repeat(nameWidth - displayWidth(name) + 1 + tokenWidth - tokens.length)
+    return {
+      label: label + padding + tokens,
+      painted: painted + padding + mutedTokens,
+      compact: { label: `${label} ${tokens}`, painted: `${painted} ${mutedTokens}` },
+      name: `${bullet} ${name}`,
+    }
+  }
+
+  const timelineRows: Array<TimelineRow> = points.flatMap((point) => [
+    { label: point.bucket, painted: boldText(point.bucket, bold), point, isModel: false },
+    ...(models.get(point.bucket) ?? []).map((modelPoint) => ({ ...modelLabel(modelPoint), point: modelPoint, isModel: true })),
+  ])
 
   const title = options.view === "daily" ? "Cache timeline (daily)" : "Cache timeline (hourly)"
   const separator = unicode ? " · " : " - "
@@ -1209,9 +1396,14 @@ const renderCacheTimeline = (
   const valueHeader = "HIT RATE"
   const goalHeader = "GOAL"
 
-  const labelWidth = Math.max(axisHeader.length, ...points.map((point) => displayWidth(point.bucket)))
-  const valueWidth = Math.max(valueHeader.length, ...points.map((point) => formatTimelineValue(point).length))
-  const goalWidth = Math.max(goalHeader.length, ...points.map((point) => formatTimelineGoal(point).length))
+  let labelWidth = axisHeader.length
+  let valueWidth = valueHeader.length
+  let goalWidth = goalHeader.length
+  for (const { label, point } of timelineRows) {
+    labelWidth = Math.max(labelWidth, displayWidth(label))
+    valueWidth = Math.max(valueWidth, formatTimelineValue(point).length)
+    goalWidth = Math.max(goalWidth, formatTimelineGoal(point).length)
+  }
 
   // Single-line layout: 2 indent + label + 2 + (bar + 2 rails) + 2 + value + 2 + goal.
   const singleOverhead = 2 + labelWidth + 2 + 2 + 2 + valueWidth + 2 + goalWidth
@@ -1221,47 +1413,78 @@ const renderCacheTimeline = (
   const stackedBarAvailable = columns - stackedOverhead
 
   const lines = [
-    ...wrapTitleSegments(title, [`goal ${options.goal}%`, describeScope(options)], separator, columns, style),
+    ...wrapTitleSegments(title, [`goal ${options.goal}%`, describeScope(options)], separator, columns, bold),
     "",
   ]
+
+  const fields = (point: CacheTimelinePoint) => {
+    const status = timelineStatus(point, options.goal)
+    const value = formatTimelineValue(point)
+    const goal = formatTimelineGoal(point)
+    return {
+      status,
+      value: paintStatusText(value, status, style),
+      // Below the goal is one verdict, so the word is red even when the bar is amber. A row with
+      // no measured rate has no verdict and stays muted.
+      goal: paintStatusText(goal, status !== "muted" && point.belowGoal ? "bad" : status, style),
+      padding: " ".repeat(valueWidth - value.length),
+      compactWidth: value.length + 1 + goal.length,
+    }
+  }
+
+  const metrics = (point: CacheTimelinePoint, barWidth: number): string => {
+    const { status, value, goal, padding } = fields(point)
+    const bar = paintTimelineBar(renderTimelineBar(point, barWidth, unicode), status, style)
+    return `${bar}  ${padding}${value}  ${goal}`
+  }
 
   if (singleBarAvailable >= minBarWidth) {
     const barWidth = Math.min(maxBarWidth, singleBarAvailable)
     const header = `  ${axisHeader.padEnd(labelWidth)}  ${renderTimelineScale(barWidth)}  ${valueHeader.padStart(valueWidth)}  ${goalHeader}`.trimEnd()
-    lines.push(boldText(header, style))
+    lines.push(boldText(header, bold))
 
-    for (const point of points) {
-      const label = `${point.bucket}${" ".repeat(Math.max(0, labelWidth - displayWidth(point.bucket)))}`
-      const bar = renderTimelineBar(point, barWidth, unicode)
-      const value = formatTimelineValue(point).padStart(valueWidth)
-      const status = formatTimelineGoal(point)
-      lines.push(`  ${label}  ${bar}  ${value}  ${status}`.trimEnd())
+    for (const row of timelineRows) {
+      const padding = " ".repeat(Math.max(0, labelWidth - displayWidth(row.label)))
+      lines.push(`  ${row.painted}${padding}  ${metrics(row.point, barWidth)}`.trimEnd())
     }
   } else if (stackedBarAvailable >= minBarWidth) {
     const barWidth = Math.min(maxBarWidth, stackedBarAvailable)
     const scaleLine = `    ${renderTimelineScale(barWidth)}  ${valueHeader.padStart(valueWidth)}  ${goalHeader}`.trimEnd()
-    lines.push(boldText(`  ${axisHeader}`, style))
-    lines.push(boldText(scaleLine, style))
+    lines.push(boldText(`  ${axisHeader}`, bold))
+    lines.push(boldText(scaleLine, bold))
 
-    for (const point of points) {
-      const bar = renderTimelineBar(point, barWidth, unicode)
-      const value = formatTimelineValue(point).padStart(valueWidth)
-      const status = formatTimelineGoal(point)
-      lines.push(...formatStackedBucket(point.bucket, columns))
-      lines.push(`    ${bar}  ${value}  ${status}`.trimEnd())
+    for (const row of timelineRows) {
+      // A loop rather than a spread: one very long ID can wrap into more lines than a call accepts.
+      for (const line of stackedLabel(row, columns, bold)) {
+        lines.push(line)
+      }
+
+      lines.push(`    ${metrics(row.point, barWidth)}`.trimEnd())
     }
   } else {
     // Ultra-narrow fallback: omit the bar rather than clipping labels or overflowing columns.
     const metricHeader = `    ${valueHeader.padStart(valueWidth)}  ${goalHeader}`.trimEnd()
-    lines.push(boldText(`  ${axisHeader}`, style))
-    lines.push(boldText(displayWidth(metricHeader) <= columns ? metricHeader : metricHeader.trimStart(), style))
+    lines.push(boldText(`  ${axisHeader}`, bold))
+    if (displayWidth(metricHeader) <= columns) {
+      lines.push(boldText(metricHeader, bold))
+    } else {
+      lines.push(...wrapText(`${valueHeader} ${goalHeader}`, columns).map((line) => boldText(line, bold)))
+    }
 
-    for (const point of points) {
-      const value = formatTimelineValue(point).padStart(valueWidth)
-      const status = formatTimelineGoal(point)
-      const metricLine = `    ${value}  ${status}`.trimEnd()
-      lines.push(...formatStackedBucket(point.bucket, columns))
-      lines.push(displayWidth(metricLine) <= columns ? metricLine : `${formatTimelineValue(point)} ${status}`.trimEnd())
+    for (const row of timelineRows) {
+      const { value, goal, padding, compactWidth } = fields(row.point)
+      // A loop rather than a spread: one very long ID can wrap into more lines than a call accepts.
+      for (const line of stackedLabel(row, columns, bold)) {
+        lines.push(line)
+      }
+
+      if (4 + padding.length + compactWidth + 1 <= columns) {
+        lines.push(`    ${padding}${value}  ${goal}`)
+      } else if (compactWidth <= columns) {
+        lines.push(`${value} ${goal}`)
+      } else {
+        lines.push(value, goal)
+      }
     }
   }
 
@@ -1275,8 +1498,8 @@ const renderCacheTimeline = (
 
   notes.push(`Token-weighted over observed local ${unitPlural}; unobserved gaps are omitted.`)
 
-  const hasUnknown = points.some((point) => timelineKind(point) === "unknown")
-  const hasNa = points.some((point) => timelineKind(point) === "na")
+  const hasUnknown = timelineRows.some((row) => timelineKind(row.point) === "unknown")
+  const hasNa = timelineRows.some((row) => timelineKind(row.point) === "na")
 
   if (hasUnknown || hasNa) {
     const legendParts: Array<string> = []
@@ -1300,7 +1523,46 @@ const renderCacheTimeline = (
 
   lines.push("", ...notes.flatMap((note) => wrapText(note, columns)))
 
+  // With color, one line keys the bar colors; the GOAL column says the same in words.
+  if (style.depth !== 0) {
+    const block = unicode ? "■" : "#"
+    const key = [
+      paintStatusText(`${block} at or above ${options.goal}%`, "good", style),
+      paintStatusText(`${block} within 5 points`, "near", style),
+      paintStatusText(`${block} further below`, "bad", style),
+    ].join("  ")
+    const plainKey = `${block} at or above ${options.goal}%  ${block} within 5 points  ${block} further below`
+
+    if (displayWidth(plainKey) <= columns) {
+      lines.push(key)
+    }
+  }
+
   return lines
+}
+
+// A bucket on its own line, or a model row's label, without clipping.
+const stackedLabel = (row: TimelineRow, columns: number, bold: boolean): Array<string> => {
+  if (!row.isModel) {
+    return formatStackedBucket(row.label, columns).map((line) => boldText(line, bold))
+  }
+
+  if (displayWidth(row.label) <= columns) {
+    return [row.painted]
+  }
+
+  if (row.compact !== undefined && displayWidth(row.compact.label) <= columns) {
+    return [row.compact.painted]
+  }
+
+  // Too narrow for the token count: drop it, and wrap the name under a one-space indent so each
+  // piece still reads as part of the bucket above. Cutting by cells rather than at spaces keeps
+  // every character, so two IDs that differ only in spacing still print differently.
+  // A piece that fills the width, such as a wide character on a two-column terminal, goes
+  // without the indent.
+  return wrapCells(row.name ?? row.label.trimStart(), Math.max(1, columns - 1)).map((line) =>
+    displayWidth(line) < columns ? ` ${line}` : line,
+  )
 }
 
 /** The report as text lines. Kept free of IO, so it is tested without a terminal. */
@@ -1310,9 +1572,10 @@ export const renderCacheReport = (
   color = false,
   unicode = unicodeEnabled(),
   width?: number,
+  depth: ColorDepth = color ? 4 : 0,
 ): Array<string> => {
   if (options.timeline === true) {
-    return renderCacheTimeline(rows, options, color, unicode, width)
+    return renderCacheTimeline(rows, options, { depth: color ? depth : 0, bold: color }, unicode, width)
   }
 
   if (rows.length === 0) {

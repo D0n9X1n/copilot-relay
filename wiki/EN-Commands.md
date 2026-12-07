@@ -26,10 +26,10 @@ nothing depends on color. Detail that supports a value, such as a pid in
 parentheses or an unset setting's note, is gray. In `models`, COST runs from green
 at the cheapest price to red at the dearest; see [`models`](#models).
 
-Styling is on only when stdout is a terminal. `NO_COLOR` (any value), piped
-output and `TERM=dumb` turn every style off, bold included; `FORCE_COLOR` turns it
-on, and `FORCE_COLOR=2` or `3` asks for 256 or 16 million colors. The plain text is
-the same either way, and `--json` output is never styled.
+By default, pipes and `TERM=dumb` turn styling off, including bold. `FORCE_COLOR=1`,
+`2`, or `3` requests 16, 256, or 16 million colors even in a pipe; `NO_COLOR`
+(any value) takes precedence. Data rows have the same text either way. When space
+allows, a colored `cache --timeline` also prints a color key. `--json` is never styled.
 
 ## Summary
 
@@ -377,7 +377,7 @@ copilot-relay cache --timeline
 | --- | --- |
 | `--hourly` | Show the trend by local hour. Covers the last 24 hours unless --since is given. |
 | `--daily` | Show the trend by local day. Covers every retained day unless --since is given. |
-| `--timeline` | Show a monochrome hit-rate timeline by observed local hour, or by day with --daily. |
+| `--timeline` | Show a colored hit-rate timeline per model by observed local hour, or by day with --daily. |
 | `--since` | Start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the summary covers the last 24 hours. |
 | `--model` | Only count models whose name contains this text, ignoring case. |
 | `--json` | Print the rows as a JSON array. |
@@ -388,7 +388,7 @@ from the `completion` entries in `~/.copilot-relay/logs/`.
 
 The default summary includes configured models even when there was no eligible completion in the window, as well as observed models no longer configured. In `--json`, an unobserved configured model has `"route": null` and `"hitRate": null`; it did **not** record a cache miss. An observed row with only missing measurements also has an unknown rate, but its route is known. When only some calls reported usage, the rate uses only their measured tokens; the text report indicates coverage. A measured rate of zero is different from no measurement.
 
-`--hourly` and `--daily` are sparse: they do not invent empty buckets or routes. They cannot be combined. `--timeline` plots one monochrome horizontal bar (0–100%) per observed local hour by default, or per observed local day with `--daily`, using token-weighted rates across filtered models and routes with explicit numeric rates and `ok` / `below` / `-` goal status; `--timeline --json` emits the exact same JSON array as `--hourly --json` or `--daily --json`. `--goal` defaults to `95`; only a known rate can be below goal. With no config file, the summary uses the fresh-install selection without creating a file; an unreadable config warns and leaves historical observations available. The command only reads existing config and logs; it does not create config, contact the relay or Copilot, or change any settings. Any report, an empty one included, exits `0`; invalid options or unreadable logs exit `1`. See [Prompt caching](EN-Prompt-Caching.md) for the calculation.
+`--hourly` and `--daily` are sparse: they do not invent empty buckets or routes. They cannot be combined. `--timeline` shows a token-weighted total for each observed hour (or day with `--daily`), followed by the individual models on the same 0–100% scale. Each model combines its routes. Labels, percentages and `ok` / `below` / `-` remain visible without color; `--timeline --json` emits the exact same JSON array as `--hourly --json` or `--daily --json`. `--goal` defaults to `95`; only a known rate can be below goal. With no config file, the summary uses the fresh-install selection without creating a file; an unreadable config warns and leaves historical observations available. The command only reads existing config and logs; it does not create config, contact the relay or Copilot, or change any settings. Any report, an empty one included, exits `0`; invalid options or unreadable logs exit `1`. See [Prompt caching](EN-Prompt-Caching.md) for the calculation.
 
 ## `logs`
 

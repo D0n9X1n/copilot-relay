@@ -198,8 +198,8 @@ cache-read size repeated across many requests, see "Finding a regression" in
 copilot-relay cache                      # last 24 hours, one row per model and route
 copilot-relay cache --hourly             # hourly trend over the last 24 hours
 copilot-relay cache --daily              # daily trend across the retained logs
-copilot-relay cache --timeline           # monochrome hourly timeline over the last 24 hours
-copilot-relay cache --timeline --daily   # monochrome daily timeline across retained logs
+copilot-relay cache --timeline           # hourly totals and per-model rates over the last 24 hours
+copilot-relay cache --timeline --daily   # daily totals and per-model rates across retained logs
 copilot-relay cache --since 6h           # a duration, or an ISO date or time
 copilot-relay cache --model opus         # names containing "opus", ignoring case
 copilot-relay cache --goal 97.5          # rates below 97.5% marked ✗ (default 95)
@@ -273,26 +273,11 @@ the summary and the hourly trend cover the last 24 hours and the daily trend
 covers every retained day. A duration counts back from now; a date, or a time
 without `Z` or an offset, is local.
 
-`--timeline` renders those same observed local hours (or days with `--daily`) as
-one monochrome horizontal bar per bucket on a fixed 0–100% scale, weighted by
-tokens across all filtered models and routes. Full local timestamps—including
-UTC offsets on repeated DST hours—stay unclipped, stacking above their bar on
-narrow terminals. Each row prints the exact truncated rate (`0.00%` for measured
-zero reads, `n/a` for known zero input, `unknown` when no call logged a cache
-read) and a non-color `GOAL` status (`ok`, `below`, or `-`), with an ASCII bar
-fallback when Unicode is unavailable. `--timeline --json` emits the exact same
-`CacheRow` array as `--hourly --json` or `--daily --json`.
+`--timeline` uses the same time buckets and filters. Read the timestamped row for the token-weighted total, then the indented rows for each model across its routes. The number next to a model counts input tokens from calls with known caching; it is blank when no call reported caching. Every row uses the same 0–100% scale. Full timestamps, including the UTC offsets of repeated local hours, and full model IDs wrap on narrow terminals rather than being shortened, so two IDs that share a long prefix never print the same label. Where a model row must wrap, its token count is left out.
 
-```text
-Cache timeline (hourly) · goal 95% · last 24 h
+With color enabled, a model keeps its label color across the report. A rate at or above the goal is green, a rate up to five percentage points below is amber, and a lower rate is red. Color is optional: the numbers and `ok` / `below` / `-` still work with `NO_COLOR` or piped output. `0.00%` is a measured miss; `n/a` means known zero input, and `unknown` means no cache count was reported. `--timeline --json` returns exactly the same rows as `--hourly --json` or `--daily --json`.
 
-  HOUR              0%                 50%                100%  HIT RATE  GOAL
-  2026-10-03 12:00  │██████████████████████████████████████▊ │    97.03%  ok
-  2026-10-03 13:00  │██████████████████████████████████▊     │    87.15%  below
-  2026-10-03 15:00   ········································    unknown  -
-  2026-10-03 16:00   –                                               n/a  -
-  2026-10-03 17:00  │                                        │     0.00%  below
-```
+For example, if one model reads all 100 of its input tokens from cache and another reads none of its 900, the hour is **10.00%**, not the mean of the two rates (50.00%). The two model rows show **100.00%** and **0.00%** respectively.
 
 `--json` prints one object per row with `bucket`, `model`, `route`, `requests`,
 `unknownCacheRequests`, `zeroCacheReadRequests`, `totalInputTokens`,
