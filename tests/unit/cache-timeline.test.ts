@@ -251,6 +251,27 @@ test("a model label that wraps keeps an indent and never takes the token count i
   assert.ok(label.every((line) => line.startsWith(" ")), label.join("\n"))
 })
 
+test("a short model keeps its token count when only the aligned padding would overflow", () => {
+  const rows = [timelineFixture("x", 1000, 1000), timelineFixture("claude-sonnet-4.6", 1000, 1000)]
+  const lines = renderTimeline(rows, hourlyTimeline, false, false, 20)
+  assert.ok(lines.includes("  * x 1K"), lines.join("\n"))
+  assert.ok(lines.every((line) => displayWidth(line) <= 20))
+})
+
+test("wrapped model IDs that differ only in spacing still print differently", () => {
+  const rows = [timelineFixture("abcdefghij k", 100, 100), timelineFixture("abcdefghij  k", 100, 100)]
+  const text = renderTimeline(rows, hourlyTimeline, false, false, 12).join("\n")
+  assert.ok(text.includes(" * abcdefghi\n j k"), text)
+  assert.ok(text.includes(" * abcdefghi\n j  k"), text)
+})
+
+test("a wrapped model bullet adds no indent on a one-column terminal", () => {
+  const rows = [timelineFixture("ab", 100, 100)]
+  const lines = renderTimeline(rows, hourlyTimeline, false, false, 1)
+  assert.ok(lines.includes("*"), lines.join("\n"))
+  assert.ok(!lines.includes(" *"), lines.join("\n"))
+})
+
 test("an unknown row's goal cell is muted, not painted as a failure", () => {
   const rows = [timelineFixture("unreported", 1000, null)]
   const line = renderCacheReport(rows, hourlyTimeline, true, true, 80, 4).find((text) => text.includes("unreported"))

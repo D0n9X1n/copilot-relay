@@ -28,6 +28,7 @@ import {
   renderTable,
   terminalText,
   unicodeEnabled,
+  wrapCells,
   wrapText,
   type ColorDepth,
   type TableColumn,
@@ -1309,7 +1310,9 @@ interface TimelineRow {
   // Plain label text, used for width; the painted label may add color.
   label: string
   painted: string
-  // A model row's bullet and full name without the token count, wrapped when the label does not fit.
+  // A model row's label with one space before the token count, for a stacked row too narrow to
+  // align the counts, and its bullet and name alone, wrapped when even that does not fit.
+  compact?: { label: string; painted: string }
   name?: string
   point: CacheTimelinePoint
   isModel: boolean
@@ -1363,7 +1366,7 @@ const renderCacheTimeline = (
     return colorText(text, shades[(modelIndex.get(model) ?? 0) % shades.length], true)
   }
 
-  const modelLabel = (point: CacheTimelinePoint & { model: string }): { label: string; painted: string; name: string } => {
+  const modelLabel = (point: CacheTimelinePoint & { model: string }): Pick<TimelineRow, "label" | "painted" | "compact" | "name"> => {
     const name = names.get(point.model)!
     const label = `  ${bullet} ${name}`
     const painted = `  ${paintModel(point.model, `${bullet} ${name}`)}`
@@ -1372,10 +1375,12 @@ const renderCacheTimeline = (
       return { label, painted, name: `${bullet} ${name}` }
     }
 
+    const mutedTokens = colorText(tokens, "muted", style.depth !== 0)
     const padding = " ".repeat(nameWidth - displayWidth(name) + 1 + tokenWidth - tokens.length)
     return {
       label: label + padding + tokens,
-      painted: painted + padding + colorText(tokens, "muted", style.depth !== 0),
+      painted: painted + padding + mutedTokens,
+      compact: { label: `${label} ${tokens}`, painted: `${painted} ${mutedTokens}` },
       name: `${bullet} ${name}`,
     }
   }
@@ -1538,9 +1543,15 @@ const stackedLabel = (row: TimelineRow, columns: number, bold: boolean): Array<s
     return [row.painted]
   }
 
+  if (row.compact !== undefined && displayWidth(row.compact.label) <= columns) {
+    return [row.compact.painted]
+  }
+
   // Too narrow for the token count: drop it, and wrap the name under a one-space indent so each
-  // piece still reads as part of the bucket above.
-  return wrapText(row.name ?? row.label.trimStart(), Math.max(1, columns - 1)).map((line) => ` ${line}`)
+  // piece still reads as part of the bucket above. Cutting by cells rather than at spaces keeps
+  // every character, so two IDs that differ only in spacing still print differently.
+  const indent = columns > 1 ? " " : ""
+  return wrapCells(row.name ?? row.label.trimStart(), Math.max(1, columns - indent.length)).map((line) => `${indent}${line}`)
 }
 
 /** The report as text lines. Kept free of IO, so it is tested without a terminal. */
