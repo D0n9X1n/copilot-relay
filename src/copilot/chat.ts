@@ -49,7 +49,7 @@ const continueAfterNonUserPrompt =
 // Copilot honors a JSON schema in response_format for some models and silently ignores it for
 // others, so the schema also goes in a closing user turn. It is appended last, after every other
 // message, so the cached prefix the earlier messages form does not change.
-const withOutputSchemaInstruction = (payload: ChatCompletionsPayload): ChatCompletionsPayload => {
+export const withOutputSchemaInstruction = (payload: ChatCompletionsPayload): ChatCompletionsPayload => {
   if (payload.response_format?.type !== "json_schema") {
     return payload
   }
@@ -318,8 +318,9 @@ export const createChatCompletions = async (
       await response.body?.cancel()
 
       // The retry resends upstreamPayload, not the chat-adapted payload, so its header follows it.
-      return completeResponse(await createResponses(provider, upstreamPayload, {
-        vision: messagesIncludeImage(upstreamPayload.messages),
+      const retryPayload = withOutputSchemaInstruction(upstreamPayload)
+      return completeResponse(await createResponses(provider, retryPayload, {
+        vision: messagesIncludeImage(retryPayload.messages),
         initiator,
         requestId: options.requestId,
         signal,

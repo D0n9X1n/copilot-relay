@@ -1290,6 +1290,46 @@ for (const endpoint of ["/chat/completions", "/responses"] as const) {
   })
 }
 
+test("a Chat request that retries on Responses keeps the closing schema instruction", async () => {
+  const id = "future-chat-model"
+  const config = configFor(id, { supportedEndpoints: ["/chat/completions", "/responses"] })
+  const sent: Array<{ path: string; body: Record<string, any> }> = []
+
+  runtimeState.modelRouting = { models: [id] }
+
+  await withRecordedTransport(
+    {
+      fetch: async (request) => {
+        sent.push({ path: request.path, body: JSON.parse(request.body!) })
+
+        if (request.path === "/chat/completions") {
+          return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
+        }
+
+        return reply(request)
+      },
+      refresh: async () => {},
+    },
+    async () => {
+      const response = await post(config, {
+        model: id,
+        messages: [
+          { role: "user", content: "Answer with the schema." },
+          { role: "assistant", content: "Here is" },
+        ],
+        output_config: { format: { type: "json_schema", schema: outputSchema } },
+      } as never)
+
+      assert.equal(response.status, 200, await response.clone().text())
+    },
+  )
+
+  assert.deepEqual(sent.map((request) => request.path), ["/chat/completions", "/responses"])
+  const retryLast = sent[1].body.input.at(-1)
+  assert.equal(retryLast.role, "user")
+  assert.ok(JSON.stringify(retryLast.content).includes(JSON.stringify(JSON.stringify(outputSchema)).slice(1, -1)), JSON.stringify(retryLast))
+})
+
 test("a WebSearch final pass still ends with the JSON schema after the search results", async () => {
   const id = "future-chat-model"
   const config = configFor(id, { supportedEndpoints: ["/responses"], reasoningEfforts: ["low"] })
@@ -1351,20 +1391,31 @@ test("a WebSearch final pass still ends with the JSON schema after the search re
   assert.deepEqual(final.text, { format: { type: "json_schema", name: "output", strict: true, schema: outputSchema } })
 })
 
-test("count_tokens does not count the closing schema instruction a request sends", async () => {
-  const id = "claude-native"
-  const config = { ...configFor(id, { supportedEndpoints: ["/v1/messages"] }), claudeUpstreamApi: "auto" as const }
-  const count = async (payload: object): Promise<number> => {
-    const response = await createServer(config).fetch(new Request("http://localhost/v1/messages/count_tokens", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: id, max_tokens: 16, messages: [{ role: "user", content: "Count this." }], ...payload }),
-    }))
-    assert.equal(response.status, 200)
-    return (await response.json() as { input_tokens: number }).input_tokens
-  }
+for (const native of [true, false]) {
+  test(`count_tokens counts the closing schema instruction only where a ${native ? "native" : "translated"} request sends it`, async () => {
+    const id = native ? "claude-native" : "plain-chat"
+    const config = { ...configFor(id, { supportedEndpoints: [native ? "/v1/messages" : "/chat/completions"] }), claudeUpstreamApi: "auto" as const }
+    const count = async (payload: object): Promise<number> => {
+      const response = await createServer(config).fetch(new Request("http://localhost/v1/messages/count_tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: id, max_tokens: 16, messages: [{ role: "user", content: "Count this." }], ...payload }),
+      }))
+      assert.equal(response.status, 200, await response.clone().text())
+      return (await response.json() as { input_tokens: number }).input_tokens
+    }
 
-  runtimeState.modelRouting = { models: [id] }
+    runtimeState.modelRouting = { models: [id] }
 
-  assert.equal(await count({ output_config: { format: { type: "json_schema", schema: outputSchema } } }), await count({}))
-})
+    const plain = await count({})
+    const shaped = await count({ output_config: { format: { type: "json_schema", schema: outputSchema } } })
+
+    if (native) {
+      assert.equal(shaped, plain)
+      // Native forwards the format to the provider, so counting does not judge it.
+      assert.equal(await count({ output_config: { format: { type: "xml" } } }), plain)
+    } else {
+      assert.ok(shaped > plain + JSON.stringify(outputSchema).length / 8, `${shaped} vs ${plain}`)
+    }
+  })
+}
