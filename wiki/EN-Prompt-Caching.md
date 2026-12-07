@@ -189,11 +189,11 @@ Each percentage is **total cached input tokens divided by total input tokens** f
 
 These patterns come from the table above, a two-session comparison with Copilot CLI on 2026-12-06, and the live relay's logs from 2026-12-04 to 2026-12-06.
 
-- **Copilot's own client does not cache better.** With the same task, Copilot CLI and the relay left about the same number of tokens uncached on each call after the first: `gemini-4-neon` 2,138–2,363 direct against 2,133–2,260 through the relay, and about 100–250 for Opus, GPT and Grok on both. Hit rates differ only when prompt sizes differ.
-- **Gemini leaves a fixed tail uncached.** `gemini-4-neon` caches the prefix but leaves roughly 2,100 tokens at the end uncached on every call, on every client, and reused nothing across sessions. Its rate rises only as the prompt grows.
-- **Some models cache intermittently.** `grok-4.7`, `mai-code-2`, `mai-code-2-flash` and several older GPT chat models read the whole prefix on one call and nothing on the next. A single run can land on either side.
+- **Copilot's own client does not cache better.** With the same task, Copilot CLI and the relay usually left about the same number of tokens uncached on each call after the first: `gemini-4-neon` 2,138–2,363 direct against 2,133–2,260 through the relay, and mostly 65–265 for Opus, GPT and Grok on both. One warm GPT call through the relay left 2,292 uncached. Most of the gap in hit rate came from prompt size: Copilot CLI sent about 18,000 tokens, Claude Code about 11,000.
+- **Gemini leaves a tail uncached.** On warm calls `gemini-4-neon` left about 2,100 tokens at the end uncached, on both clients tested, and reused nothing across sessions. Its warm rate rises as the prompt grows.
+- **Some models cache intermittently.** `grok-4.7`, `mai-code-2`, `mai-code-2-flash` and several older GPT chat models read part or all of the prefix on one call and nothing on the next. A single run can land on either side.
 - **Idle gaps expire the cache.** On live traffic (calls above 5,000 tokens), Opus read 96% within a minute of its previous call, 90% at 1–5 minutes and 11% at 5–60 minutes; GPT 96%, 91% and 73%; Grok 62%, 22% and 5%. A model used in bursts, such as a small fast model, looks worse for this reason.
-- **The first call of a session is cold.** A session that is short or started often reports a lower rate than the warm column.
+- **The first call of a session is usually cold.** 36 of 37 first calls read nothing from cache; `grok-4.7` read 1,408 tokens. A session that is short or started often reports a lower rate than the warm column.
 
 ## Measure the hit rate
 
