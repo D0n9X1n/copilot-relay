@@ -273,7 +273,7 @@ the summary and the hourly trend cover the last 24 hours and the daily trend
 covers every retained day. A duration counts back from now; a date, or a time
 without `Z` or an offset, is local.
 
-`--timeline` uses the same time buckets and filters. Read the timestamped row for the token-weighted total, then the indented rows for each model across its routes. The number next to a model counts input tokens from calls with known caching; it is blank when no call reported caching. Every row uses the same 0–100% scale. Full timestamps, including the UTC offsets of repeated local hours, wrap on narrow terminals rather than being shortened.
+`--timeline` uses the same time buckets and filters. Read the timestamped row for the token-weighted total, then the indented rows for each model across its routes. The number next to a model counts input tokens from calls with known caching; it is blank when no call reported caching. Every row uses the same 0–100% scale. Full timestamps, including the UTC offsets of repeated local hours, and full model IDs wrap on narrow terminals rather than being shortened, so two IDs that share a long prefix never print the same label. Where a model row must wrap, its token count is left out.
 
 With color enabled, a model keeps its label color across the report. A rate at or above the goal is green, a rate up to five percentage points below is amber, and a lower rate is red. Color is optional: the numbers and `ok` / `below` / `-` still work with `NO_COLOR` or piped output. `0.00%` is a measured miss; `n/a` means known zero input, and `unknown` means no cache count was reported. `--timeline --json` returns exactly the same rows as `--hourly --json` or `--daily --json`.
 

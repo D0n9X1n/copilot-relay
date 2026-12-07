@@ -18,7 +18,6 @@ import { formatLogDate, homeRelative, paths } from "~/lib/paths"
 import {
   boldText,
   colorText,
-  cutCell,
   displayWidth,
   formatCount,
   formatTokens,
@@ -1303,11 +1302,6 @@ const modelTimeline = (rows: ReadonlyArray<CacheRow>, goal: number): Map<string,
   return byBucket
 }
 
-const maxModelNameWidth = 16
-
-const timelineModelName = (model: string, unicode: boolean): string =>
-  cutCell(printableCell(model), maxModelNameWidth, unicode ? "…" : ">")
-
 const timelineTokens = (point: CacheTimelinePoint): string =>
   timelineKnownRequests(point) > 0 ? formatTokens(point.totalInputTokens) : ""
 
@@ -1315,6 +1309,8 @@ interface TimelineRow {
   // Plain label text, used for width; the painted label may add color.
   label: string
   painted: string
+  // A model row's bullet and full name without the token count, wrapped when the label does not fit.
+  name?: string
   point: CacheTimelinePoint
   isModel: boolean
 }
@@ -1343,7 +1339,9 @@ const renderCacheTimeline = (
   const modelOrder = [...new Set(rows.filter((row) => row.bucket !== null).map((row) => row.model))].sort(compareText)
   const modelIndex = new Map(modelOrder.map((model, index) => [model, index]))
   const bullet = unicode ? "●" : "*"
-  const names = new Map(modelOrder.map((model) => [model, timelineModelName(model, unicode)]))
+  // Model names are never cut: IDs that share a long prefix, such as claude-sonnet-4.5 and
+  // claude-sonnet-4.6, would print the same label, and color alone would tell them apart.
+  const names = new Map(modelOrder.map((model) => [model, printableCell(model)]))
   let nameWidth = 0
   let tokenWidth = 0
   for (const name of names.values()) {
@@ -1365,19 +1363,20 @@ const renderCacheTimeline = (
     return colorText(text, shades[(modelIndex.get(model) ?? 0) % shades.length], true)
   }
 
-  const modelLabel = (point: CacheTimelinePoint & { model: string }): { label: string; painted: string } => {
+  const modelLabel = (point: CacheTimelinePoint & { model: string }): { label: string; painted: string; name: string } => {
     const name = names.get(point.model)!
     const label = `  ${bullet} ${name}`
     const painted = `  ${paintModel(point.model, `${bullet} ${name}`)}`
     const tokens = timelineTokens(point)
     if (!tokens) {
-      return { label, painted }
+      return { label, painted, name: `${bullet} ${name}` }
     }
 
     const padding = " ".repeat(nameWidth - displayWidth(name) + 1 + tokenWidth - tokens.length)
     return {
       label: label + padding + tokens,
       painted: painted + padding + colorText(tokens, "muted", style.depth !== 0),
+      name: `${bullet} ${name}`,
     }
   }
 
@@ -1420,7 +1419,9 @@ const renderCacheTimeline = (
     return {
       status,
       value: paintStatusText(value, status, style),
-      goal: paintStatusText(goal, point.belowGoal ? "bad" : status, style),
+      // Below the goal is one verdict, so the word is red even when the bar is amber. A row with
+      // no measured rate has no verdict and stays muted.
+      goal: paintStatusText(goal, status !== "muted" && point.belowGoal ? "bad" : status, style),
       padding: " ".repeat(valueWidth - value.length),
       compactWidth: value.length + 1 + goal.length,
     }
@@ -1533,7 +1534,13 @@ const stackedLabel = (row: TimelineRow, columns: number, bold: boolean): Array<s
     return formatStackedBucket(row.label, columns).map((line) => boldText(line, bold))
   }
 
-  return displayWidth(row.label) <= columns ? [row.painted] : wrapText(row.label.trimStart(), Math.max(1, columns))
+  if (displayWidth(row.label) <= columns) {
+    return [row.painted]
+  }
+
+  // Too narrow for the token count: drop it, and wrap the name under a one-space indent so each
+  // piece still reads as part of the bucket above.
+  return wrapText(row.name ?? row.label.trimStart(), Math.max(1, columns - 1)).map((line) => ` ${line}`)
 }
 
 /** The report as text lines. Kept free of IO, so it is tested without a terminal. */

@@ -218,11 +218,44 @@ test("a below-goal model fits even when its hour meets the goal", () => {
   }
 })
 
-test("model-name truncation adds only ASCII characters in the ASCII timeline", () => {
+test("the ASCII timeline prints a long model name in full with only ASCII characters", () => {
   const rows = [timelineFixture("gpt-5.5-2026-04-23", 100, 99)]
   const lines = renderTimeline(rows, hourlyTimeline, false, false, 80)
-  assert.match(lines.join("\n"), /\* gpt-5\.5-2026-04>/)
+  assert.match(lines.join("\n"), /\* gpt-5\.5-2026-04-23 /)
   assert.match(lines.join("\n"), /^[\x20-\x7e\n]+$/)
+})
+
+test("models that share a long prefix keep distinct full names at every width without color", () => {
+  const models = ["claude-sonnet-4.5", "claude-sonnet-4.6", "gpt-5.1-codex-max", "gpt-5.1-codex-mini"]
+  const rows = models.map((model, index) => timelineFixture(model, 200_000, 150_000 + index * 10_000))
+  for (const width of [12, 20, 28, 45, 70, 100]) {
+    const lines = renderTimeline(rows, hourlyTimeline, false, true, width)
+    const squeezed = lines.join("\n").replace(/\s+/g, "")
+    for (const model of models) {
+      assert.ok(squeezed.includes(`●${model}`), `${width}: ${model} missing in:\n${lines.join("\n")}`)
+    }
+
+    for (const line of lines) {
+      assert.ok(displayWidth(line) <= width, `${displayWidth(line)} > ${width}: ${line}`)
+    }
+  }
+})
+
+test("a model label that wraps keeps an indent and never takes the token count into the name", () => {
+  const rows = [timelineFixture("gpt-6.2-astra", 1000, 0)]
+  const lines = renderTimeline(rows, hourlyTimeline, false, true, 12)
+  const start = lines.findIndex((line) => line.includes("●"))
+  const label = lines.slice(start, lines.findIndex((line, index) => index > start && line.includes("0.00%")))
+  assert.ok(label.length > 1, lines.join("\n"))
+  assert.equal(label.join("").replace(/\s+/g, ""), "●gpt-6.2-astra")
+  assert.ok(label.every((line) => line.startsWith(" ")), label.join("\n"))
+})
+
+test("an unknown row's goal cell is muted, not painted as a failure", () => {
+  const rows = [timelineFixture("unreported", 1000, null)]
+  const line = renderCacheReport(rows, hourlyTimeline, true, true, 80, 4).find((text) => text.includes("unreported"))
+  assert.ok(line)
+  assert.ok(line.endsWith("\u001b[90m-\u001b[0m"), JSON.stringify(line))
 })
 
 test("narrow numeric rows keep the same visible text with or without styling", () => {
