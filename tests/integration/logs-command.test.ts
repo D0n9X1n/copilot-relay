@@ -37,16 +37,29 @@ interface FollowerRun {
 }
 
 const forceStopTree = (child: ChildProcess): void => {
-  if (child.exitCode !== null || child.signalCode !== null) {
+  if (process.platform === "win32") {
+    if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+    }
+
     return
   }
 
-  if (process.platform === "win32" && child.pid !== undefined) {
-    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
-    return
+  // The CLI's tail child shares its stdout pipe, so the pipe can stay open after the CLI itself has
+  // exited, and "close" never fires. The CLI leads its own process group; kill the whole group
+  // even when the CLI is already gone.
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGKILL")
+      return
+    } catch {
+      // The group already exited; fall through to the child itself.
+    }
   }
 
-  child.kill("SIGKILL")
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill("SIGKILL")
+  }
 }
 
 const spawnLogsCli = (
@@ -56,6 +69,8 @@ const spawnLogsCli = (
 ): FollowerRun => {
   const child = spawn(process.execPath, ["--import", "tsx", entry, "logs", ...extraArgs], {
     cwd,
+    // Its own process group on POSIX, so a forced stop reaches the tail child too.
+    detached: process.platform !== "win32",
     env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1", ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -159,6 +174,12 @@ const spawnLogsCli = (
       return exitResult
     }
 
+    // The CLI has exited but its pipe is still open, so only a child it left behind can hold it.
+    if (child.exitCode !== null || child.signalCode !== null) {
+      forceStopTree(child)
+      return await waitForExit(5_000)
+    }
+
     if (process.platform === "win32") {
       forceStopTree(child)
       return await waitForExit()
@@ -186,6 +207,40 @@ const spawnLogsCli = (
     stop,
   }
 }
+
+test("stopping the logs command ends even when the CLI died and left its tail holding stdout", { skip: process.platform === "win32", timeout: 30_000 }, async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-orphan-"))
+  const logFile = todayLogPath(home)
+  await fs.mkdir(path.dirname(logFile), { recursive: true })
+  await fs.writeFile(logFile, "2026-12-07T00:00:00.000Z info first\n", "utf8")
+
+  const follower = spawnLogsCli(home)
+  // This test orphans tail on purpose, so its teardown does not rely on the stop() it checks: it
+  // kills the follower's process group directly and removes the fixture even if that fails.
+  t.after(async () => {
+    try {
+      if (!follower.exited() && follower.child.pid !== undefined) {
+        process.kill(-follower.child.pid, "SIGKILL")
+      }
+    } catch {
+      // The process group already exited.
+    } finally {
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  })
+
+  await follower.waitForOutput((output) => output.includes("first"))
+
+  // Kill only the CLI, as a crash would, and wait until the process itself is gone. Its tail child
+  // still holds the stdout pipe, so the pipe has not closed.
+  const leaderGone = new Promise<void>((resolve) => follower.child.once("exit", () => resolve()))
+  follower.child.kill("SIGKILL")
+  await leaderGone
+  assert.equal(follower.exited(), false)
+
+  await follower.stop("SIGTERM")
+  assert.equal(follower.exited(), true)
+})
 
 test("logs prints the last ten lines of today's log and follows appended lines", { timeout: 30_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-cmd-"))
