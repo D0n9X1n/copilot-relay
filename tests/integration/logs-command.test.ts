@@ -46,6 +46,17 @@ const forceStopTree = (child: ChildProcess): void => {
     return
   }
 
+  // The CLI's tail child shares its stdout pipe, so killing only the CLI leaves the pipe open and
+  // "close" never fires. The CLI leads its own process group; kill the whole group.
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGKILL")
+      return
+    } catch {
+      // The group already exited; fall through to the child itself.
+    }
+  }
+
   child.kill("SIGKILL")
 }
 
@@ -56,6 +67,8 @@ const spawnLogsCli = (
 ): FollowerRun => {
   const child = spawn(process.execPath, ["--import", "tsx", entry, "logs", ...extraArgs], {
     cwd,
+    // Its own process group on POSIX, so a forced stop reaches the tail child too.
+    detached: process.platform !== "win32",
     env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1", ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   })
