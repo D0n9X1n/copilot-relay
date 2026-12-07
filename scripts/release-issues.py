@@ -120,8 +120,11 @@ def terminate(process):
         raise Failure("child cleanup failed") from error
 
 
-def capture(command, timeout, cap, cwd=None):
-    """Bound captured bytes while reading, not after an unbounded communicate()."""
+def capture(command, timeout, cap, cwd=None, errors="strict"):
+    """Bound captured bytes while reading, not after an unbounded communicate().
+
+    errors is how bytes that are not UTF-8 decode: strict for API JSON, replace for Git text.
+    """
     try:
         process = subprocess.Popen(
             command,
@@ -168,7 +171,7 @@ def capture(command, timeout, cap, cwd=None):
             exceeded.wait(min(0.01, max(0, end - time.monotonic())))
 
         require(not exceeded.is_set(), "child output cap exceeded")
-        decoded = tuple(bytes(data).decode("utf-8", errors="strict") for data in output)
+        decoded = tuple(bytes(data).decode("utf-8", errors=errors) for data in output)
         clean_capture = True
         return process.returncode, *decoded
     finally:
@@ -372,7 +375,10 @@ def collect(repo, head, base="", api=None, cwd=None):
     api = api or Api()
 
     def git(*args, allow_failure=False):
-        code, out, _ = capture(["git", *args], min(15, api.remaining()), api.limits.max_output, cwd)
+        # A commit recorded with no encoding header may hold bytes that are not UTF-8, which Git prints
+        # as they are; they show as U+FFFD rather than stopping the release. Hashes and refs are ASCII
+        # and are still validated as such.
+        code, out, _ = capture(["git", *args], min(15, api.remaining()), api.limits.max_output, cwd, errors="replace")
         require(code == 0 or allow_failure, f"Git range/provenance failure: {args[0]}")
         return out.strip() if code == 0 else None
 
@@ -389,7 +395,7 @@ def collect(repo, head, base="", api=None, cwd=None):
     included = set(commits)
     messages, parents, reverts = {}, {}, {}
     for sha in commits:
-        # Git re-encodes each message to UTF-8 whatever its commit encoding or log.outputEncoding says.
+        # Git re-encodes each message to UTF-8 from the encoding its commit declares.
         messages[sha] = git("show", "-s", "--encoding=UTF-8", "--format=%B", sha)
         parents[sha] = git("show", "-s", "--format=%P", sha).split()
         # The line git revert writes; reverting a merge continues it with ", reversing".

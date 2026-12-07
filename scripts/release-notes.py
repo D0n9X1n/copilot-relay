@@ -46,7 +46,7 @@ def change_lines(git, base, head):
     """
     # Commit messages may contain any byte except NUL, which Git forbids, so fields and records are
     # NUL-terminated: -z ends each record with NUL and every field is terminated by one too.
-    # --encoding re-encodes every message to UTF-8, whatever its commit encoding or log.outputEncoding.
+    # --encoding re-encodes each message to UTF-8 from the encoding its commit declares.
     log = git("log", "-z", "--first-parent", "--no-color", "--encoding=UTF-8",
               "--format=%H%x00%h%x00%P%x00%s%x00%b%x00",
               f"{base}..{head}" if base else head)
@@ -83,8 +83,9 @@ def preview(head_ref, previous, *, api=None, cwd=None, environ=None):
     api = api or issues.Api()
 
     def git(*args, allow_failure=False):
+        # Commit text that is not UTF-8 shows as U+FFFD rather than stopping the notes.
         code, output, _ = issues.capture(["git", *args], min(15, api.remaining()),
-                                        api.limits.max_output, cwd)
+                                        api.limits.max_output, cwd, errors="replace")
         issues.require(code == 0 or allow_failure, f"Git release validation failed: {args[0]}")
         return output.strip() if code == 0 else None
 
@@ -106,8 +107,9 @@ def render(tag, assetdir="release", *, api=None, cwd=None, environ=None):
     api = api or issues.Api()
 
     def git(*args, allow_failure=False):
+        # Commit text that is not UTF-8 shows as U+FFFD rather than stopping the notes.
         code, output, _ = issues.capture(["git", *args], min(15, api.remaining()),
-                                        api.limits.max_output, cwd)
+                                        api.limits.max_output, cwd, errors="replace")
         issues.require(code == 0 or allow_failure, f"Git release validation failed: {args[0]}")
         return output.strip() if code == 0 else None
 

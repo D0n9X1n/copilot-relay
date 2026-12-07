@@ -177,11 +177,14 @@ codename or prefixed tags such as `apollo-…`, or a second tag beside it.
 The workflow first requires the tagged commit to be on `main` with a successful
 `main` CI run for that exact commit. It then validates the tag's committed
 package/lockfile versions, builds one locked candidate artifact, and gates all
-three publishing jobs on six source-test **and packed-artifact smoke** legs. Each
-later job refuses a tag that moved: `validate` compares it with the commit the
-provenance check saw, and the GitHub release compares both the checked-out tag
-and the tag on the remote with the validated commit, before it writes the
-release and again after. Run the full local gate on the exact tree being tagged anyway: CI passing on the PR is
+three publishing jobs on six source-test **and packed-artifact smoke** legs.
+`validate` refuses a tag that moved after the provenance check. The two registry
+publishers then publish the validated commit's tested bytes and do not read the
+tag again. The GitHub release compares both the checked-out tag and the tag on
+the remote with the validated commit: before it renders the notes, just before
+it writes the release, and after. When the tag moved during the write, it
+deletes a release it created and fails; it cannot undo an edit to an existing
+release or the registry publishes. Run the full local gate on the exact tree being tagged anyway: CI passing on the PR is
 not the same tree as the release commit.
 
 ```sh

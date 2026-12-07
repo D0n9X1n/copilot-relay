@@ -1073,6 +1073,26 @@ test("the table shows WARM after HIT RATE, unmarked, and explains it once", asyn
   assert.ok(lines.every((line) => displayWidth(line) <= 80))
 })
 
+test("a table that WARM would make wider than 80 columns leaves out both WARM and its note", async () => {
+  // A 29-character model name and two warm calls: the table fits 80 columns only without WARM.
+  const model = "a-model-name-that-crowds-warm"
+  await writeLogs({
+    [dated("2026-10-03")]: entries(
+      completion("2026-10-03T07:00:00.000Z", `path=/chat/completions http_status=200 body=complete model=${model} terminal=true input_tokens=1000 cache_read_input_tokens=0`),
+      completion("2026-10-03T07:01:00.000Z", `path=/chat/completions http_status=200 body=complete model=${model} terminal=true input_tokens=1000 cache_read_input_tokens=900`),
+    ),
+  })
+
+  const options: CacheReportOptions = { view: "summary", since: lastDay, goal: 95 }
+  const rows = await buildCacheReport(options)
+  const lines = renderCacheReport(rows, options, false, true)
+
+  assert.equal(rows[0].warmRequests, 1)
+  assert.ok(lines.every((line) => displayWidth(line) <= 80), lines.join("\n"))
+  assert.ok(!lines.some((line) => line.includes("WARM")), lines.join("\n"))
+  assert.match(lines.find((line) => line.includes(model))!, /✗ 45\.00%$/)
+})
+
 test("a row with no warm call shows the off mark in WARM", async () => {
   await writeLogs({
     [dated("2026-10-03")]: entries(chatCall("2026-10-03T07:00:00.000Z", "input_tokens=1000 cache_read_input_tokens=900")),

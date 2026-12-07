@@ -235,6 +235,21 @@ class ReleaseNotesTests(unittest.TestCase):
         rendered = self.success()
         self.assertIn("- caf\u00e9 legacy (", rendered)
 
+    def test_commit_bytes_that_are_not_utf8_without_an_encoding_header_still_render(self):
+        # git commit would re-encode the byte, so the commit object is written as it is: no encoding
+        # header, and a 0xe9 byte that is not UTF-8, which Git then prints unchanged.
+        head = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        raw = (f"tree {tree}\nparent {head}\n"
+               "author Test <test@example.invalid> 1700000000 +0000\n"
+               "committer Test <test@example.invalid> 1700000000 +0000\n\n").encode() + b"caf\xe9 undeclared\n"
+        written = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.path,
+                                 input=raw, capture_output=True, check=True).stdout.decode().strip()
+        self.git("update-ref", "HEAD", written)
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- caf\ufffd undeclared (", rendered)
+
     def test_merge_without_a_title_body_falls_back_to_its_subject(self):
         branch = self.git("branch", "--show-current")
         self.git("checkout", "-qb", "topic")
