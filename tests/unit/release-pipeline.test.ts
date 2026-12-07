@@ -888,6 +888,15 @@ test("offline GitHub release uploads and edits nothing when the remote tag moves
   assert.deepEqual(releaseWrites(result), [])
 })
 
+test("offline GitHub release edits nothing when the remote tag moves while matching assets are compared", async () => {
+  // A rerun where both assets already match uploads nothing, so only the check before the edit stops it.
+  const result = await offlineWorkflow("github-release", { release: "matching", remoteTagAfterDownload: "b".repeat(40) })
+
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
+  assert.deepEqual(releaseWrites(result), [])
+})
+
 test("offline GitHub release fails without deleting when the remote tag moves or cannot be read after the write", async () => {
   for (const after of ["b".repeat(40), "unreadable"]) {
     const result = await offlineWorkflow("github-release", { release: "missing", remoteTagCommits: [fixtureCommit, fixtureCommit, after] })
