@@ -57,7 +57,7 @@ thinkEffort: max
 upstreamTimeoutSeconds: 180
 youngGenerationMiB: 4
 webSearchBackend:
-claudeUpstreamApi: chat-completions
+claudeUpstreamApi: auto
 models:
   - gpt-6.2-astra
   - claude-opus-5.5
@@ -78,7 +78,7 @@ models:
 | `upstreamTimeoutSeconds` | 单个 Claude 请求等待上游 Copilot 调用的最长秒数，默认 `180`；`0` 禁用 relay 的总超时。 |
 | `youngGenerationMiB` | V8 新生代两个 semi-space 各自的大小（MiB），`0` 到 `64`。默认 `4`：降低常驻内存，代价是大请求多几毫秒垃圾回收。`0` 保留 Node 自己的设置。需要重启；在 macOS 和 Linux 的 Node 26.1 及以上生效。见[内存：新生代大小](#内存新生代大小)。 |
 | `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；显式设置优先；留空时使用所选列表中第一个兼容 Responses 的模型。 |
-| `claudeUpstreamApi` | Claude 上游协议：`chat-completions`（默认）、`auto` 或 `messages`。不改变非 Claude 模型的路由。 |
+| `claudeUpstreamApi` | Claude 上游协议：`auto`（默认）、`messages` 或 `chat-completions`。不改变非 Claude 模型的路由。 |
 | `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），第一项为默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
 
 ## 选择 Claude 的上游协议
@@ -88,8 +88,8 @@ models:
 
 | 值 | 行为 |
 | --- | --- |
-| `chat-completions` | 默认值。保留经翻译的 Copilot `/chat/completions` 路径。 |
-| `auto` | 仅在当前上游的缓存模型目录公布了 `/v1/messages` 时使用该原生接口，否则走翻译路径。 |
+| `chat-completions` | 保留经翻译的 Copilot `/chat/completions` 路径。 |
+| `auto` | 默认值。当前上游的缓存模型目录公布了 `/v1/messages` 时使用该原生接口，否则走目录公布的翻译路由（`/chat/completions` 或 `/responses`）。 |
 | `messages` | 强制 Claude 模型走原生 `/v1/messages`，即使目录未公布支持；上游拒绝仍作为错误返回。 |
 
 所有模式下，非 Claude 模型都根据目录选择 chat/Responses。当前提供方的
@@ -107,12 +107,15 @@ Claude 的 `chat-completions` 固定使用 Chat；目录排除该接口时报告
 以及已发送部分内容的流不会触发接口切换。
 
 原生传输保留带签名的 thinking、缓存标记、原位置的 system 角色与控制字段；不会为了绕过拒答或错误而悄悄改走
-另一个 API。发布默认值仍为 `chat-completions`。2026-09-30 的小规模匹配合成试验在
-`low` effort 下测得热回合按 token 加权的缓存读取率：chat 99.8384%，native 99.7980%，
-相差约 0.04 个百分点。第二次为平衡执行顺序而让 native 先执行的试验，在其冷回合拒答后
-停止；完成的那次试验不能证明广泛无退化或计费成本等价。这些是隔离检查，不是对当前
-生产 relay 的验证，端口 4142 未受影响。方法与用量见[内部实现](ZH-Internals.md)。
-仍未证明历史拒答是推理内容扁平化导致的。
+另一个 API。
+
+发布默认值为 `auto`。2026-12-07 的匹配基准测试让同一个三会话 Claude Code 工作负载在
+`claude-opus-5.5` 上通过两个隔离 relay 运行，两者只有这个键不同，共两轮并交替路由顺序。
+native 从缓存读取了 94.78% 的提示 token，chat 为 94.11%；在结果相同的情况下 native 少用
+28% 的提示 token（359,264 对 498,810，因为 Claude Code 把工具调用合并成更少的回合），
+两条路由都没有拒答。native 还支持结构化输出（`output_config.format`），翻译路由会丢弃它。
+计费是否等价仍未测量：native 报告缓存写入（18,487），chat 不报告。已有安装保留已保存的值；
+要切换请设为 `auto`。方法见[内部实现](ZH-Internals.md)。
 
 原生 bridge-managed WebSearch 只支持自动选择。声明 WebSearch 时，`any` 或显式强制
 搜索在检索/SSE 之前返回 HTTP 400 JSON。每回合最多并行执行五次搜索，更多的调用得到错误结果。每个确定性的 relay 标记让续接时能够还原原始、带签名的上游历史。
@@ -241,7 +244,7 @@ ID `claude-opus-5.5` 时，还接受已观察到的 provider 拼写 `claude-opus
 
 ### 在同一会话中切换模型
 
-例如，`claude-opus-5.5` 在默认 Claude 协议策略下使用 Chat Completions，而只公布 Responses 的 GPT 模型使用 Responses。每个新请求按当前模型选择器决定目标，
+例如，`claude-opus-5.5` 在默认 Claude 协议策略下使用原生 Messages，而只公布 Responses 的 GPT 模型使用 Responses。每个新请求按当前模型选择器决定目标，
 并从该请求的字段和历史中解析 effort。请求接入后，即使配置在响应或 WebSearch
 各阶段执行期间发生变化，它仍保留原来的路由和 effort 快照。
 

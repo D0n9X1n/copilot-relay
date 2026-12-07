@@ -330,8 +330,8 @@ try {
       response.setHeader("content-type", "application/json")
       if (request.url === "/models") {
         response.end(JSON.stringify({
-          // The live catalog's endpoint shapes: the default GPT model on Responses only, Opus on Chat
-          // Completions, so the packed relay picks each route from the catalog, not a name rule.
+          // The live catalog's endpoint shapes: the default GPT model on Responses only, Opus on native
+          // Messages and Chat Completions, so the packed relay picks each route from the catalog.
           data: [
             { id: "gpt-6.2-astra", endpoints: ["/responses", "ws:/responses"] },
             { id: "claude-opus-5.5", endpoints: ["/v1/messages", "/chat/completions"] },
@@ -363,6 +363,17 @@ try {
             content: [{ type: "output_text", text: "offline smoke" }],
           }],
           usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+        }))
+      } else if (request.url === "/v1/messages") {
+        response.end(JSON.stringify({
+          id: "msg_smoke",
+          type: "message",
+          role: "assistant",
+          model: payload.model,
+          content: [{ type: "text", text: "offline smoke" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 3, output_tokens: 2 },
         }))
       } else if (request.url === "/chat/completions") {
         response.end(JSON.stringify({
@@ -494,11 +505,12 @@ try {
       assert.match(JSON.stringify(await response.json()), /offline smoke/)
     }
 
-    // The unmatched family alias uses the first model; the exact Claude ID keeps its route.
+    // The unmatched family alias uses the first model; the exact Claude ID takes the native
+    // Messages route the catalog advertises, under the shipped auto default.
     assert.deepEqual(inferenceModels, [
       "/responses gpt-6.2-astra", // Startup probe.
       "/responses gpt-6.2-astra", // Unmatched alias.
-      "/chat/completions claude-opus-5.5", // Exact selected ID.
+      "/v1/messages claude-opus-5.5", // Exact selected ID.
     ])
     // The guard answers the GitHub user lookup only at the undici dispatcher, so this request
     // shows that the packed relay sends GitHub calls through it.

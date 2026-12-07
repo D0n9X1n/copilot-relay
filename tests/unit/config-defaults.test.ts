@@ -207,6 +207,20 @@ test("an existing install gains youngGenerationMiB without losing its own values
   assert.match(await readConfigFile(), /^youngGenerationMiB: 4$/m)
 })
 
+test("a fresh install routes Claude through advertised native Messages", async () => {
+  const config = await readAppConfig()
+
+  assert.equal(config.claudeUpstreamApi, "auto")
+  assert.match(await readConfigFile(), /^claudeUpstreamApi: auto$/m)
+})
+
+test("an existing install keeps its saved Claude upstream protocol", async () => {
+  await writeConfigFile("claudeUpstreamApi: chat-completions\n")
+
+  assert.equal((await readAppConfig()).claudeUpstreamApi, "chat-completions")
+  assert.match(await readConfigFile(), /^claudeUpstreamApi: chat-completions$/m)
+})
+
 test("youngGenerationMiB keeps a user's value, including 0 for Node's own sizing", async () => {
   await writeConfigFile("youngGenerationMiB: 0\n")
   assert.equal((await readAppConfig()).youngGenerationMiB, 0)

@@ -36,7 +36,7 @@ import {
   runClaudeWebSearches,
 } from "~/claude/web-search"
 import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
-import type { ProxyEnv } from "~/lib/config"
+import { claudeUpstreamPolicy, type ProxyEnv } from "~/lib/config"
 import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
 import { terminalText } from "~/lib/terminal"
@@ -615,7 +615,8 @@ claudeRoutes.post("/messages", async (c) => {
     // Validate common history now, but do not reject native-only controls as translated (or vice versa).
     const requestedIsClaude = isClaudeModelId(claudePayload.model.trim())
     const protocolMayChange = config.modelCatalog !== undefined && requestedIsClaude && !isClaudeModelId(upstreamModel)
-    if (config.claudeUpstreamApi !== "auto" && !(config.claudeUpstreamApi === "messages" && protocolMayChange)) {
+    const policy = claudeUpstreamPolicy(config)
+    if (policy !== "auto" && !(policy === "messages" && protocolMayChange)) {
       validate()
     }
 

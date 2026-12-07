@@ -36,6 +36,7 @@ async function fixture(
     // Runs the command as on a Windows console: which of stdout and stderr is a terminal.
     windowsTerminal?: { stdout: boolean; stderr: boolean }
     githubUserFails?: boolean
+    claudeUpstreamApi?: "auto" | "messages" | "chat-completions"
   } = {},
 ) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-models-"))
@@ -108,6 +109,7 @@ async function fixture(
     `port: ${address.port}`,
     `upstreamTimeoutSeconds: ${options.timeout ?? 3}`,
     ...(options.apiKey ? [`apiKey: ${options.apiKey}`] : []),
+    ...(options.claudeUpstreamApi ? [`claudeUpstreamApi: ${options.claudeUpstreamApi}`] : []),
     "",
   ].join("\n")
   await fs.writeFile(path.join(appDir, "config.yaml"), originalConfig)
@@ -959,7 +961,8 @@ test("deep details distinguish unavailable endpoints without leaking catalog str
     ],
   }
 
-  const harness = await fixture(t, (_req, res) => respond(res, catalog), { deep: true, logLevel: "info" })
+  // The chat-completions policy turns the native-only Claude entry into a policy conflict.
+  const harness = await fixture(t, (_req, res) => respond(res, catalog), { deep: true, logLevel: "info", claudeUpstreamApi: "chat-completions" })
 
   const result = await harness.run(["models", "--deep", "--details"])
 

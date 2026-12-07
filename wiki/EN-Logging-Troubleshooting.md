@@ -1133,7 +1133,8 @@ made it. Reasoning flattening is still not proven to have caused the historical
 refusal. The bounded 2026-09-30 native/chat cache trial and separate real-client
 check are recorded in [Internals](EN-Internals.md), including the interrupted
 counterbalanced trial's native cold refusal. They do not establish broad cache
-non-regression, billing-cost equivalence or current production readiness;
-`chat-completions` remains the default. Recorded success and refusal cases both
+non-regression, billing-cost equivalence or current production readiness. The
+2026-12-07 matched benchmark that made `auto` the default is in the same section.
+Recorded success and refusal cases both
 replayed as `MATCH`: that verifies local reproduction, not approval of the answer
 or a new successful upstream call. Port 4142 was untouched by those isolated checks.
