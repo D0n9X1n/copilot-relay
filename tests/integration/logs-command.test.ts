@@ -215,9 +215,18 @@ test("stopping the logs command ends even when the CLI died and left its tail ho
   await fs.writeFile(logFile, "2026-12-07T00:00:00.000Z info first\n", "utf8")
 
   const follower = spawnLogsCli(home)
+  // This test orphans tail on purpose, so its teardown does not rely on the stop() it checks: it
+  // kills the follower's process group directly and removes the fixture even if that fails.
   t.after(async () => {
-    await follower.stop("SIGTERM")
-    await fs.rm(home, { recursive: true, force: true })
+    try {
+      if (!follower.exited() && follower.child.pid !== undefined) {
+        process.kill(-follower.child.pid, "SIGKILL")
+      }
+    } catch {
+      // The process group already exited.
+    } finally {
+      await fs.rm(home, { recursive: true, force: true })
+    }
   })
 
   await follower.waitForOutput((output) => output.includes("first"))
