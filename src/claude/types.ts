@@ -25,6 +25,8 @@ export interface ClaudeMessagesPayload {
   }
   output_config?: {
     effort?: ReasoningEffort | null
+    // Structured output: the reply must be one JSON value matching the schema.
+    format?: { type: "json_schema"; schema: Record<string, unknown> } | null
   } | null
   reasoning_effort?: ReasoningEffort | null
   service_tier?: "auto" | "standard_only"

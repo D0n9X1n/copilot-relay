@@ -1245,3 +1245,228 @@ for (const [incoming, endpoint, model, alias] of [
     }
   })
 }
+
+const outputSchema = {
+  type: "object",
+  properties: { ok: { type: "boolean" } },
+  required: ["ok"],
+  additionalProperties: false,
+}
+
+for (const stream of [false, true]) {
+  test(`an unusable output format is HTTP 400 before ${stream ? "SSE" : "JSON"} on a translated route`, async () => {
+    const id = "plain-chat"
+    const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
+    let requestCount = 0
+
+    runtimeState.modelRouting = { models: [id] }
+
+    await withRecordedTransport(
+      {
+        fetch: async (request) => {
+          requestCount++
+          return reply(request)
+        },
+        refresh: async () => {},
+      },
+      async () => {
+        const response = await post(config, { stream, output_config: { format: { type: "xml" } } } as never)
+        const body = await response.text()
+
+        assert.equal(response.status, 400)
+        assert.match(response.headers.get("content-type") ?? "", /application\/json/)
+        assert.match(body, /invalid_request_error/)
+        assert.match(body, /output_config\.format/)
+      },
+    )
+
+    assert.equal(requestCount, 0)
+  })
+}
+
+for (const endpoint of ["/chat/completions", "/responses"] as const) {
+  test(`a JSON schema is the last thing a translated ${endpoint} request says`, async () => {
+    const id = endpoint === "/responses" ? "grok-4.7" : "plain-chat"
+    const config = configFor(id, { supportedEndpoints: [endpoint] })
+    const sent: Array<Record<string, any>> = []
+
+    runtimeState.modelRouting = { models: [id] }
+
+    await withRecordedTransport(
+      {
+        fetch: async (request) => {
+          sent.push(JSON.parse(request.body!))
+          return reply(request)
+        },
+        refresh: async () => {},
+      },
+      async () => {
+        const response = await post(config, {
+          messages: [
+            { role: "user", content: "First" },
+            { role: "assistant", content: "Noted." },
+            { role: "user", content: "Answer with the schema." },
+          ],
+          output_config: { format: { type: "json_schema", schema: outputSchema } },
+        } as never)
+
+        assert.equal(response.status, 200, await response.clone().text())
+      },
+    )
+
+    assert.equal(sent.length, 1)
+    const turns: Array<{ role: string; content: unknown }> = endpoint === "/responses" ? sent[0].input : sent[0].messages
+    const last = turns.at(-1)!
+    const lastText = JSON.stringify(last.content)
+    assert.equal(last.role, "user")
+    assert.ok(lastText.includes(JSON.stringify(JSON.stringify(outputSchema)).slice(1, -1)), lastText)
+    // The client's own final turn stays immediately before the instruction.
+    assert.match(JSON.stringify(turns.at(-2)!.content), /Answer with the schema\./)
+
+    if (endpoint === "/responses") {
+      assert.deepEqual(sent[0].text, { format: { type: "json_schema", name: "output", strict: true, schema: outputSchema } })
+    } else {
+      assert.deepEqual(sent[0].response_format, { type: "json_schema", json_schema: { name: "output", strict: true, schema: outputSchema } })
+    }
+  })
+}
+
+test("a Chat request that retries on Responses keeps the closing schema instruction", async () => {
+  const id = "future-chat-model"
+  const config = configFor(id, { supportedEndpoints: ["/chat/completions", "/responses"] })
+  const sent: Array<{ path: string; body: Record<string, any> }> = []
+
+  runtimeState.modelRouting = { models: [id] }
+
+  await withRecordedTransport(
+    {
+      fetch: async (request) => {
+        sent.push({ path: request.path, body: JSON.parse(request.body!) })
+
+        if (request.path === "/chat/completions") {
+          return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
+        }
+
+        return reply(request)
+      },
+      refresh: async () => {},
+    },
+    async () => {
+      const response = await post(config, {
+        model: id,
+        messages: [
+          { role: "user", content: "Answer with the schema." },
+          { role: "assistant", content: "Here is" },
+        ],
+        output_config: { format: { type: "json_schema", schema: outputSchema } },
+      } as never)
+
+      assert.equal(response.status, 200, await response.clone().text())
+    },
+  )
+
+  assert.deepEqual(sent.map((request) => request.path), ["/chat/completions", "/responses"])
+  const retryLast = sent[1].body.input.at(-1)
+  assert.equal(retryLast.role, "user")
+  assert.ok(JSON.stringify(retryLast.content).includes(JSON.stringify(JSON.stringify(outputSchema)).slice(1, -1)), JSON.stringify(retryLast))
+})
+
+test("a WebSearch final pass still ends with the JSON schema after the search results", async () => {
+  const id = "future-chat-model"
+  const config = configFor(id, { supportedEndpoints: ["/responses"], reasoningEfforts: ["low"] })
+  config.webSearchBackend = id
+  const sent: Array<Record<string, any>> = []
+
+  runtimeState.modelRouting = { models: [id] }
+
+  await withRecordedTransport(
+    {
+      fetch: async (request) => {
+        const body = JSON.parse(request.body!)
+        sent.push(body)
+
+        if (sent.length === 1) {
+          const decision = {
+            id: "resp_search_decision",
+            model: id,
+            status: "completed",
+            output: [{ type: "function_call", id: "fc_search", call_id: "call_search", name: "WebSearch", arguments: '{"query":"fixture"}' }],
+          }
+          return Response.json(decision)
+        }
+
+        if (body.tools?.some((tool: { type: string }) => tool.type === "web_search_preview")) {
+          return Response.json({
+            id: "resp_retrieval",
+            model: id,
+            status: "completed",
+            output: [
+              { type: "web_search_call", status: "completed", action: { query: "fixture" } },
+              { type: "message", content: [{ type: "output_text", text: "Source https://example.com/reference" }] },
+            ],
+          })
+        }
+
+        return reply(request)
+      },
+      refresh: async () => {},
+    },
+    async () => {
+      const response = await post(config, {
+        model: id,
+        messages: [{ role: "user", content: "Find a reference" }],
+        tools: [{ name: "WebSearch", input_schema: { type: "object", properties: { query: { type: "string" } } } }],
+        output_config: { format: { type: "json_schema", schema: outputSchema } },
+      } as never)
+
+      assert.equal(response.status, 200, await response.clone().text())
+    },
+  )
+
+  assert.equal(sent.length, 3)
+  const final = sent[2]
+  const last = final.input.at(-1)
+  assert.equal(last.role, "user")
+  assert.ok(JSON.stringify(last.content).includes(JSON.stringify(JSON.stringify(outputSchema)).slice(1, -1)), JSON.stringify(last))
+  assert.ok(JSON.stringify(final.input).includes("example.com/reference"), "final pass lost the search results")
+  assert.deepEqual(final.text, { format: { type: "json_schema", name: "output", strict: true, schema: outputSchema } })
+})
+
+for (const native of [true, false]) {
+  test(`count_tokens counts the closing schema instruction only where a ${native ? "native" : "translated"} request sends it`, async () => {
+    const id = native ? "claude-native" : "plain-chat"
+    const config = { ...configFor(id, { supportedEndpoints: [native ? "/v1/messages" : "/chat/completions"] }), claudeUpstreamApi: "auto" as const }
+    const count = async (payload: object): Promise<number> => {
+      const response = await createServer(config).fetch(new Request("http://localhost/v1/messages/count_tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: id, max_tokens: 16, messages: [{ role: "user", content: "Count this." }], ...payload }),
+      }))
+      assert.equal(response.status, 200, await response.clone().text())
+      return (await response.json() as { input_tokens: number }).input_tokens
+    }
+
+    runtimeState.modelRouting = { models: [id] }
+
+    const plain = await count({})
+    const shaped = await count({ output_config: { format: { type: "json_schema", schema: outputSchema } } })
+
+    if (native) {
+      assert.equal(shaped, plain)
+      // Native forwards the format to the provider, so counting does not judge it.
+      assert.equal(await count({ output_config: { format: { type: "xml" } } }), plain)
+
+      // A malformed output_config is still rejected, as native inference rejects it.
+      for (const output_config of [[], "low", 3]) {
+        const response = await createServer(config).fetch(new Request("http://localhost/v1/messages/count_tokens", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: id, max_tokens: 16, messages: [{ role: "user", content: "Count this." }], output_config }),
+        }))
+        assert.equal(response.status, 400, JSON.stringify(output_config))
+      }
+    } else {
+      assert.ok(shaped > plain + JSON.stringify(outputSchema).length / 8, `${shaped} vs ${plain}`)
+    }
+  })
+}

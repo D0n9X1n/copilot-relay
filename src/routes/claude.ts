@@ -13,6 +13,7 @@ import { removeBillingLine } from "~/claude/billing-line"
 import { getClaudeRequestInitiator } from "~/claude/initiator"
 import { foldClaudeToolChanges } from "~/claude/tool-changes"
 import {
+  requestedOutputSchema,
   translateToClaude,
   translateToOpenAI,
   validateClaudeMessages,
@@ -44,7 +45,7 @@ import { getRequestReasoningEffort, getSelectedModelIds, isClaudeModelId, normal
 import { getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
 import { getTokenCount, isSupportedTokenizer, type TokenizerModel } from "~/lib/tokenizer"
 import type { ChatCompletionChunk, ChatCompletionResponse } from "~/copilot/types"
-import { createChatCompletions } from "~/copilot/chat"
+import { createChatCompletions, withOutputSchemaInstruction } from "~/copilot/chat"
 import { createCopilotRequestSignal, throwIfRequestAborted } from "~/copilot/client"
 import { isChatStreamDone, isEmptyChatStreamEvent, readChatChunk, type ChatStreamEvent } from "~/copilot/stream"
 import {
@@ -60,6 +61,17 @@ import {
   validateNativeMessages,
   validateNativeModelEffort,
 } from "~/copilot/native"
+
+// The native count's copy of output_config: the same value with format removed when it is a plain
+// object, and the value itself otherwise.
+const withoutOutputFormat = (outputConfig: ClaudeMessagesPayload["output_config"]): ClaudeMessagesPayload["output_config"] => {
+  if (typeof outputConfig !== "object" || outputConfig === null || Array.isArray(outputConfig) || !("format" in outputConfig)) {
+    return outputConfig
+  }
+
+  const { format: _format, ...rest } = outputConfig
+  return rest
+}
 
 export const claudeRoutes = new Hono<ProxyEnv>()
 
@@ -607,6 +619,7 @@ claudeRoutes.post("/messages", async (c) => {
         validateNativeMessages(claudePayload)
       } else {
         validateClaudeMessages(claudePayload.messages)
+        requestedOutputSchema(claudePayload)
       }
     }
 
@@ -764,6 +777,9 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
       nativeRoute ?
         {
           ...claudePayload,
+          // The native route forwards output_config as is; its format adds no message to count. Only a
+          // plain object loses it, so any other shape is still judged as the request would be.
+          output_config: withoutOutputFormat(claudePayload.output_config),
           // Controls affect native execution, not local advisory token counting.
           // Copy only system messages; real Messages requests retain their controls.
           messages: claudePayload.messages.map((message) => {
@@ -778,8 +794,11 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
       : claudePayload
     // Count the tools the route sends, tools defined by value included.
     const countPayload = foldClaudeToolChanges(routePayload)
-    // Count what the selected route sends, including reminder turns on the Claude chat route.
-    const openAIPayload = translateToOpenAI(countPayload, undefined, undefined, translationOptions(c.get("config"), routedModel))
+    // Count what the selected route sends: reminder turns on the Claude chat route and, on a
+    // translated route, the closing schema instruction.
+    const openAIPayload = withOutputSchemaInstruction(
+      translateToOpenAI(countPayload, undefined, undefined, translationOptions(c.get("config"), routedModel)),
+    )
     const upstreamModel = getCachedCopilotModel(c.get("config"), openAIPayload.model)
     const hasDiscoveredTokenizer =
       upstreamModel?.tokenizer !== undefined && isSupportedTokenizer(upstreamModel.tokenizer)

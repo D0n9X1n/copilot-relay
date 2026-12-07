@@ -73,9 +73,16 @@ export function translateToOpenAI(
     useClaudeReminders: chat && !options.responsesFallback && isClaudeModelId(model),
   })
 
+  const outputSchema = requestedOutputSchema(payload)
+
   return {
     model,
     messages: normalizeFinalAssistantPrefill(messages),
+    // createChatCompletions also states the schema in a closing user turn, after every other pass
+    // has added its messages.
+    response_format: outputSchema ?
+      { type: "json_schema", json_schema: { name: "output", strict: true, schema: outputSchema } }
+    : undefined,
     max_tokens: payload.max_tokens,
     stop: payload.stop_sequences,
     stream: payload.stream,
@@ -89,6 +96,23 @@ export function translateToOpenAI(
         translateClaudeToolChoiceToOpenAI(payload.tool_choice, mapper)
       : undefined,
   }
+}
+
+// The JSON schema a request asks its reply to match, or undefined when it asks for none. A format
+// the translated routes cannot express is an error rather than a silently unshaped reply. Admission
+// calls this before a stream opens, so the error reaches the client as HTTP 400.
+export function requestedOutputSchema(payload: Pick<ClaudeMessagesPayload, "output_config">): Record<string, unknown> | undefined {
+  const format = payload.output_config?.format
+  if (format === undefined || format === null) {
+    return undefined
+  }
+
+  const schema = (format as { schema?: unknown }).schema
+  if (format.type !== "json_schema" || typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+    throw invalidMessage("output_config.format must be a json_schema with an object schema.")
+  }
+
+  return schema as Record<string, unknown>
 }
 
 export function validateClaudeMessages(messages: ClaudeMessage[], native = false): void {

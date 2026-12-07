@@ -121,9 +121,9 @@ export interface ResponsesRequestPayload {
   tools?: Array<ResponsesTool>
   tool_choice?: ResponsesToolChoice | null
   text?: {
-    format: {
-      type: "json_object"
-    }
+    format:
+      | { type: "json_object" }
+      | { type: "json_schema"; name: string; strict: boolean; schema: Record<string, unknown> }
   }
 }
 
@@ -247,11 +247,21 @@ export function buildResponsesRequestPayload(
     tools: translateTools(payload.tools),
     tool_choice: translateToolChoice(payload.tool_choice),
     reasoning: reasoningEffort ? { effort: reasoningEffort } : undefined,
-    text:
-      payload.response_format?.type === "json_object" ?
-        { format: { type: "json_object" } }
-      : undefined,
+    text: responsesTextFormat(payload.response_format),
   }
+}
+
+// Responses carries a chat response_format as text.format, flattening a JSON schema's wrapper.
+function responsesTextFormat(format: ChatCompletionsPayload["response_format"]) {
+  if (format?.type === "json_object") {
+    return { format: { type: "json_object" as const } }
+  }
+
+  if (format?.type === "json_schema") {
+    return { format: { type: "json_schema" as const, ...format.json_schema } }
+  }
+
+  return undefined
 }
 
 function deriveResponsesCacheKey(
