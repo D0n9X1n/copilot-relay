@@ -180,11 +180,15 @@ package/lockfile versions, builds one locked candidate artifact, and gates all
 three publishing jobs on six source-test **and packed-artifact smoke** legs.
 `validate` refuses a tag that moved after the provenance check. The two registry
 publishers then publish the validated commit's tested bytes and do not read the
-tag again. The GitHub release compares both the checked-out tag and the tag on
-the remote with the validated commit: before it renders the notes, just before
-it writes the release, and after. When the tag moved during the write, it
-deletes a release it created and fails; it cannot undo an edit to an existing
-release or the registry publishes. Run the full local gate on the exact tree being tagged anyway: CI passing on the PR is
+tag again. The GitHub release compares both the checked-out tag and the exact
+tag ref on the remote with the validated commit: before it renders the notes,
+just before each create, upload and edit, and after the last write. A tag that
+moved, or could not be read, stops the job and fails it. It never deletes a
+release: an unreadable tag is not proof of a move, and the release at the tag
+may no longer be the one the job wrote. A failure after a write means a person
+checks the release; it does not undo the registry publishes. Repository tag
+protection that forbids moving `v*` tags closes the last gap, between a check
+and the write after it. Run the full local gate on the exact tree being tagged anyway: CI passing on the PR is
 not the same tree as the release commit.
 
 ```sh

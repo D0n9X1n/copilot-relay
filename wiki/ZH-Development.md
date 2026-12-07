@@ -156,9 +156,12 @@ tag 上触发，并发布到 **npm** 和 **GitHub Packages**。npm 无法有意�
 Workflow 先要求被打 tag 的提交位于 `main`，且 `main` 上该提交本身有一次成功的 CI。随后校验
 tag 对应提交里的 package/lockfile 版本，构建一份锁定候选产物，再让六条**源码测试及打包产物
 冒烟**腿为三个发布 job 把关。`validate` 拒绝在来源检查之后被移动的 tag。之后两个 registry 发布
-job 发布已校验提交的已测试字节，不再读取 tag。GitHub release 在渲染说明之前、写入 release 之前和
-之后，都把检出的 tag 和远端的 tag 与已校验的提交比较。tag 在写入期间被移动时，它删除自己创建的
-release 并失败；它无法撤销对已有 release 的编辑，也无法撤销 registry 发布。仍须在**即将打 tag 的那棵树**上本地跑完整关卡；PR 上通过的 CI
+job 发布已校验提交的已测试字节，不再读取 tag。GitHub release 在渲染说明之前、每次 create、upload
+和 edit 之前，以及最后一次写入之后，都把检出的 tag 和远端精确的 tag ref 与已校验的提交比较。tag
+被移动或无法读取时，job 停止并失败。它从不删除 release：无法读取 tag 不能证明 tag 被移动，而且该
+tag 上的 release 可能已不是这个 job 写入的那个。写入之后才失败，意味着需要人工检查 release；它不会
+撤销 registry 发布。禁止移动 `v*` tag 的仓库 tag 保护，能堵上最后的空隙：检查与紧随其后的写入之间。
+仍须在**即将打 tag 的那棵树**上本地跑完整关卡；PR 上通过的 CI
 和 release commit 不是同一棵树。
 
 ```sh

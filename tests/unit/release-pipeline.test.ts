@@ -311,6 +311,8 @@ type OfflineScenario = {
   // github-release: the commit the remote tag names at each read, the last one repeating; and
   // whether ls-remote also lists another ref whose name ends in the tag's.
   remoteTagCommits?: Array<string>; suffixDecoy?: boolean
+  // github-release: the remote tag names this commit from the first asset download on.
+  remoteTagAfterDownload?: string
   release?: "matching" | "different" | "missing-tarball" | "missing-checksum" | "partial-different" | "missing" | "unavailable"
 }
 
@@ -437,7 +439,8 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       registry: scenario.registry ?? "matching", release: scenario.release ?? "matching", assets,
       onMain: scenario.onMain ?? true, mainRuns: scenario.mainRuns ?? 1,
       remoteTagCommits: scenario.remoteTagCommits ?? [fixtureCommit], remoteTagReads: 0,
-      suffixDecoy: scenario.suffixDecoy ?? false,
+      suffixDecoy: scenario.suffixDecoy ?? false, remoteTagAfterDownload: scenario.remoteTagAfterDownload ?? null,
+      downloaded: false,
       integrity: `sha512-${createHash("sha512").update(fixtureBytes).digest("base64")}`,
     }
 
@@ -485,8 +488,11 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
         } else if (args[0] === "ls-remote") {
           assert.deepEqual(args, ["ls-remote", "--tags", "origin", "refs/tags/" + state.tag, "refs/tags/" + state.tag + "^{}"]);
           // An annotated tag: its own object first, then the commit it peels to.
-          const peeled = state.remoteTagCommits[Math.min(state.remoteTagReads, state.remoteTagCommits.length - 1)];
+          const peeled = state.downloaded && state.remoteTagAfterDownload
+            ? state.remoteTagAfterDownload
+            : state.remoteTagCommits[Math.min(state.remoteTagReads, state.remoteTagCommits.length - 1)];
           state.remoteTagReads += 1; save();
+          if (peeled === "unreadable") { console.error("fatal: unable to access remote"); process.exit(128); }
           console.log("f".repeat(40) + "\trefs/tags/" + state.tag);
           console.log(peeled + "\trefs/tags/" + state.tag + "^{}");
           // ls-remote matches by suffix: a ref such as refs/tags/year/refs/tags/<tag> is listed too.
@@ -512,14 +518,13 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
           if (args[1] === "download") {
             const name = args[args.indexOf("--pattern") + 1], directory = args[args.indexOf("--dir") + 1];
             assert.ok(Object.hasOwn(state.assets, name)); fs.writeFileSync(path.join(directory, name), Buffer.from(state.assets[name], "base64"));
+            state.downloaded = true; save();
           } else if (args[1] === "upload") {
             const name = path.basename(file); assert.ok(!Object.hasOwn(state.assets, name)); state.assets[name] = operation.bytes; save();
           } else if (args[1] === "create") {
             assert.equal(state.release, "missing");
             for (const asset of args.slice(3, args.indexOf("--verify-tag"))) state.assets[path.basename(asset)] = fs.readFileSync(asset).toString("base64");
             save();
-          } else if (args[1] === "delete") {
-            assert.deepEqual(args.slice(3), ["--yes"]); state.assets = {}; save();
           } else assert.equal(args[1], "edit");
         }
       } else assert.fail("unrecognized offline CLI: " + program);
@@ -852,7 +857,7 @@ test("offline GitHub release refuses a tag that moved after validation, before r
   const result = await offlineWorkflow("github-release", { release: "missing", checkedCommit: "b".repeat(40) })
 
   assert.notEqual(result.code, 0)
-  assert.match(result.stderr, /moved after validation; refusing/)
+  assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
   assert.ok(result.operations.every(op => op.program === "git"), "no notes, lookup or upload after a moved tag")
 })
 
@@ -860,26 +865,37 @@ test("offline GitHub release refuses when the remote tag names another commit th
   const result = await offlineWorkflow("github-release", { release: "missing", remoteTagCommits: ["b".repeat(40)] })
 
   assert.notEqual(result.code, 0)
-  assert.match(result.stderr, /moved after validation; refusing/)
+  assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
   assert.ok(result.operations.every(op => op.program === "git"), "no notes, lookup or upload after a moved remote tag")
 })
 
-test("offline GitHub release writes nothing when the remote tag moves while the notes render", async () => {
+const releaseWrites = (result: Awaited<ReturnType<typeof offlineWorkflow>>) =>
+  result.operations.filter(op => op.program === "gh" && op.args[0] === "release" && op.args[1] !== "download").map(op => op.args[1])
+
+test("offline GitHub release creates nothing when the remote tag moves while the notes render", async () => {
   const result = await offlineWorkflow("github-release", { release: "missing", remoteTagCommits: [fixtureCommit, "b".repeat(40)] })
 
   assert.notEqual(result.code, 0)
-  assert.match(result.stderr, /moved after validation; refusing/)
-  assert.ok(!result.operations.some(op => op.program === "gh"), "no lookup, create, upload or edit after the tag moved")
+  assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
+  assert.deepEqual(releaseWrites(result), [])
 })
 
-test("offline GitHub release deletes the release it created when the remote tag moves during the write", async () => {
-  const result = await offlineWorkflow("github-release", { release: "missing", remoteTagCommits: [fixtureCommit, fixtureCommit, "b".repeat(40)] })
+test("offline GitHub release uploads and edits nothing when the remote tag moves during the asset comparison", async () => {
+  // The tag holds through the notes and the lookup, then moves while the existing tarball downloads.
+  const result = await offlineWorkflow("github-release", { release: "missing-checksum", remoteTagAfterDownload: "b".repeat(40) })
 
   assert.notEqual(result.code, 0)
-  assert.match(result.stderr, /moved after validation; refusing/)
-  const releaseCalls = result.operations.filter(op => op.program === "gh" && op.args[0] === "release").map(op => op.args[1])
-  assert.deepEqual(releaseCalls, ["create", "delete"])
-  assert.deepEqual(result.assets, {})
+  assert.deepEqual(releaseWrites(result), [])
+})
+
+test("offline GitHub release fails without deleting when the remote tag moves or cannot be read after the write", async () => {
+  for (const after of ["b".repeat(40), "unreadable"]) {
+    const result = await offlineWorkflow("github-release", { release: "missing", remoteTagCommits: [fixtureCommit, fixtureCommit, after] })
+
+    assert.notEqual(result.code, 0, after)
+    assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
+    assert.deepEqual(releaseWrites(result), ["create"], "nothing is deleted")
+  }
 })
 
 test("offline GitHub release reads only the exact remote tag, not a ref whose name ends in it", async () => {

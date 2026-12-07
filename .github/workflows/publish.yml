@@ -294,7 +294,9 @@ jobs:
         run: |
           # The notes are rendered from the tag, and GitHub attaches the release to the tag on the
           # remote, so both the checked-out tag and the remote one must still name the commit the
-          # assets were built from: before the notes, just before the release is written, and after.
+          # assets were built from: before the notes, just before each write, and after the last.
+          # A failed check stops the job; nothing is deleted, since an unreadable tag is not proof
+          # that it moved, and the release at the tag may no longer be the one this job wrote.
           remote_tag_commit() {
             # ls-remote matches ref names by suffix, so only the exact ref counts. An annotated tag
             # lists its object, then the commit it peels to, which wins.
@@ -314,7 +316,7 @@ jobs:
               && test "$(remote_tag_commit)" = "$VALIDATED_COMMIT"
           }
           refuse_moved_tag() {
-            printf '%s\n' "Tag ${RELEASE_TAG} moved after validation; refusing." >&2
+            printf '%s\n' "Tag ${RELEASE_TAG} moved after validation, or could not be read; refusing." >&2
             exit 1
           }
           tag_unmoved || refuse_moved_tag
@@ -328,9 +330,6 @@ jobs:
           # A prerelease (a hyphen in the tag) is marked as one on GitHub too.
           prerelease=()
           case "$tag" in *-*) prerelease=(--prerelease) ;; esac
-          # Rendering the notes takes time; the tag is checked again just before anything is written.
-          tag_unmoved || refuse_moved_tag
-          created=false
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" > "$comparison/state.json" 2> "$comparison/lookup.err"; then
             for file in release/*; do
               name="$(basename "$file")"
@@ -342,21 +341,16 @@ jobs:
             for file in release/*; do
               name="$(basename "$file")"
               if ! jq -e --arg name "$name" '.assets[] | select(.name == $name)' "$comparison/state.json" > /dev/null; then
+                tag_unmoved || refuse_moved_tag
                 gh release upload "$tag" "$file"
               fi
             done
+            tag_unmoved || refuse_moved_tag
             gh release edit "$tag" --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
           else
             grep -q '(HTTP 404)' "$comparison/lookup.err" || { printf '%s\n' 'GitHub release lookup failed; refusing publication.' >&2; exit 1; }
+            tag_unmoved || refuse_moved_tag
             gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
-            created=true
           fi
-          # A tag that moved while the release was written: a release this run created is deleted,
-          # leaving the tag alone; an existing one it edited is reported. Either way the run fails.
-          if ! tag_unmoved; then
-            if [ "$created" = true ]; then
-              gh release delete "$tag" --yes
-            fi
-
-            refuse_moved_tag
-          fi
+          # A tag that moved during the last write fails the run, so a person checks the release.
+          tag_unmoved || refuse_moved_tag
