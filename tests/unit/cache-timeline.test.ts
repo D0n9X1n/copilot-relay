@@ -272,6 +272,23 @@ test("a wrapped model bullet adds no indent on a one-column terminal", () => {
   assert.ok(!lines.includes(" *"), lines.join("\n"))
 })
 
+test("a wrapped wide character fills a two-column terminal without an indent", () => {
+  const rows = [timelineFixture("界", 100, 100)]
+  const lines = renderTimeline(rows, hourlyTimeline, false, false, 2)
+  assert.ok(lines.includes("界"), lines.join("\n"))
+  assert.ok(!lines.includes(" 界"), lines.join("\n"))
+})
+
+test("a model ID too long to pass as call arguments still renders on a narrow terminal", () => {
+  const model = "a".repeat(500_000)
+  const rows = [timelineFixture(model, 100, 100)]
+  for (const width of [3, 12]) {
+    const lines = renderTimeline(rows, hourlyTimeline, false, false, width)
+    assert.ok(lines.join("").replace(/\s+/g, "").includes(`*${model}`), `width ${width}`)
+    assert.ok(lines.every((line) => displayWidth(line) <= width || !line.includes("a")))
+  }
+})
+
 test("an unknown row's goal cell is muted, not painted as a failure", () => {
   const rows = [timelineFixture("unreported", 1000, null)]
   const line = renderCacheReport(rows, hourlyTimeline, true, true, 80, 4).find((text) => text.includes("unreported"))

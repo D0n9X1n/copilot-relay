@@ -1454,7 +1454,11 @@ const renderCacheTimeline = (
     lines.push(boldText(scaleLine, bold))
 
     for (const row of timelineRows) {
-      lines.push(...stackedLabel(row, columns, bold))
+      // A loop rather than a spread: one very long ID can wrap into more lines than a call accepts.
+      for (const line of stackedLabel(row, columns, bold)) {
+        lines.push(line)
+      }
+
       lines.push(`    ${metrics(row.point, barWidth)}`.trimEnd())
     }
   } else {
@@ -1469,7 +1473,11 @@ const renderCacheTimeline = (
 
     for (const row of timelineRows) {
       const { value, goal, padding, compactWidth } = fields(row.point)
-      lines.push(...stackedLabel(row, columns, bold))
+      // A loop rather than a spread: one very long ID can wrap into more lines than a call accepts.
+      for (const line of stackedLabel(row, columns, bold)) {
+        lines.push(line)
+      }
+
       if (4 + padding.length + compactWidth + 1 <= columns) {
         lines.push(`    ${padding}${value}  ${goal}`)
       } else if (compactWidth <= columns) {
@@ -1550,8 +1558,11 @@ const stackedLabel = (row: TimelineRow, columns: number, bold: boolean): Array<s
   // Too narrow for the token count: drop it, and wrap the name under a one-space indent so each
   // piece still reads as part of the bucket above. Cutting by cells rather than at spaces keeps
   // every character, so two IDs that differ only in spacing still print differently.
-  const indent = columns > 1 ? " " : ""
-  return wrapCells(row.name ?? row.label.trimStart(), Math.max(1, columns - indent.length)).map((line) => `${indent}${line}`)
+  // A piece that fills the width, such as a wide character on a two-column terminal, goes
+  // without the indent.
+  return wrapCells(row.name ?? row.label.trimStart(), Math.max(1, columns - 1)).map((line) =>
+    displayWidth(line) < columns ? ` ${line}` : line,
+  )
 }
 
 /** The report as text lines. Kept free of IO, so it is tested without a terminal. */
