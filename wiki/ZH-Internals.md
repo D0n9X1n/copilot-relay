@@ -407,6 +407,19 @@ chat-completion 风格结果。检索仍是独立的 Responses `web_search_previ
 决策/最终阶段使用共享适配器，但仅支持 Chat 的搜索后端会产生结构化搜索失败，
 不会把普通聊天伪装成检索。能力缺失表示未验证，并不证明支持内置搜索。显式 `webSearchBackend` 优先；否则使用所选列表中第一项兼容模型。没有兼容项时检索失败，不会改用未选模型。
 
+### 结构化输出
+
+Claude Code 用顶层 `output_config.format`（类型 `json_schema`）请求结构化回复，例如判断
+`/goal` 条件。原生路由原样转发。在翻译路由上，`src/claude/translate.ts` 的
+`translateToOpenAI` 用两种方式发送 schema：在 `/chat/completions` 上作为 `response_format`
+（`json_schema`），`buildResponsesRequestPayload` 会在 `/responses` 上把它转为
+`text.format`；同时追加一个写明 schema 的结尾 user 回合。
+
+两者都需要。2026-12-07 时，Copilot 对 GPT 和 Grok 遵守 schema 字段，但对
+`gemini-4-neon` 和 `/chat/completions` 上的 Claude 会忽略它。结尾回合位于所有更早的消息
+之后，所以缓存前缀不变。不是 `json_schema`、或 schema 不是对象的 format 会以 HTTP 400
+拒绝，而不是返回没有结构的回答。中继不会按 schema 校验回复。
+
 ### 原生 Claude 边界
 
 `src/copilot/native.ts` 的 `shouldUseNativeMessages` 仅作用于路由后以 `claude-` 开头

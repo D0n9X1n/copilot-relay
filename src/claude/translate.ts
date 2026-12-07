@@ -73,9 +73,22 @@ export function translateToOpenAI(
     useClaudeReminders: chat && !options.responsesFallback && isClaudeModelId(model),
   })
 
+  const outputSchema = requestedOutputSchema(payload)
+  const translatedMessages = normalizeFinalAssistantPrefill(messages)
+
+  // Copilot honors response_format for some chat models and silently ignores it for others, so the
+  // schema also goes in a closing user turn. Appending it keeps every earlier message, and the
+  // cached prefix they form, unchanged.
+  if (outputSchema) {
+    translatedMessages.push({ role: "user", content: outputSchemaInstruction(outputSchema) })
+  }
+
   return {
     model,
-    messages: normalizeFinalAssistantPrefill(messages),
+    messages: translatedMessages,
+    response_format: outputSchema ?
+      { type: "json_schema", json_schema: { name: "output", strict: true, schema: outputSchema } }
+    : undefined,
     max_tokens: payload.max_tokens,
     stop: payload.stop_sequences,
     stream: payload.stream,
@@ -90,6 +103,25 @@ export function translateToOpenAI(
       : undefined,
   }
 }
+
+// The JSON schema a request asks its reply to match, or undefined when it asks for none. A format
+// the translated routes cannot express is an error rather than a silently unshaped reply.
+function requestedOutputSchema(payload: ClaudeMessagesPayload): Record<string, unknown> | undefined {
+  const format = payload.output_config?.format
+  if (format === undefined || format === null) {
+    return undefined
+  }
+
+  const schema = (format as { schema?: unknown }).schema
+  if (format.type !== "json_schema" || typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+    throw invalidMessage("output_config.format must be a json_schema with an object schema.")
+  }
+
+  return schema as Record<string, unknown>
+}
+
+const outputSchemaInstruction = (schema: Record<string, unknown>): string =>
+  `Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${JSON.stringify(schema)}`
 
 export function validateClaudeMessages(messages: ClaudeMessage[], native = false): void {
   if (!Array.isArray(messages)) {

@@ -480,6 +480,22 @@ the shared adapters, but a chat-only search backend produces a structured failed
 search instead of ordinary chat masquerading as retrieval. Missing capabilities
 remain unverified, not proof of built-in search support. An explicit `webSearchBackend` wins; otherwise the first compatible selected model is used. If none qualifies, retrieval fails without substituting an unselected model.
 
+### Structured output
+
+Claude Code asks for a structured reply with a top-level `output_config.format` of
+type `json_schema`, for example to judge a `/goal` condition. The native route forwards
+it unchanged. On the translated routes, `translateToOpenAI` in
+`src/claude/translate.ts` sends the schema two ways: as `response_format`
+(`json_schema`) on `/chat/completions`, which `buildResponsesRequestPayload` turns into
+`text.format` on `/responses`, and as a closing user turn that states the schema.
+
+Both are needed. On 2026-12-07 Copilot honored the schema field for GPT and Grok but
+ignored it for `gemini-4-neon` and for Claude on `/chat/completions`. The closing turn
+comes after every earlier message, so the cached prefix does not change. A format
+that is not a `json_schema` with an object schema is rejected with HTTP 400 rather
+than answered without a shape. The relay does not validate the reply against the
+schema.
+
 ### Native Claude boundary
 
 `shouldUseNativeMessages` in `src/copilot/native.ts` applies only to routed IDs
