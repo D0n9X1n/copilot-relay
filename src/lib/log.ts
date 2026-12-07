@@ -280,11 +280,22 @@ const isSameDirectory = (current: Stats | undefined, checked: Stats): boolean =>
     && sameFile(current, checked)
     && hasMode(current, 0o700)
 
+// The open handle is reused across batches only where a path stat proves which file it names. On
+// POSIX a file's device and inode do: no other file can take the inode while this handle holds it
+// open. On Windows a path stat can report dev 0 and a file created at once at the same path can get
+// the file index of one just renamed away, and no other field tells a new file or a copy apart for
+// certain, so each batch opens the file again with the full checks.
+const canReuseOpenLog = (): boolean => process.platform !== "win32"
+
 // The open handle is reused only while its path still names the same private file with one link,
 // inside the same private directories. lstat of the file follows links in its parent path, so the
 // directories are checked too. A rename, deletion, replacement, second hard link, replaced
 // directory or loosened mode reopens with the full checks.
 const isStillActive = async (active: ActiveLog): Promise<boolean> => {
+  if (!canReuseOpenLog()) {
+    return false
+  }
+
   const [current, ...directories] = await Promise.all(
     [active.filePath, ...logDirectories].map((target) => fs.lstat(target).catch(() => undefined)),
   )

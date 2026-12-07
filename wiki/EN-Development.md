@@ -167,24 +167,49 @@ nothing, and attaching them misrepresents the release.
 
 ## Releasing
 
-**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on any
-`v*` tag and publishes to **npm** and **GitHub Packages**. npm cannot be
-meaningfully unpublished. There is no dry run.
+**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on a
+`v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm
+cannot be meaningfully unpublished. There is no dry run.
 
-The workflow validates the tag's committed package/lockfile versions, builds one
-locked candidate artifact, then gates all three publishing jobs on six source-test
-**and packed-artifact smoke** legs. Run the full local gate on the exact tree being
-tagged anyway: CI passing on the PR is not the same tree as the release commit.
+Tag only `vX.Y.Z`: one annotated tag on the verified merge commit. Do not create
+codename or prefixed tags such as `apollo-…`, or a second tag beside it.
+
+The workflow first requires the tagged commit to be on `main` with a successful
+`main` CI run for that exact commit. It then validates the tag's committed
+package/lockfile versions, builds one locked candidate artifact, and gates all
+three publishing jobs on six source-test **and packed-artifact smoke** legs.
+`validate` refuses a tag that moved after the provenance check. The two registry
+publishers then publish the validated commit's tested bytes and do not read the
+tag again. The GitHub release compares both the checked-out tag and the exact
+tag ref on the remote with the validated commit: before it renders the notes,
+just before each create, upload and edit, and after the last write. A tag that
+moved, or could not be read, stops the job and fails it. It never deletes a
+release: an unreadable tag is not proof of a move, and the release at the tag
+may no longer be the one the job wrote. A failure after a write means a person
+checks the release; it does not undo the registry publishes. Repository tag
+protection that forbids moving `v*` tags closes the last gap, between a check
+and the write after it. Run the full local gate on the exact tree being tagged anyway: CI passing on the PR is
+not the same tree as the release commit.
 
 ```sh
 gh pr checks <N>                          # all legs green first
 gh pr merge <N> --merge --delete-branch
 git checkout main && git pull --ff-only
 npm version X.Y.Z --no-git-tag-version
-npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
-git commit -am "Release vX.Y.Z" && git push origin main
-git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # ← point of no return
+git checkout -b release/vX.Y.Z && git commit -am "Release vX.Y.Z"   # a release PR, like any change
+gh pr checks <release-PR> && gh pr merge <release-PR> --merge --delete-branch
+sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one SHA for every step below
+git fetch origin && git checkout --detach "$sha"
+npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
+gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
+python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # read the notes first
+gh issue list --state open && gh pr list --state open   # both must be empty
+git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
+
+Leave nothing open at release: before tagging, no issue and no pull request may
+be open. Tag the same merge SHA you previewed and checked, not an implicit `HEAD`
+that another merge may have moved.
 
 `npm version ... --no-git-tag-version` must update both `package.json` and
 `package-lock.json`; include both in the release commit. Then verify all publish
@@ -231,7 +256,12 @@ PRs across the exact base-exclusive/head-inclusive range, including merge commit
 Only closure events tied to active, in-range commits or merged PRs enter Resolved
 issues; deduplication and canonical reverts prevent claiming previously shipped or
 reverted fixes. Manual closures are disclosed separately, not treated as proof.
-Displayed changes are newest-first non-merge commit subjects with short hashes.
+Displayed changes are one line per change that landed on `main`, newest first.
+The generator walks the first-parent history of the release range: a pull-request
+merge commit shows the PR title (the first line of the merge body) and `#N`, and a
+commit pushed directly to `main` shows its subject and short hash. Commits inside a
+pull request, including "Merge main into …" commits in its branch, are not listed.
+Write PR titles for release readers.
 
 Generation requires complete Git history, GitHub CLI authentication with issue/PR
 read access, a tag matching that commit's package version, and the npm tarball plus
@@ -251,10 +281,19 @@ Release. This does not gate the parallel npm/GitHub Packages jobs: verify all
 publish jobs, not just package availability. Running the generator alone never
 creates a tag or publishes a package. Its offline tests run under `npm run test:unit`.
 
+Before tagging, preview the notes for the exact merge commit:
+`python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>`. It prints
+Resolved issues and Changes since that tag, without a tag or assets.
+
+The GitHub Release is titled `copilot-relay vX.Y.Z`, matching the notes heading. A
+prerelease tag (one with a hyphen, such as `v1.2.0-rc.1`) publishes to npm's `next`
+dist-tag on both registries and creates a GitHub prerelease, so it never becomes
+`latest`.
+
 ### Publishing details
 
 - `0.0.x` versions were used for registry publishing smoke tests; they are still real, irreversible publications. Use offline candidate smoke tests for development.
-- Pushing a `v*` tag creates or updates the GitHub Release and uploads the npm
+- Pushing a `vX.Y.Z` tag creates or updates the GitHub Release and uploads the npm
   tarball plus `SHA256SUMS`.
 - npm publish uses npm Trusted Publishing with GitHub Actions OIDC, so it
   requires `id-token: write` in the workflow instead of `NPM_TOKEN`.

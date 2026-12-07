@@ -226,13 +226,14 @@ Example with illustrative counters, not a benchmark:
 ```text
 Prompt-cache hit rate · last 24 h · goal 95%
 
-  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE
-  gpt-unused          –                        0/0       –         –
-  claude-opus-5.5     /chat/completions        1/2   31.4K  ✓ 98.38%
-  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%
-  gpt-5.5-2026-04-23  /responses               1/1   19.3K  ✗ 92.86%
+  MODEL               ROUTE              KNOWN/ALL  TOKENS  HIT RATE    WARM
+  gpt-unused          –                        0/0       –         –       –
+  claude-opus-5.5     /chat/completions        1/2   31.4K  ✓ 98.38%       –
+  claude-opus-5-5     /v1/messages             1/1   31.7K  ✓ 98.36%       –
+  gpt-5.5-2026-04-23  /responses               3/3   19.3K  ✗ 92.86%  98.75%
 
 1 of 3 rows with a known rate is below the goal.
+WARM: hit rate of calls within 5 min of the last call on that model and route.
 0/0: no eligible completion observed in retained logs for this window.
 HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 ```
@@ -243,6 +244,16 @@ HIT RATE leaves out 1 call that logged no cache_read_input_tokens.
 | `KNOWN/ALL` | Calls with a cache-read count / eligible upstream calls, per row: `(requests - unknownCacheRequests) / requests` in JSON. `1/2` means one of two calls contributed tokens; `0/0` means no eligible call in the window. |
 | `TOKENS` | Total input of the calls whose caching is known, shortened to K, M or B. It shows how much traffic a rate rests on: a 0% hour of 12K tokens matters less than one of 300M. |
 | `HIT RATE` | Input tokens read from the prompt cache, divided by total input, truncated to two decimals, after a mark: `✓` at or above `--goal`, `✗` below it. On a color terminal the mark and rate are also green or red. A measured zero read with positive input gives `0.00%`; known zero total input gives `n/a`. `–` means there is no measurement. Where the terminal cannot show those marks (the Windows console host outside Windows Terminal, or a locale that is not UTF-8), they are `ok`, `x` and `-`. |
+| `WARM` | The hit rate of the warm calls alone: those that came within 5 minutes of the previous call of known caching on the same model and route. It has no mark and no color; `HIT RATE` is the one number judged against the goal. `–` means the row had no warm call; `n/a` means its warm calls had no input. |
+
+`WARM` separates the cold calls from the steady state. The first call of a
+session, and a call after a pause of more than 5 minutes, usually reads little
+or nothing from the cache, so a row with many such calls has a low `HIT RATE`
+even when every warm call hits. Calls up to 5 minutes before the window decide
+whether the first calls in it are warm. A call with unknown caching is never
+warm and does not restart the 5 minutes. `WARM` is the last column; on a table
+that would be wider than 80 columns with it, the column and its note are left
+out. `--timeline` does not show it.
 
 A call whose entry carried no `cache_read_input_tokens` has unknown caching, not
 zero. It counts in `ALL` but contributes no tokens, including writes, to the rate. The line under the table
@@ -269,10 +280,10 @@ or `responses`, such as `claude-opus-5.5 (messages)`.
 ```text
 Prompt-cache hit rate by hour · last 24 h · goal 95%
 
-  HOUR         MODEL               KNOWN/ALL  TOKENS  HIT RATE
-  10-03 12:00  claude-opus-5-5           1/1   31.7K  ✓ 98.36%
-               claude-opus-5.5           1/2   31.4K  ✓ 98.38%
-               gpt-5.5-2026-04-23        1/1   19.3K  ✗ 92.86%
+  HOUR         MODEL               KNOWN/ALL  TOKENS  HIT RATE    WARM
+  10-03 12:00  claude-opus-5-5           1/1   31.7K  ✓ 98.36%       –
+               claude-opus-5.5           1/2   31.4K  ✓ 98.38%       –
+               gpt-5.5-2026-04-23        3/3   19.3K  ✗ 92.86%  98.75%
 ```
 
 When clocks go back, a local hour that happens twice gets one row per real hour,
@@ -291,8 +302,9 @@ For example, if one model reads all 100 of its input tokens from cache and anoth
 
 `--json` prints one object per row with `bucket`, `model`, `route`, `requests`,
 `unknownCacheRequests`, `zeroCacheReadRequests`, `totalInputTokens`,
-`cacheReadTokens`, `uncachedInputTokens`, `cacheWriteTokens`, `hitRate` and
-`belowGoal`. `hitRate` is a fraction from 0 to 1, or `null`; `bucket` is `null`
+`cacheReadTokens`, `uncachedInputTokens`, `cacheWriteTokens`, `hitRate`,
+`belowGoal`, `warmRequests`, `warmInputTokens`, `warmCacheReadTokens` and
+`warmHitRate`. `hitRate` and `warmHitRate` are fractions from 0 to 1, or `null`; `bucket` is `null`
 in the summary, and `cacheWriteTokens` is `null` when no measured call reported writes. A selected model with no eligible completion has `route: null`,
 `requests: 0`, `hitRate: null` and `belowGoal: false`: no route or miss is inferred.
 With no matching observations or selections, the array is empty.

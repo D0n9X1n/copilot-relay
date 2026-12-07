@@ -147,22 +147,41 @@ head 或补丁等价，就保留分支。不要仅凭 PR 已关闭就判断安�
 
 ## 发布
 
-**推送 tag 是不可逆的。** `.github/workflows/publish.yml` 会在任何 `v*` tag 上触发，
-并发布到 **npm** 和 **GitHub Packages**。npm 无法有意义地撤回发布。没有 dry run。
+**推送 tag 是不可逆的。** `.github/workflows/publish.yml` 会在 `v[0-9]+.[0-9]+.[0-9]+*`
+tag 上触发，并发布到 **npm** 和 **GitHub Packages**。npm 无法有意义地撤回发布。没有 dry run。
 
-Workflow 先校验 tag 对应提交里的 package/lockfile 版本，构建一份锁定候选产物，再让
-六条**源码测试及打包产物冒烟**腿为三个发布 job 把关。仍须在**即将打 tag 的那棵树**上
-本地跑完整关卡；PR 上通过的 CI 和 release commit 不是同一棵树。
+只打 `vX.Y.Z` tag：在验证过的合并提交上打一个带注释的 tag。不要创建 `apollo-…` 这类
+代号或带前缀的 tag，也不要在旁边再打第二个 tag。
+
+Workflow 先要求被打 tag 的提交位于 `main`，且 `main` 上该提交本身有一次成功的 CI。随后校验
+tag 对应提交里的 package/lockfile 版本，构建一份锁定候选产物，再让六条**源码测试及打包产物
+冒烟**腿为三个发布 job 把关。`validate` 拒绝在来源检查之后被移动的 tag。之后两个 registry 发布
+job 发布已校验提交的已测试字节，不再读取 tag。GitHub release 在渲染说明之前、每次 create、upload
+和 edit 之前，以及最后一次写入之后，都把检出的 tag 和远端精确的 tag ref 与已校验的提交比较。tag
+被移动或无法读取时，job 停止并失败。它从不删除 release：无法读取 tag 不能证明 tag 被移动，而且该
+tag 上的 release 可能已不是这个 job 写入的那个。写入之后才失败，意味着需要人工检查 release；它不会
+撤销 registry 发布。禁止移动 `v*` tag 的仓库 tag 保护，能堵上最后的空隙：检查与紧随其后的写入之间。
+仍须在**即将打 tag 的那棵树**上本地跑完整关卡；PR 上通过的 CI
+和 release commit 不是同一棵树。
 
 ```sh
 gh pr checks <N>                          # 先确认所有腿都是绿的
 gh pr merge <N> --merge --delete-branch
 git checkout main && git pull --ff-only
 npm version X.Y.Z --no-git-tag-version
-npm run typecheck && npm test && npm run build   # 在即将打 tag 的那棵树上
-git commit -am "Release vX.Y.Z" && git push origin main
-git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # ← 不可回头的点
+git checkout -b release/vX.Y.Z && git commit -am "Release vX.Y.Z"   # 和其他变更一样走 release PR
+gh pr checks <release-PR> && gh pr merge <release-PR> --merge --delete-branch
+sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # 下面每一步都用同一个 SHA
+git fetch origin && git checkout --detach "$sha"
+npm ci && npm run typecheck && npm test && npm run build   # 在即将打 tag 的那棵树上
+gh run list --commit "$sha" --workflow CI   # main CI 必须在这个提交上通过
+python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # 先读发布说明
+gh issue list --state open && gh pr list --state open   # 两者都必须为空
+git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← 不可回头的点
 ```
+
+发布时不留任何未关闭项：打 tag 之前，不能有任何未关闭的 issue 或 pull request。打 tag 的
+必须是你预览并检查过的同一个合并 SHA，而不是可能已被其他合并移动的隐式 `HEAD`。
 
 `npm version ... --no-git-tag-version` 必须同时更新 `package.json` 和
 `package-lock.json`，两者都应进入 release commit。关闭 milestone 前，验证全部发布 job
@@ -198,7 +217,10 @@ issues、可选的 Manually closed issues (unverified release linkage)、Changes
 精确的左开右闭提交范围中的关闭关键词和关联 PR，包括合并提交。只有关闭事件指向范围
 内仍有效的提交或已合并 PR，才会进入 Resolved issues；去重和规范的 revert 记录可防止
 把已发布或已撤销的修复算作本次交付。手工关闭的 issue 单独披露，不视为归属证明。
-展示的变更按新到旧排列，仅包含非合并提交的标题和短哈希。
+展示的变更按新到旧排列，每个进入 `main` 的变更一行。生成器沿发布范围的 first-parent
+历史遍历：PR 的合并提交显示 PR 标题（合并提交正文的第一行）和 `#N`，直接推送到 `main`
+的提交显示其标题和短哈希。PR 内部的提交，包括其分支中的 "Merge main into …" 提交，
+不会列出。请为发布说明的读者写 PR 标题。
 
 生成需要完整 Git 历史、具有 issue/PR 读取权限的 GitHub CLI 认证、与该提交中包版本
 一致的 tag，以及 npm tarball 和匹配的 `SHA256SUMS`。历史或产物缺失、归属不明确、
@@ -213,10 +235,18 @@ API 查询失败时，会在输出任何说明之前失败。`PREVIOUS_TAG` 可�
 GitHub Packages job，因此必须验证所有发布 job，而不能只看包是否可用。单独运行生成器
 不会创建 tag 或发布包。它的离线测试包含在 `npm run test:unit` 中。
 
+打 tag 之前，先预览该合并提交的发布说明：
+`python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>`。它输出
+Resolved issues 和 Changes since 该 tag，不需要 tag 或产物。
+
+GitHub Release 的标题为 `copilot-relay vX.Y.Z`，与说明的标题一致。预发布 tag（带连字符，
+如 `v1.2.0-rc.1`）在两个 registry 上都发布到 npm 的 `next` dist-tag，并创建 GitHub
+预发布，因此绝不会成为 `latest`。
+
 ### 发布细节
 
 - 曾用 `0.0.x` 版本进行 registry 发布冒烟，但它们仍是真实、不可逆的发布。开发时应使用离线候选冒烟测试。
-- 推送 `v*` tag 会创建或更新 GitHub Release，并上传 npm tarball 和 `SHA256SUMS`。
+- 推送 `vX.Y.Z` tag 会创建或更新 GitHub Release，并上传 npm tarball 和 `SHA256SUMS`。
 - npm 发布使用 npm Trusted Publishing 加 GitHub Actions OIDC，因此 workflow 里需要
   `id-token: write`，而不是 `NPM_TOKEN`。
 - 在 npm 上把可信发布者配置为仓库 `D0n9X1n/copilot-relay`、workflow 文件名

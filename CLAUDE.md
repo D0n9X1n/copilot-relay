@@ -17,19 +17,31 @@ Nothing lands on `main` without an issue and a PR. (Some history predates this �
 
 ## Releasing
 
-**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on any `v*` tag and publishes to **npm** and **GitHub Packages**. npm cannot be meaningfully unpublished. There is no dry run.
+**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on a `v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm cannot be meaningfully unpublished. There is no dry run.
 
-The workflow validates the tag against both package manifests, builds and packs candidates once, and gates all three publishers on source tests plus those exact tarballs. Publishers verify checksums and reuse the tested bytes; reruns refuse a different existing artifact. Run the full gate locally on the exact tree being tagged anyway — CI passing on the PR is not the same tree as the release commit.
+**Tag only `vX.Y.Z`.** One annotated tag, `git tag -a vX.Y.Z -m "vX.Y.Z"`, on the verified merge commit. No codename or prefixed tags (`apollo-…`), and no second tag beside it.
+
+The workflow first requires the tagged commit to be on `main` with a successful `main` CI run for that exact commit, then validates the tag against both package manifests, builds and packs candidates once, refuses a tag that moved after the provenance check (the GitHub release re-reads the local and exact remote tag before each write and after the last, stops on a moved or unreadable tag, and never deletes a release; registry publishes are not undone), and gates all three publishers on source tests plus those exact tarballs. A prerelease (`vX.Y.Z-rc.N`) publishes to npm's `next` dist-tag and a GitHub prerelease, never `latest`. Publishers verify checksums and reuse the tested bytes; reruns refuse a different existing artifact. Run the full gate locally on the exact tree being tagged anyway — CI passing on the PR is not the same tree as the release commit.
 
 ```sh
 gh pr checks <N>                          # all legs green first
 gh pr merge <N> --merge --delete-branch
 git checkout main && git pull --ff-only
 npm version X.Y.Z --no-git-tag-version
-npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
-git commit -am "Release vX.Y.Z" && git push origin main
-git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # ← point of no return
+git checkout -b release/vX.Y.Z && git commit -am "Release vX.Y.Z"   # a release PR, like any change
+gh pr checks <release-PR> && gh pr merge <release-PR> --merge --delete-branch
+sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one SHA for every step below
+git fetch origin && git checkout --detach "$sha"
+npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
+gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
+python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # read the notes first
+gh issue list --state open && gh pr list --state open   # both must be empty
+git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
+
+Release notes list one line per merged pull request — its title and `#N` — plus any commit pushed directly to `main`, so the PR title is what readers see. Write it for them.
+
+**Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you previewed and checked; never tag an implicit `HEAD` that another merge may have moved.
 
 Then verify it actually shipped — `npm view copilot-relay version` and `gh release view vX.Y.Z` — and close the milestone.
 

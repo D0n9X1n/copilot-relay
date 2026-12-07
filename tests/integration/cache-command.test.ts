@@ -197,18 +197,19 @@ test("an invalid config warns without echoing its contents or claiming any selec
   }
 })
 
-test("cache --hourly prints one row per hour, model and route, ending in its hit rate", async () => {
+test("cache --hourly prints one row per hour, model and route, with its hit rate and warm rate", async () => {
   const result = await run(["cache", "--hourly", "--goal", "98.37"])
 
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stdout, /^Prompt-cache hit rate by hour ([·-]) last 24 h \1 goal 98\.37%$/m)
-  assert.match(result.stdout, /^ {2}HOUR +MODEL +KNOWN\/ALL +TOKENS +HIT RATE$/m)
+  assert.match(result.stdout, /^ {2}HOUR +MODEL +KNOWN\/ALL +TOKENS +HIT RATE +WARM$/m)
 
   // 98.36% is just under the goal and 98.38% just over it. NO_COLOR is set, so no rate is colored:
   // the mark alone says which side of the goal a row is on.
-  assert.match(result.stdout, /claude-opus-5-5 .* (✗|x) 98\.36%$/m)
-  assert.match(result.stdout, /claude-opus-5\.5 .* (✓|ok) 98\.38%$/m)
-  assert.match(result.stdout, /gpt-5\.5-2026-04-23 .* (✗|x) 92\.86%$/m)
+  // Each call is the only one on its model and route, so none is warm.
+  assert.match(result.stdout, /claude-opus-5-5 .* (✗|x) 98\.36% +(–|-)$/m)
+  assert.match(result.stdout, /claude-opus-5\.5 .* (✓|ok) 98\.38% +(–|-)$/m)
+  assert.match(result.stdout, /gpt-5\.5-2026-04-23 .* (✗|x) 92\.86% +(–|-)$/m)
   assert.doesNotMatch(result.stdout, /\u001b\[/)
 })
 

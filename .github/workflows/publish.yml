@@ -3,7 +3,8 @@ name: Publish
 on:
   push:
     tags:
-      - "v*"
+      # Version tags only; a mistyped tag starts no run. validate checks the exact SemVer form.
+      - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
     inputs:
       tag:
@@ -22,8 +23,40 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
-  validate:
+  provenance:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Reads main's CI runs to confirm the tagged commit passed them.
+      actions: read
+    outputs:
+      # validate publishes only this commit, so a tag moved after this check cannot ship unchecked.
+      commit: ${{ steps.main.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+      - name: Verify the release commit is on main and passed main CI
+        id: main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          commit="$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")"
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main \
+            || { printf '%s\n' "Release commit ${commit} is not on main; refusing." >&2; exit 1; }
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=${commit}&per_page=100" --jq '.total_count')"
+          test "${runs:-0}" -ge 1 \
+            || { printf '%s\n' "No successful main CI run for ${commit}; refusing." >&2; exit 1; }
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
+  validate:
+    needs: provenance
+    runs-on: ubuntu-latest
+    env:
+      CHECKED_COMMIT: ${{ needs.provenance.outputs.commit }}
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
       version: ${{ steps.tag.outputs.version }}
@@ -56,6 +89,8 @@ jobs:
           const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
           const commit = git('rev-parse', '--verify', '--end-of-options', `refs/tags/${tag}^{commit}`);
           assert.equal(git('rev-parse', 'HEAD'), commit);
+          // The tag must still name the commit provenance checked.
+          assert.equal(commit, process.env.CHECKED_COMMIT, 'tag moved after the main and CI check');
           const owner = process.env.GITHUB_REPOSITORY_OWNER.toLowerCase();
           assert.match(owner, /^[a-z0-9][a-z0-9-]*$/);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `commit=${commit}\nversion=${manifest.version}\nowner=${owner}\n`);
@@ -172,7 +207,14 @@ jobs:
             printf '%s\n' 'npm already contains these exact bytes; skipping.'
           else
             node -e 'const e=JSON.parse(require("node:fs").readFileSync("published.json","utf8")); if(e.error?.code!=="E404") process.exit(1)' || { printf '%s\n' 'npm lookup failed; refusing publication.' >&2; exit 1; }
-            npm publish "$tarball" --ignore-scripts --access public --registry=https://registry.npmjs.org
+            # A prerelease (a hyphen in the version) goes to "next", never to "latest".
+            dist_tag=latest
+            case "$VERSION" in *-*) dist_tag=next ;; esac
+            if [ "$dist_tag" = next ]; then
+              npm publish "$tarball" --ignore-scripts --access public --tag next --registry=https://registry.npmjs.org
+            else
+              npm publish "$tarball" --ignore-scripts --access public --registry=https://registry.npmjs.org
+            fi
           fi
 
   publish-github:
@@ -210,7 +252,14 @@ jobs:
             printf '%s\n' 'GitHub Packages already contains these exact bytes; skipping.'
           else
             node -e 'const e=JSON.parse(require("node:fs").readFileSync("published.json","utf8")); if(e.error?.code!=="E404") process.exit(1)' || { printf '%s\n' 'GitHub Packages lookup failed; refusing publication.' >&2; exit 1; }
-            npm publish "$tarball" --ignore-scripts --access public --registry=https://npm.pkg.github.com
+            # A prerelease (a hyphen in the version) goes to "next", never to "latest".
+            dist_tag=latest
+            case "$VERSION" in *-*) dist_tag=next ;; esac
+            if [ "$dist_tag" = next ]; then
+              npm publish "$tarball" --ignore-scripts --access public --tag next --registry=https://npm.pkg.github.com
+            else
+              npm publish "$tarball" --ignore-scripts --access public --registry=https://npm.pkg.github.com
+            fi
           fi
 
   github-release:
@@ -241,7 +290,36 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VALIDATED_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
+          # The notes are rendered from the tag, and GitHub attaches the release to the tag on the
+          # remote, so both the checked-out tag and the remote one must still name the commit the
+          # assets were built from: before the notes, just before each write, and after the last.
+          # A failed check stops the job; nothing is deleted, since an unreadable tag is not proof
+          # that it moved, and the release at the tag may no longer be the one this job wrote.
+          remote_tag_commit() {
+            # ls-remote matches ref names by suffix, so only the exact ref counts. An annotated tag
+            # lists its object, then the commit it peels to, which wins.
+            local listing sha ref plain="" peeled=""
+            listing="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")" || return 1
+            while read -r sha ref; do
+              if [ "$ref" = "refs/tags/${RELEASE_TAG}" ]; then
+                plain="$sha"
+              elif [ "$ref" = "refs/tags/${RELEASE_TAG}^{}" ]; then
+                peeled="$sha"
+              fi
+            done <<< "$listing"
+            printf '%s\n' "${peeled:-$plain}"
+          }
+          tag_unmoved() {
+            test "$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")" = "$VALIDATED_COMMIT" \
+              && test "$(remote_tag_commit)" = "$VALIDATED_COMMIT"
+          }
+          refuse_moved_tag() {
+            printf '%s\n' "Tag ${RELEASE_TAG} moved after validation, or could not be read; refusing." >&2
+            exit 1
+          }
+          tag_unmoved || refuse_moved_tag
           mkdir release
           cp candidates/npm/* release/
           tag="${RELEASE_TAG}"
@@ -249,6 +327,9 @@ jobs:
           comparison="$(mktemp -d)"
           trap 'rm -f "$notes_file"; rm -rf "$comparison"' EXIT
           python3 scripts/release-notes.py "$tag" release > "$notes_file"
+          # A prerelease (a hyphen in the tag) is marked as one on GitHub too.
+          prerelease=()
+          case "$tag" in *-*) prerelease=(--prerelease) ;; esac
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" > "$comparison/state.json" 2> "$comparison/lookup.err"; then
             for file in release/*; do
               name="$(basename "$file")"
@@ -260,11 +341,16 @@ jobs:
             for file in release/*; do
               name="$(basename "$file")"
               if ! jq -e --arg name "$name" '.assets[] | select(.name == $name)' "$comparison/state.json" > /dev/null; then
+                tag_unmoved || refuse_moved_tag
                 gh release upload "$tag" "$file"
               fi
             done
-            gh release edit "$tag" --title "$tag" --notes-file "$notes_file"
+            tag_unmoved || refuse_moved_tag
+            gh release edit "$tag" --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
           else
             grep -q '(HTTP 404)' "$comparison/lookup.err" || { printf '%s\n' 'GitHub release lookup failed; refusing publication.' >&2; exit 1; }
-            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "$tag" --notes-file "$notes_file"
+            tag_unmoved || refuse_moved_tag
+            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
           fi
+          # A tag that moved during the last write fails the run, so a person checks the release.
+          tag_unmoved || refuse_moved_tag

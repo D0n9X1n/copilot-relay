@@ -13,6 +13,7 @@
 import { createReadStream, type Dirent } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { stripVTControlCharacters } from "node:util"
 
 import { formatLogDate, homeRelative, paths } from "~/lib/paths"
 import {
@@ -86,6 +87,13 @@ export interface CacheRow {
   /** A fraction from 0 to 1; null when the row has no input of known caching. */
   hitRate: number | null
   belowGoal: boolean
+  /** Calls of known caching that came within warmGapMs of the previous one on this model and route. */
+  warmRequests: number
+  /** Input, including cached input, of those warm calls. */
+  warmInputTokens: number
+  warmCacheReadTokens: number
+  /** The hit rate of the warm calls alone; null when there were none or they had no input. */
+  warmHitRate: number | null
 }
 
 /** One observed local hour or day aggregated across all filtered models and routes. */
@@ -339,13 +347,29 @@ async function* readLines(filePath: string): AsyncGenerator<string> {
 const isInWindow = (record: CompletionRecord, since: Date | undefined): boolean =>
   since === undefined || record.timestamp.getTime() >= since.getTime()
 
-async function* readCompletionRecords(since: Date | undefined): AsyncGenerator<CompletionRecord> {
-  for (const filePath of await listLogFiles(since)) {
+/**
+ * A call is warm when it came within this long of the previous call of known caching on its model
+ * and route: five minutes, the usual lifetime of a prompt-cache entry. Later calls, and the first
+ * one, are cold; the cache may have expired between them.
+ */
+export const warmGapMs = 5 * 60 * 1000
+
+// The earliest time a Date can hold. A window that starts near it reads from there.
+const earliestTime = -8_640_000_000_000_000
+
+// Calls up to warmGapMs before the window decide whether the window's first calls are warm.
+const lookbackStart = (since: Date | undefined): Date | undefined =>
+  since === undefined ? undefined : new Date(Math.max(since.getTime() - warmGapMs, earliestTime))
+
+async function* readCompletionRecords(readFrom: Date | undefined): AsyncGenerator<CompletionRecord> {
+  const files = (await listLogFiles(readFrom)).sort()
+
+  for (const filePath of files) {
     try {
       for await (const line of readLines(filePath)) {
         const record = parseCompletionLine(line)
 
-        if (record !== undefined && isInWindow(record, since)) {
+        if (record !== undefined && isInWindow(record, readFrom)) {
           yield record
         }
       }
@@ -366,7 +390,7 @@ interface Bucket {
   utcOffset?: string
 }
 
-type CacheTotals = Omit<CacheRow, "uncachedInputTokens" | "hitRate" | "belowGoal"> & {
+type CacheTotals = Omit<CacheRow, "uncachedInputTokens" | "hitRate" | "belowGoal" | "warmHitRate"> & {
   route: CompletionRoute
   utcOffset?: string
   /** When the earliest call counted in the row was made. */
@@ -380,6 +404,9 @@ const emptyCounts = {
   totalInputTokens: 0,
   cacheReadTokens: 0,
   cacheWriteTokens: null,
+  warmRequests: 0,
+  warmInputTokens: 0,
+  warmCacheReadTokens: 0,
 }
 
 const emptyTotals = (bucket: Bucket, model: string, record: CompletionRecord): CacheTotals => ({
@@ -390,6 +417,13 @@ const emptyTotals = (bucket: Bucket, model: string, record: CompletionRecord): C
   route: record.route,
   ...emptyCounts,
 })
+
+// Chat Completions and Responses count cached input inside input_tokens; Messages reports it
+// apart, in the two cache fields.
+const totalInputOf = (record: CompletionRecord, cacheReadTokens: number): number =>
+  record.route === "/v1/messages" ?
+    record.inputTokens + cacheReadTokens + (record.cacheWriteTokens ?? 0)
+  : record.inputTokens
 
 const addRecord = (totals: CacheTotals, record: CompletionRecord): void => {
   totals.requests += 1
@@ -402,12 +436,7 @@ const addRecord = (totals: CacheTotals, record: CompletionRecord): void => {
     return
   }
 
-  // Chat Completions and Responses count cached input inside input_tokens; Messages reports it
-  // apart, in the two cache fields.
-  const totalInput =
-    record.route === "/v1/messages" ?
-      record.inputTokens + record.cacheReadTokens + (record.cacheWriteTokens ?? 0)
-    : record.inputTokens
+  const totalInput = totalInputOf(record, record.cacheReadTokens)
 
   totals.totalInputTokens += totalInput
   totals.cacheReadTokens += record.cacheReadTokens
@@ -418,6 +447,37 @@ const addRecord = (totals: CacheTotals, record: CompletionRecord): void => {
 
   if (record.cacheWriteTokens !== undefined) {
     totals.cacheWriteTokens = (totals.cacheWriteTokens ?? 0) + record.cacheWriteTokens
+  }
+}
+
+/** A call of known caching, kept to decide after the read whether it was warm. */
+interface KnownCall {
+  time: number
+  totalInput: number
+  cacheReadTokens: number
+  /** The row it counts in, or undefined for a call before the window that only starts the gap. */
+  totals: CacheTotals | undefined
+}
+
+// A call is warm when the call before it, in time, on the same model and route came at most
+// warmGapMs earlier. The log is read in file order, and two writers can append out of time order,
+// so the calls are sorted first. An unknown cache read is not among them, so it neither counts as
+// warm nor restarts the gap.
+const addWarmCalls = (callsByModelRoute: Map<string, Array<KnownCall>>): void => {
+  for (const calls of callsByModelRoute.values()) {
+    calls.sort((left, right) => left.time - right.time)
+
+    for (let index = 1; index < calls.length; index += 1) {
+      const call = calls[index]
+
+      if (call.totals === undefined || call.time - calls[index - 1].time > warmGapMs) {
+        continue
+      }
+
+      call.totals.warmRequests += 1
+      call.totals.warmInputTokens += call.totalInput
+      call.totals.warmCacheReadTokens += call.cacheReadTokens
+    }
   }
 }
 
@@ -445,6 +505,10 @@ const toRow = (totals: CacheTotals, goal: number): CacheRow => {
     // rate is below the goal. In floating point, 95.4 * 10,500 comes out a little above 1,001,700,
     // which put a row that sits on that goal below it.
     belowGoal: hasInput && hitBasisPoints(totals.cacheReadTokens, totals.totalInputTokens) < Math.round(goal * 100),
+    warmRequests: totals.warmRequests,
+    warmInputTokens: totals.warmInputTokens,
+    warmCacheReadTokens: totals.warmCacheReadTokens,
+    warmHitRate: totals.warmInputTokens > 0 ? totals.warmCacheReadTokens / totals.warmInputTokens : null,
   }
 }
 
@@ -548,7 +612,7 @@ const reconcileSelections = (rows: CacheRow[], selectedIds: readonly string[]): 
   }
 
   return [...byModel].flatMap(([model, observed]) => observed.length ? observed : [{
-    bucket: null, model, route: null, ...emptyCounts, uncachedInputTokens: 0, hitRate: null, belowGoal: false,
+    bucket: null, model, route: null, ...emptyCounts, uncachedInputTokens: 0, hitRate: null, belowGoal: false, warmHitRate: null,
   }])
 }
 
@@ -563,30 +627,56 @@ export const buildCacheReport = async (options: CacheReportOptions): Promise<Arr
   const roster = options.view === "summary" ? options.selectedIds : undefined
   const selectedByKey = roster && new Map(roster.map((id) => [selectionKey(id), id]))
   const groups = new Map<string, CacheTotals>()
+  const callsByModelRoute = new Map<string, Array<KnownCall>>()
 
-  for await (const record of readCompletionRecords(options.since)) {
+  for await (const record of readCompletionRecords(lookbackStart(options.since))) {
     const model = selectedByKey?.get(selectionKey(record.model)) ?? record.model
     if (!matches(model)) {
       continue
     }
 
-    const bucket = bucketOf(record.timestamp, options.view)
-    const key = JSON.stringify([bucket.label, bucket.utcOffset ?? null, model, record.route])
-    let totals = groups.get(key)
+    // The warm gap follows the model as the row names it, so WARM and KNOWN/ALL count the same calls.
+    const inWindow = isInWindow(record, options.since)
+    let totals: CacheTotals | undefined
 
-    if (totals === undefined) {
-      totals = emptyTotals(bucket, model, record)
-      groups.set(key, totals)
+    if (inWindow) {
+      totals = totalsFor(groups, record, model, options.view)
+      addRecord(totals, record)
     }
 
-    addRecord(totals, record)
+    if (record.cacheReadTokens !== undefined) {
+      const modelRoute = JSON.stringify([model, record.route])
+      const calls = callsByModelRoute.get(modelRoute) ?? []
+      calls.push({
+        time: record.timestamp.getTime(),
+        totalInput: totalInputOf(record, record.cacheReadTokens),
+        cacheReadTokens: record.cacheReadTokens,
+        totals,
+      })
+      callsByModelRoute.set(modelRoute, calls)
+    }
   }
+
+  addWarmCalls(callsByModelRoute)
 
   const sorted = sortTotals([...groups.values()])
   labelRepeatedHours(sorted)
 
   const rows = sorted.map((totals) => toRow(totals, options.goal))
   return roster ? reconcileSelections(rows, roster.filter(matches)) : rows
+}
+
+const totalsFor = (groups: Map<string, CacheTotals>, record: CompletionRecord, model: string, view: CacheView): CacheTotals => {
+  const bucket = bucketOf(record.timestamp, view)
+  const key = JSON.stringify([bucket.label, bucket.utcOffset ?? null, model, record.route])
+  let totals = groups.get(key)
+
+  if (totals === undefined) {
+    totals = emptyTotals(bucket, model, record)
+    groups.set(key, totals)
+  }
+
+  return totals
 }
 
 const minuteMs = 60 * 1000
@@ -870,6 +960,24 @@ const tableColumns = (rows: Array<CacheRow>, view: CacheView, unicode: boolean):
     { header: "HIT RATE", align: "right", cell: (row) => formatHitRate(row, unicode), tone: hitRateTone },
   ]
 }
+
+// The warm rate, unmarked and uncolored: HIT RATE stays the one number judged against the goal.
+const formatWarmRate = (row: CacheRow, unicode: boolean): string => {
+  if (row.warmHitRate === null) {
+    return row.warmRequests > 0 ? "n/a" : mark("off", unicode)
+  }
+
+  return formatBasisPoints(hitBasisPoints(row.warmCacheReadTokens, row.warmInputTokens))
+}
+
+const warmColumn = (unicode: boolean): TableColumn<CacheRow> =>
+  ({ header: "WARM", align: "right", cell: (row) => formatWarmRate(row, unicode) })
+
+export const warmNote = "WARM: hit rate of calls within 5 min of the last call on that model and route."
+
+// WARM is the last column and the only optional one: it and its note are left out when they would
+// take the table past 80 columns.
+const maxTableWidth = 80
 
 const viewTitles: Record<CacheView, string> = {
   summary: "Prompt-cache hit rate",
@@ -1586,13 +1694,16 @@ export const renderCacheReport = (
     ]
   }
 
+  const columns = tableColumns(rows, options.view, unicode)
+  const withWarm = renderTable([...columns, warmColumn(unicode)], rows, color)
+  const showWarm = withWarm.every((line) => displayWidth(stripVTControlCharacters(line)) <= maxTableWidth)
   const lines = [
     [heading(viewTitles[options.view], undefined, color), describeScope(options), `goal ${options.goal}%`].join(unicode ? " · " : " - "),
     "",
-    ...renderTable(tableColumns(rows, options.view, unicode), rows, color),
+    ...(showWarm ? withWarm : renderTable(columns, rows, color)),
   ]
 
-  const notes = [goalNote(rows)]
+  const notes = [goalNote(rows), showWarm ? warmNote : undefined]
   if (rows.some((row) => row.route === null)) {
     notes.push("0/0: no eligible completion observed in retained logs for this window.")
   }

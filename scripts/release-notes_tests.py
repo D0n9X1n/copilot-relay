@@ -164,16 +164,105 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("## Changes since v0.1.0", rendered)
         self.assertNotIn("previous release (", rendered)
 
-    def test_annotated_release_tag_and_newest_first_nonmerge_changes(self):
+    def merge_pr(self, number, title, branch_commits, *, merge_main=False):
+        """Merges a topic branch with GitHub's merge-commit subject and the PR title as its body."""
+        main = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", f"topic-{number}")
+        for message in branch_commits:
+            self.commit(message)
+
+        if merge_main:
+            # Main moves on while the branch is open, so the branch really merges it back in.
+            self.git("checkout", "-q", main)
+            self.commit(f"main moved during #{number}")
+            self.git("checkout", "-q", f"topic-{number}")
+            self.git("merge", "--no-ff", "-qm", f"Merge main into topic-{number}", main)
+            parents = self.git("log", "-1", "--format=%P").split()
+            self.assertEqual(len(parents), 2, "the branch must hold a real merge of main")
+
+        self.git("checkout", "-q", main)
+        self.git("merge", "--no-ff", "-q", "-m", f"Merge pull request #{number} from owner/topic-{number}",
+                 "-m", title, f"topic-{number}")
+
+    def test_annotated_release_tag_and_newest_first_changes(self):
         self.commit("newest change")
         self.retag()
         self.git("tag", "-d", "v0.3.9")
-        self.git("tag", "-a", "v0.3.9", "-m", "Release v0.3.9")
+        self.git("tag", "-a", "v0.3.9", "-m", "v0.3.9")
         rendered = self.success()
         self.assertLess(rendered.index("- newest change ("), rendered.index("- implement release notes ("))
         self.assertNotIn("- previous release (", rendered)
 
-    def test_merge_closure_is_selected_but_merge_subject_not_displayed(self):
+    def test_changes_list_one_line_per_merged_pull_request(self):
+        self.merge_pr(80, "Route Claude models through native Messages by default",
+                      ["wip: first try", "Fix review findings", "Test the unset policy"], merge_main=True)
+        self.merge_pr(81, "Forward structured output on the translated routes", ["implement", "fix typo"])
+        self.commit("Direct push to main")
+        self.retag()
+        rendered = self.success()
+        changes = rendered.split("## Changes since v0.3.8\n\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(changes[0].rsplit(" (", 1)[0], "- Direct push to main")
+        self.assertEqual(changes[1], "- Forward structured output on the translated routes (#81)")
+        self.assertEqual(changes[2], "- Route Claude models through native Messages by default (#80)")
+        # A commit that landed on main while #80 was open is on the first-parent line, so it is listed.
+        self.assertEqual(changes[3].rsplit(" (", 1)[0], "- main moved during \\#80")
+        self.assertEqual(changes[4].rsplit(" (", 1)[0], "- implement release notes")
+        self.assertEqual(len(changes), 5)
+        for hidden in ("wip: first try", "Fix review findings", "Test the unset policy", "implement (",
+                       "fix typo", "Merge main into", "Merge pull request"):
+            self.assertNotIn(hidden, rendered)
+
+    def test_commit_text_with_record_separator_bytes_still_renders(self):
+        self.git("commit", "--allow-empty", "-qm", "subject\x1eafter", "-m", "body one\x1etwo\x1f")
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- subject after (", rendered)
+
+    def test_merge_title_with_record_separator_bytes_keeps_its_whole_first_line(self):
+        self.merge_pr(83, "Title before\x1eand after", ["implement"])
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- Title before and after (#83)", rendered)
+
+    def test_commit_text_in_another_encoding_renders_as_utf8(self):
+        # A commit whose message bytes are ISO-8859-1, read with Git told to print ISO-8859-1 too.
+        message = self.path / "latin1-message"
+        message.write_bytes("caf\u00e9 legacy\n".encode("latin-1"))
+        self.git("-c", "i18n.commitEncoding=ISO-8859-1", "commit", "--allow-empty", "-q", "-F", str(message))
+        message.unlink()
+        self.git("config", "i18n.logOutputEncoding", "ISO-8859-1")
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- caf\u00e9 legacy (", rendered)
+
+    def test_commit_bytes_that_are_not_utf8_without_an_encoding_header_still_render(self):
+        # git commit would re-encode the byte, so the commit object is written as it is: no encoding
+        # header, and a 0xe9 byte that is not UTF-8, which Git then prints unchanged.
+        head = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        raw = (f"tree {tree}\nparent {head}\n"
+               "author Test <test@example.invalid> 1700000000 +0000\n"
+               "committer Test <test@example.invalid> 1700000000 +0000\n\n").encode() + b"caf\xe9 undeclared\n"
+        written = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.path,
+                                 input=raw, capture_output=True, check=True).stdout.decode().strip()
+        self.git("update-ref", "HEAD", written)
+        self.retag()
+        rendered = self.success()
+        self.assertIn("- caf\ufffd undeclared (", rendered)
+
+    def test_merge_without_a_title_body_falls_back_to_its_subject(self):
+        branch = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "topic")
+        self.commit("feature body")
+        self.git("checkout", "-q", branch)
+        self.git("merge", "--no-ff", "-qm", "Merge pull request #82 from owner/topic", "topic")
+        self.retag()
+        rendered = self.success()
+        # The subject is untrusted text, so its "#" is escaped like any other Markdown character.
+        self.assertIn("- Merge pull request \\#82 from owner/topic (#82)", rendered)
+        self.assertNotIn("- feature body (", rendered)
+
+    def test_merge_closure_is_selected_but_branch_commits_not_displayed(self):
         branch = self.git("branch", "--show-current")
         self.git("checkout", "-qb", "topic")
         self.commit("feature body")
@@ -185,8 +274,30 @@ class ReleaseNotesTests(unittest.TestCase):
         self.issue(75, [helpers.pr_closer(76, self.head)])
         rendered = self.success()
         self.assertIn("[#75]", rendered)
-        self.assertIn("- feature body (", rendered)
-        self.assertNotIn("merge-only closure", rendered)
+        self.assertNotIn("- feature body (", rendered)
+
+    def test_preview_renders_issues_and_changes_without_a_tag_or_assets(self):
+        self.merge_pr(83, "Preview the notes before tagging", ["work"])
+        merge = self.git("rev-parse", "HEAD")
+        for sha in self.git("rev-list", f"{self.base}..{merge}").splitlines():
+            self.association(sha)
+
+        self.association(merge, [83])
+        self.pr(83, merge, [84])
+        self.issue(84, [helpers.pr_closer(83, merge)])
+        # No release assets exist for a commit that is not tagged yet.
+        for path in self.assets.iterdir():
+            path.unlink()
+
+        self.assets.rmdir()
+        result = self.cli("--preview", merge, "v0.3.8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## Resolved issues", result.stdout)
+        self.assertIn("[#84]", result.stdout)
+        self.assertIn("## Changes since v0.3.8", result.stdout)
+        self.assertIn("- Preview the notes before tagging (#83)", result.stdout)
+        self.assertNotIn("## Downloads", result.stdout)
+        self.assertNotIn("- work (", result.stdout)
 
     def test_first_release_requires_explicit_opt_in(self):
         self.git("tag", "-d", "v0.3.8")

@@ -1674,6 +1674,14 @@ so it never runs during a drain. Its timer comes from `node:timers`, not the
 global `setTimeout`: tests replace the global to capture or run the timers of the
 code they drive, and a log entry must not add one to theirs.
 
+On POSIX the handle is reused across batches. On Windows each batch opens the
+file again: a Windows path stat can report `dev` 0, and NTFS can give a file
+created at once at the same path the file index of one just renamed away, so no
+path stat proves that the path still names the open file. Batching keeps that to
+one open per drain. On POSIX the device and inode do prove it: no other file can
+take the inode while the handle holds it open, so another writer's appends never
+force a reopen.
+
 The handle is reused only while its path still names the same private file with
 one link and, on POSIX, mode 0600, and the app and logs directories are still the
 directories checked when it was opened: real directories, not links, with mode
