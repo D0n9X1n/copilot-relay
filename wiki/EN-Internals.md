@@ -1582,6 +1582,10 @@ unexpected operations are differences, not a network fallback. The validated
 manifest request ID is supplied through internal recorded transport so local error
 correlation text is reproduced exactly; client headers never select that identity.
 Older error recordings can legitimately differ when the current error text changes.
+A recorded transport error keeps only its name, not its socket code, so replay
+retries a failed connection without the 2 s wait. When the live request's deadline
+passed during that wait, it sent no second request, and replay reports the retry
+replay makes as an unexpected operation.
 
 Comparison ignores transport chunk boundaries and normalizes only known freshly
 generated bridge IDs while protecting provider IDs and literal content. Diff

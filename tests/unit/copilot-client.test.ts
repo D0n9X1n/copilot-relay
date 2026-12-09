@@ -251,3 +251,30 @@ test("a failure before any connection is retried at once", async () => {
   assert.equal(sent.length, 2)
   assert.ok(performance.now() - started < connectionResetRetryDelayMs / 2)
 })
+
+for (const code of ["ENETUNREACH", "EHOSTUNREACH"]) {
+  test(`a connection failing with ${code} under a proxy's error waits before its retry`, async () => {
+    const sent: number[] = []
+    const response = await withRecordedTransport({
+      fetch: async () => {
+        sent.push(performance.now())
+        if (sent.length === 1) {
+          // undici's TypeError, whose cause is a proxy error, whose cause is the socket error.
+          const socketError = Object.assign(new Error("socket"), { code })
+          throw new TypeError("fetch failed", { cause: new Error("proxy", { cause: socketError }) })
+        }
+
+        return new Response("{}", { headers: { "content-type": "application/json" } })
+      },
+      refresh: async () => {},
+    }, () => fetchCopilot(
+      { baseUrl: "https://fixture.invalid", token: "test-token", vsCodeVersion: "1.99.3" },
+      "/chat/completions",
+      { method: "POST", body: "{}" },
+    ))
+    await response.text()
+
+    assert.equal(sent.length, 2)
+    assert.ok(sent[1] - sent[0] >= 2_000 - 50)
+  })
+}
