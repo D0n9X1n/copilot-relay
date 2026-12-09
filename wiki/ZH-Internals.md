@@ -317,8 +317,9 @@ JSON 对象的文本会抛出 `UpstreamToolInputError`：非流式路径返回 H
 
 原生 Messages 路由不使用 `parseUpstreamToolInput`。在该路由上，不接受参数的工具会流式
 发送一个空的 `input_json_delta`，`src/copilot/native.ts` 的 `collectNative` 同样把空白
-输入读作 `{}`。其他不是 JSON 对象的输入是普通错误：JSON 调用方得到 HTTP 500，流式调用方
-得到通用 SSE `error` 事件。
+输入读作 `{}`。只有当本轮以 `tool_use` 结束时才解析工具输入；此时不是 JSON 对象的输入是
+普通错误：JSON 调用方得到 HTTP 500，流式调用方得到通用 SSE `error` 事件。以其他原因结束时
+（例如 `max_tokens`），工具块不经解析直接丢弃。
 
 `getClaudeTurnEffort` 先校验初始顶层 effort，再只读遍历消息。合法的 system effort
 标记先处于待生效状态，直到后续 `role: user` 消息将它激活；仅包含工具结果的 user
@@ -1190,7 +1191,7 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 尝试；chat 到 Responses 的 fallback 是独立操作，但仍受同一个调用方期限约束。
 5xx 或本地失败（例如被阻止的端口）会立即重试。连接失败的请求先等待
 `connectionResetRetryDelayMs`（2 秒）。`isConnectionFailure` 依据错误 cause 中的 socket
-错误码判断，例如 `ECONNRESET`、`EPIPE` 或 `UND_ERR_SOCKET`，而不是依据消息，因为脱敏
+错误码判断，例如 `ECONNRESET`、`EPIPE`、`ENETUNREACH` 或 `UND_ERR_SOCKET`，而不是依据消息，因为脱敏
 可能改写消息。等待的原因是连接重置成簇出现：在一次失败后一秒内发出的请求约有三分之一也会
 失败。调用方取消（499 `request_cancelled`）或期限到达（504 `upstream_timeout`）时，等待
 提前结束，且不会再次发送。

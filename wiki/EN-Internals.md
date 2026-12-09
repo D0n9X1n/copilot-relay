@@ -365,9 +365,10 @@ prompt over the model's input limit (see "Prompt over the input limit" below).
 
 The native Messages route does not use `parseUpstreamToolInput`. A tool that takes
 no parameters streams one empty `input_json_delta` there, and `collectNative` in
-`src/copilot/native.ts` reads blank input as `{}` too. Other input that is not a
-JSON object is a plain error: HTTP 500 for a JSON caller, the generic SSE `error`
-event for a streaming one.
+`src/copilot/native.ts` reads blank input as `{}` too. Tool input is parsed only
+when the turn stops with `tool_use`; then input that is not a JSON object is a plain
+error: HTTP 500 for a JSON caller, the generic SSE `error` event for a streaming one.
+Under any other stop reason, such as `max_tokens`, the tool block is dropped unparsed.
 
 `getClaudeTurnEffort` first validates the initial top-level request effort, then
 walks messages without mutation. A valid system effort marker is pending until a
@@ -1424,7 +1425,7 @@ chat-to-Responses fallback is a separate operation under the same caller deadlin
 A 5xx, or a local failure such as a blocked port, is retried at once. A request
 whose connection failed waits `connectionResetRetryDelayMs` (2 s) first.
 `isConnectionFailure` decides by the socket error code in the error's cause, such as
-`ECONNRESET`, `EPIPE` or `UND_ERR_SOCKET`, not by the message, which redaction can
+`ECONNRESET`, `EPIPE`, `ENETUNREACH` or `UND_ERR_SOCKET`, not by the message, which redaction can
 change. The wait exists because resets come in bursts: a send under a second after
 one failed about a third of the time. The wait ends early when the caller cancels
 (499 `request_cancelled`) or the deadline passes (504 `upstream_timeout`), and

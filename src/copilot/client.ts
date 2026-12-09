@@ -119,6 +119,8 @@ export const isRetryableFetchError = (error: unknown): boolean =>
 const connectionFailureCodes = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
   "EPIPE",
   "ETIMEDOUT",
   "UND_ERR_CONNECT_TIMEOUT",

@@ -168,7 +168,6 @@ for (const ending of [
     t.after(() => upstream.close())
 
     const controller = new AbortController()
-    const started = performance.now()
     let markRetryLogged = () => {}
     const retryLogged = new Promise<void>((resolve) => {
       markRetryLogged = resolve
@@ -190,6 +189,7 @@ for (const ending of [
     )
     // The client logs the retry just before it starts the wait.
     await retryLogged
+    const aborted = performance.now()
     controller.abort(ending.reason())
     const error = await request.then(() => undefined, (failure: unknown) => failure)
 
@@ -197,7 +197,7 @@ for (const ending of [
     assert.equal(error.response.status, ending.status)
     const body = await error.response.json() as { error: { code: string } }
     assert.equal(body.error.code, ending.code)
-    assert.ok(performance.now() - started < connectionResetRetryDelayMs)
+    assert.ok(performance.now() - aborted < connectionResetRetryDelayMs / 2)
     await sleep(connectionResetRetryDelayMs)
     assert.equal(upstream.arrivals.length, 1)
   })
