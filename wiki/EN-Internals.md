@@ -365,10 +365,12 @@ prompt over the model's input limit (see "Prompt over the input limit" below).
 
 The native Messages route does not use `parseUpstreamToolInput`. A tool that takes
 no parameters streams one empty `input_json_delta` there, and `collectNative` in
-`src/copilot/native.ts` reads blank input as `{}` too. Tool input is parsed only
-when the turn stops with `tool_use`; then input that is not a JSON object is a plain
-error: HTTP 500 for a JSON caller, the generic SSE `error` event for a streaming one.
-Under any other stop reason, such as `max_tokens`, the tool block is dropped unparsed.
+`src/copilot/native.ts` reads blank input as `{}` too. Streamed `input_json_delta`
+text is parsed only when the turn stops with `tool_use`; then text that is not a JSON
+object is a plain error: HTTP 500 for a JSON caller, the generic SSE `error` event
+for a streaming one. Under any other stop reason, such as `max_tokens`, the tool
+block is dropped unparsed. A block that streams no delta keeps the `input` its start
+event carried.
 
 `getClaudeTurnEffort` first validates the initial top-level request effort, then
 walks messages without mutation. A valid system effort marker is pending until a

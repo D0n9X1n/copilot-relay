@@ -156,7 +156,8 @@ test("a reset connection is retried after a wait, not at once", async (t) => {
   assert.equal(response.status, 200)
   assert.equal(upstream.arrivals.length, 2)
   // Resets come in bursts, and a send within a second of one often fails as well.
-  assert.ok(upstream.arrivals[1] - upstream.arrivals[0] >= connectionResetRetryDelayMs - 50)
+  assert.equal(connectionResetRetryDelayMs, 2_000)
+  assert.ok(upstream.arrivals[1] - upstream.arrivals[0] >= 2_000 - 50)
 })
 
 for (const ending of [
@@ -203,8 +204,17 @@ for (const ending of [
   })
 }
 
-test("a fetch that fails locally, with no socket error, is retried at once", async () => {
+test("a fetch that fails locally, with no socket error, is retried at once", async (t) => {
   // undici refuses this port before connecting, with TypeError("fetch failed") and cause "bad port".
+  const retries: string[] = []
+  const logError = log.error.bind(log)
+  t.mock.method(log, "error", (...args: Parameters<typeof log.error>) => {
+    if (String(args[0]).includes("request failed")) {
+      retries.push(String(args[0]))
+    }
+
+    logError(...args)
+  })
   const started = performance.now()
   await assert.rejects(fetchCopilot(
     { baseUrl: "http://127.0.0.1:6667", token: "test-token", vsCodeVersion: "1.99.3" },
@@ -213,6 +223,9 @@ test("a fetch that fails locally, with no socket error, is retried at once", asy
   ), (error: unknown) => error instanceof TypeError && error.message === "fetch failed")
 
   assert.ok(performance.now() - started < connectionResetRetryDelayMs / 2)
+  assert.equal(retries.length, 2)
+  assert.match(retries[0], /request failed; retrying \(1\/2\)/)
+  assert.match(retries[1], /request failed after 2 attempts/)
 })
 
 test("a failure before any connection is retried at once", async () => {

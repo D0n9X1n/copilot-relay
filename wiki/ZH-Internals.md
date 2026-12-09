@@ -317,9 +317,10 @@ JSON 对象的文本会抛出 `UpstreamToolInputError`：非流式路径返回 H
 
 原生 Messages 路由不使用 `parseUpstreamToolInput`。在该路由上，不接受参数的工具会流式
 发送一个空的 `input_json_delta`，`src/copilot/native.ts` 的 `collectNative` 同样把空白
-输入读作 `{}`。只有当本轮以 `tool_use` 结束时才解析工具输入；此时不是 JSON 对象的输入是
-普通错误：JSON 调用方得到 HTTP 500，流式调用方得到通用 SSE `error` 事件。以其他原因结束时
-（例如 `max_tokens`），工具块不经解析直接丢弃。
+输入读作 `{}`。只有当本轮以 `tool_use` 结束时才解析流式 `input_json_delta` 文本；此时不是
+JSON 对象的文本是普通错误：JSON 调用方得到 HTTP 500，流式调用方得到通用 SSE `error` 事件。
+以其他原因结束时（例如 `max_tokens`），工具块不经解析直接丢弃。没有任何 delta 的工具块
+保留其开始事件携带的 `input`。
 
 `getClaudeTurnEffort` 先校验初始顶层 effort，再只读遍历消息。合法的 system effort
 标记先处于待生效状态，直到后续 `role: user` 消息将它激活；仅包含工具结果的 user
