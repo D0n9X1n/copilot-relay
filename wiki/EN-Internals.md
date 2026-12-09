@@ -356,7 +356,9 @@ Upstream tool-call `arguments` become Claude `tool_use.input` through
 and the streaming `translateChunkToClaudeEvents`. Copilot sends an empty string,
 not `{}`, for tools that take no parameters, so blank or whitespace-only text is
 the empty object; the stream then emits `partial_json: "{}"`, because clients
-parse the accumulated text and `""` is not a JSON object. Non-empty text that is
+parse the accumulated text and `""` is not a JSON object. The native Messages route
+gets the same empty text as one `input_json_delta`, and `collectNative` in
+`src/copilot/native.ts` also reads blank input as `{}`. Non-empty text that is
 not a JSON object raises `UpstreamToolInputError`: HTTP 502 `api_error` on the
 non-streaming path, and the same message in the SSE `error` event when streaming.
 The message names the tool and never echoes the argument text, which can carry

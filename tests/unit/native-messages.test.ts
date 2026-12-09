@@ -538,6 +538,42 @@ for (const stream of [false, true]) {
   })
 }
 
+for (const stream of [false, true]) {
+  test(`a native tool that takes no parameters runs with an empty object (${stream ? "SSE" : "JSON"})`, async () => {
+    const emitted: import("../../src/claude/types").ClaudeStreamEventData[] = []
+
+    // Copilot streams one empty fragment for a tool without parameters.
+    const result = await withRecordedTransport({
+      fetch: async () => streamResponse([
+        { type: "message_start", message: message([], null as never) },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_empty", name: "TaskList", input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 8 } },
+        { type: "message_stop" },
+      ]),
+      refresh: async () => {},
+    }, () => handleNativeMessages(
+      config,
+      { model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "List tasks" }] },
+      { requestId: "empty-input" },
+      stream ? async (event) => {
+        emitted.push(event)
+      } : undefined,
+    ))
+
+    if (stream) {
+      const partials = emitted.flatMap((event) =>
+        event.type === "content_block_delta" && event.delta.type === "input_json_delta" ? [event.delta.partial_json] : [])
+      assert.deepEqual(JSON.parse(partials.join("")), {})
+      assert.equal(emitted.find((event) => event.type === "message_delta")?.delta.stop_reason, "tool_use")
+    } else {
+      assert.equal(result?.stop_reason, "tool_use")
+      assert.deepEqual(result?.content, [{ type: "tool_use", id: "toolu_empty", name: "TaskList", input: {} }])
+    }
+  })
+}
+
 // content_block_start carries each block with its content emptied; the deltas refill it.
 const emptyContentFor = (type: string) => {
   if (type === "thinking") {
