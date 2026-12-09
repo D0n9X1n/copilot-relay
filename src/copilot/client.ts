@@ -113,6 +113,12 @@ export const isRetryableFetchError = (error: unknown): boolean =>
     && getErrorCode(error.cause) === "ERR_HTTP2_INVALID_SESSION"
   )
 
+// undici's fetch rejects with TypeError("fetch failed") when the connection could not be opened
+// or broke before a response arrived; the socket error, such as ECONNRESET, is its cause.
+const isConnectionFailure = (error: unknown): boolean =>
+  error instanceof TypeError
+  && error.message === "fetch failed"
+
 export const toCopilotAbortHTTPError = (
   error: unknown,
   signal: AbortSignal | undefined,
@@ -448,10 +454,12 @@ export const fetchCopilot = async (
         `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${transientRetries}/${maxFetchAttempts}) upstream_request_id=${upstreamRequestId}`,
         error,
       )
-      try {
-        await delay(connectionResetRetryDelayMs, undefined, { signal })
-      } catch (waitError) {
-        throw toCopilotAbortHTTPError(waitError, signal, timeoutMs) ?? waitError
+      if (isConnectionFailure(error)) {
+        try {
+          await delay(connectionResetRetryDelayMs, undefined, { signal })
+        } catch (waitError) {
+          throw toCopilotAbortHTTPError(waitError, signal, timeoutMs) ?? waitError
+        }
       }
 
       continue

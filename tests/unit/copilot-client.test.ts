@@ -13,6 +13,8 @@ process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
 const { connectionResetRetryDelayMs, fetchCopilot } = await import("../../src/copilot/client")
+const { HTTPError } = await import("../../src/lib/error")
+const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 
 test.after(async () => {
@@ -157,21 +159,61 @@ test("a reset connection is retried after a wait, not at once", async (t) => {
   assert.ok(upstream.arrivals[1] - upstream.arrivals[0] >= connectionResetRetryDelayMs - 50)
 })
 
-test("a request cancelled during the retry wait stops without another attempt", async (t) => {
-  const upstream = await resettingUpstream()
-  t.after(() => upstream.close())
+for (const ending of [
+  { name: "cancelled", status: 499, code: "request_cancelled", reason: () => new DOMException("aborted", "AbortError") },
+  { name: "past its deadline", status: 504, code: "upstream_timeout", reason: () => new DOMException("The operation timed out.", "TimeoutError") },
+]) {
+  test(`a request ${ending.name} during the retry wait answers ${ending.status} without another attempt`, async (t) => {
+    const upstream = await resettingUpstream()
+    t.after(() => upstream.close())
 
-  const controller = new AbortController()
+    const controller = new AbortController()
+    const started = performance.now()
+    // Abort once the first attempt has failed, so the abort lands inside the wait.
+    const request = fetchCopilot(
+      { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
+      "/chat/completions",
+      { method: "POST", body: "{}" },
+      { signal: controller.signal },
+    )
+    while (upstream.arrivals.length === 0) {
+      await sleep(10)
+    }
+
+    await sleep(100)
+    controller.abort(ending.reason())
+    const error = await request.then(() => undefined, (failure: unknown) => failure)
+
+    assert.ok(error instanceof HTTPError, String(error))
+    assert.equal(error.response.status, ending.status)
+    const body = await error.response.json() as { error: { code: string } }
+    assert.equal(body.error.code, ending.code)
+    assert.ok(performance.now() - started < connectionResetRetryDelayMs)
+    await sleep(connectionResetRetryDelayMs)
+    assert.equal(upstream.arrivals.length, 1)
+  })
+}
+
+test("a failure before any connection is retried at once", async () => {
+  const sent: number[] = []
   const started = performance.now()
-  setTimeout(() => controller.abort(), 200)
-  await assert.rejects(fetchCopilot(
-    { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
+  const response = await withRecordedTransport({
+    fetch: async () => {
+      sent.push(performance.now())
+      if (sent.length === 1) {
+        throw new Error("local failure before the request was sent")
+      }
+
+      return new Response("{}", { headers: { "content-type": "application/json" } })
+    },
+    refresh: async () => {},
+  }, () => fetchCopilot(
+    { baseUrl: "https://fixture.invalid", token: "test-token", vsCodeVersion: "1.99.3" },
     "/chat/completions",
     { method: "POST", body: "{}" },
-    { signal: controller.signal },
   ))
+  await response.text()
 
-  assert.ok(performance.now() - started < connectionResetRetryDelayMs)
-  await sleep(connectionResetRetryDelayMs)
-  assert.equal(upstream.arrivals.length, 1)
+  assert.equal(sent.length, 2)
+  assert.ok(performance.now() - started < connectionResetRetryDelayMs / 2)
 })

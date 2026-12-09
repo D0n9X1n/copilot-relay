@@ -356,14 +356,18 @@ Upstream tool-call `arguments` become Claude `tool_use.input` through
 and the streaming `translateChunkToClaudeEvents`. Copilot sends an empty string,
 not `{}`, for tools that take no parameters, so blank or whitespace-only text is
 the empty object; the stream then emits `partial_json: "{}"`, because clients
-parse the accumulated text and `""` is not a JSON object. The native Messages route
-gets the same empty text as one `input_json_delta`, and `collectNative` in
-`src/copilot/native.ts` also reads blank input as `{}`. Non-empty text that is
+parse the accumulated text and `""` is not a JSON object. Non-empty text that is
 not a JSON object raises `UpstreamToolInputError`: HTTP 502 `api_error` on the
 non-streaming path, and the same message in the SSE `error` event when streaming.
 The message names the tool and never echoes the argument text, which can carry
 user data. Other streaming failures keep the generic error message, except a
 prompt over the model's input limit (see "Prompt over the input limit" below).
+
+The native Messages route does not use `parseUpstreamToolInput`. A tool that takes
+no parameters streams one empty `input_json_delta` there, and `collectNative` in
+`src/copilot/native.ts` reads blank input as `{}` too. Other input that is not a
+JSON object is a plain error: HTTP 500 for a JSON caller, the generic SSE `error`
+event for a streaming one.
 
 `getClaudeTurnEffort` first validates the initial top-level request effort, then
 walks messages without mutation. A valid system effort marker is pending until a
@@ -1417,10 +1421,12 @@ to a private temporary file and atomically renamed over the cache before updatin
 live state and rescheduling renewal. Each upstream operation allows one auth
 recovery plus the existing transient retry allowance, at most three HTTP attempts;
 chat-to-Responses fallback is a separate operation under the same caller deadline.
-A 5xx is retried at once. A request whose connection failed, such as `ECONNRESET`,
-waits `connectionResetRetryDelayMs` (2 s) first, because resets come in bursts: a
+A 5xx, or a failure before anything was sent, is retried at once. A request whose
+connection failed, which undici reports as `fetch failed` with a socket error such as
+`ECONNRESET` as its cause, waits `connectionResetRetryDelayMs` (2 s) first, because resets come in bursts: a
 send under a second after one failed about a third of the time. The wait ends early
-when the caller cancels or the deadline passes, and nothing is sent again.
+when the caller cancels (499 `request_cancelled`) or the deadline passes
+(504 `upstream_timeout`), and nothing is sent again.
 
 A cancelled/timed-out caller stops waiting and is never replayed; other callers
 may still use the shared exchange, which has its own finite upstream timeout

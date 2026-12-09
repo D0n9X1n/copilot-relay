@@ -309,13 +309,16 @@ user 回合生效。2026-11-22 在隔离的 relay 上，用 chat 路由重放了
 转换为 Claude 的 `tool_use.input`，`translateToClaude` 与流式的
 `translateChunkToClaudeEvents` 共用该函数。对于不接受参数的工具，Copilot 发送空字符串
 而不是 `{}`，因此空白或仅含空白字符的文本视为空对象；流式路径随后输出
-`partial_json: "{}"`，因为客户端会解析累积文本，而 `""` 不是 JSON 对象。原生 Messages
-路由收到的同一空文本是一个 `input_json_delta`，`src/copilot/native.ts` 的
-`collectNative` 同样把空白输入读作 `{}`。非空但不是
+`partial_json: "{}"`，因为客户端会解析累积文本，而 `""` 不是 JSON 对象。非空但不是
 JSON 对象的文本会抛出 `UpstreamToolInputError`：非流式路径返回 HTTP 502
 `api_error`，流式路径在 SSE `error` 事件中给出同一消息。该消息只写明工具名，从不回显
 参数文本，因为其中可能包含用户数据。其他流式失败仍使用通用错误消息，但 prompt 超出
 模型输入上限时除外（见下文“Prompt 超出输入上限”）。
+
+原生 Messages 路由不使用 `parseUpstreamToolInput`。在该路由上，不接受参数的工具会流式
+发送一个空的 `input_json_delta`，`src/copilot/native.ts` 的 `collectNative` 同样把空白
+输入读作 `{}`。其他不是 JSON 对象的输入是普通错误：JSON 调用方得到 HTTP 500，流式调用方
+得到通用 SSE `error` 事件。
 
 `getClaudeTurnEffort` 先校验初始顶层 effort，再只读遍历消息。合法的 system effort
 标记先处于待生效状态，直到后续 `role: user` 消息将它激活；仅包含工具结果的 user
@@ -1185,9 +1188,11 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 替换值先写入私有临时文件，再原子重命名覆盖缓存，随后更新内存状态并重新安排定时器。
 每个上游操作最多进行一次认证恢复，加上原有瞬时故障重试额度，总计最多三次 HTTP
 尝试；chat 到 Responses 的 fallback 是独立操作，但仍受同一个调用方期限约束。
-5xx 会立即重试。连接失败（例如 `ECONNRESET`）的请求先等待
+5xx 或发送前的失败会立即重试。连接失败（undici 报告为 `fetch failed`，其 cause 是
+`ECONNRESET` 等 socket 错误）的请求先等待
 `connectionResetRetryDelayMs`（2 秒），因为连接重置成簇出现：在一次失败后一秒内发出的
-请求约有三分之一也会失败。调用方取消或期限到达时，等待提前结束，且不会再次发送。
+请求约有三分之一也会失败。调用方取消（499 `request_cancelled`）或期限到达（504 `upstream_timeout`）时，等待提前
+结束，且不会再次发送。
 
 取消或超时的调用方停止等待，且不会重放；其他调用方仍可使用共享交换结果。共享交换
 有独立且有限的上游超时（配置禁用超时时使用 180 秒）。只恢复明确被拒绝的 HTTP 响应，
