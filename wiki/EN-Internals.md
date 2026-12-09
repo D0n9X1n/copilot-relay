@@ -1421,12 +1421,14 @@ to a private temporary file and atomically renamed over the cache before updatin
 live state and rescheduling renewal. Each upstream operation allows one auth
 recovery plus the existing transient retry allowance, at most three HTTP attempts;
 chat-to-Responses fallback is a separate operation under the same caller deadline.
-A 5xx, or a failure before anything was sent, is retried at once. A request whose
-connection failed, which undici reports as `fetch failed` with a socket error such as
-`ECONNRESET` as its cause, waits `connectionResetRetryDelayMs` (2 s) first, because resets come in bursts: a
-send under a second after one failed about a third of the time. The wait ends early
-when the caller cancels (499 `request_cancelled`) or the deadline passes
-(504 `upstream_timeout`), and nothing is sent again.
+A 5xx, or a local failure such as a blocked port, is retried at once. A request
+whose connection failed waits `connectionResetRetryDelayMs` (2 s) first.
+`isConnectionFailure` decides by the socket error code in the error's cause, such as
+`ECONNRESET`, `EPIPE` or `UND_ERR_SOCKET`, not by the message, which redaction can
+change. The wait exists because resets come in bursts: a send under a second after
+one failed about a third of the time. The wait ends early when the caller cancels
+(499 `request_cancelled`) or the deadline passes (504 `upstream_timeout`), and
+nothing is sent again.
 
 A cancelled/timed-out caller stops waiting and is never replayed; other callers
 may still use the shared exchange, which has its own finite upstream timeout

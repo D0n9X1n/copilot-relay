@@ -113,11 +113,32 @@ export const isRetryableFetchError = (error: unknown): boolean =>
     && getErrorCode(error.cause) === "ERR_HTTP2_INVALID_SESSION"
   )
 
-// undici's fetch rejects with TypeError("fetch failed") when the connection could not be opened
-// or broke before a response arrived; the socket error, such as ECONNRESET, is its cause.
-const isConnectionFailure = (error: unknown): boolean =>
-  error instanceof TypeError
-  && error.message === "fetch failed"
+// Socket errors that mean a connection to Copilot broke or could not be opened. undici's fetch
+// rejects with a TypeError whose cause carries one of these codes. A local error, such as a
+// blocked port, carries no code and is not a connection failure.
+const connectionFailureCodes = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+])
+
+const isConnectionFailure = (error: unknown): boolean => {
+  let current: unknown = error
+  // The code can sit one or two causes deep, for example under a proxy's own error.
+  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
+    const code = getErrorCode(current)
+    if (code !== undefined && connectionFailureCodes.has(code)) {
+      return true
+    }
+
+    current = "cause" in current ? current.cause : undefined
+  }
+
+  return false
+}
 
 export const toCopilotAbortHTTPError = (
   error: unknown,

@@ -15,7 +15,7 @@ process.env.CONSOLA_LEVEL = "0"
 const { connectionResetRetryDelayMs, fetchCopilot } = await import("../../src/copilot/client")
 const { HTTPError } = await import("../../src/lib/error")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
-const { flushLogs } = await import("../../src/lib/log")
+const { flushLogs, log } = await import("../../src/lib/log")
 
 test.after(async () => {
   await flushLogs()
@@ -163,12 +163,24 @@ for (const ending of [
   { name: "cancelled", status: 499, code: "request_cancelled", reason: () => new DOMException("aborted", "AbortError") },
   { name: "past its deadline", status: 504, code: "upstream_timeout", reason: () => new DOMException("The operation timed out.", "TimeoutError") },
 ]) {
-  test(`a request ${ending.name} during the retry wait answers ${ending.status} without another attempt`, async (t) => {
+  test(`a request ${ending.name} during the retry wait answers ${ending.status} without another attempt`, { timeout: 10_000 }, async (t) => {
     const upstream = await resettingUpstream()
     t.after(() => upstream.close())
 
     const controller = new AbortController()
     const started = performance.now()
+    let markRetryLogged = () => {}
+    const retryLogged = new Promise<void>((resolve) => {
+      markRetryLogged = resolve
+    })
+    const logError = log.error.bind(log)
+    t.mock.method(log, "error", (...args: Parameters<typeof log.error>) => {
+      if (String(args[0]).includes("request failed; retrying")) {
+        markRetryLogged()
+      }
+
+      logError(...args)
+    })
     // Abort once the first attempt has failed, so the abort lands inside the wait.
     const request = fetchCopilot(
       { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
@@ -176,11 +188,8 @@ for (const ending of [
       { method: "POST", body: "{}" },
       { signal: controller.signal },
     )
-    while (upstream.arrivals.length === 0) {
-      await sleep(10)
-    }
-
-    await sleep(100)
+    // The client logs the retry just before it starts the wait.
+    await retryLogged
     controller.abort(ending.reason())
     const error = await request.then(() => undefined, (failure: unknown) => failure)
 
@@ -193,6 +202,18 @@ for (const ending of [
     assert.equal(upstream.arrivals.length, 1)
   })
 }
+
+test("a fetch that fails locally, with no socket error, is retried at once", async () => {
+  // undici refuses this port before connecting, with TypeError("fetch failed") and cause "bad port".
+  const started = performance.now()
+  await assert.rejects(fetchCopilot(
+    { baseUrl: "http://127.0.0.1:6667", token: "test-token", vsCodeVersion: "1.99.3" },
+    "/models",
+    { method: "GET" },
+  ), (error: unknown) => error instanceof TypeError && error.message === "fetch failed")
+
+  assert.ok(performance.now() - started < connectionResetRetryDelayMs / 2)
+})
 
 test("a failure before any connection is retried at once", async () => {
   const sent: number[] = []

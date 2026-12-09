@@ -1188,11 +1188,12 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 替换值先写入私有临时文件，再原子重命名覆盖缓存，随后更新内存状态并重新安排定时器。
 每个上游操作最多进行一次认证恢复，加上原有瞬时故障重试额度，总计最多三次 HTTP
 尝试；chat 到 Responses 的 fallback 是独立操作，但仍受同一个调用方期限约束。
-5xx 或发送前的失败会立即重试。连接失败（undici 报告为 `fetch failed`，其 cause 是
-`ECONNRESET` 等 socket 错误）的请求先等待
-`connectionResetRetryDelayMs`（2 秒），因为连接重置成簇出现：在一次失败后一秒内发出的
-请求约有三分之一也会失败。调用方取消（499 `request_cancelled`）或期限到达（504 `upstream_timeout`）时，等待提前
-结束，且不会再次发送。
+5xx 或本地失败（例如被阻止的端口）会立即重试。连接失败的请求先等待
+`connectionResetRetryDelayMs`（2 秒）。`isConnectionFailure` 依据错误 cause 中的 socket
+错误码判断，例如 `ECONNRESET`、`EPIPE` 或 `UND_ERR_SOCKET`，而不是依据消息，因为脱敏
+可能改写消息。等待的原因是连接重置成簇出现：在一次失败后一秒内发出的请求约有三分之一也会
+失败。调用方取消（499 `request_cancelled`）或期限到达（504 `upstream_timeout`）时，等待
+提前结束，且不会再次发送。
 
 取消或超时的调用方停止等待，且不会重放；其他调用方仍可使用共享交换结果。共享交换
 有独立且有限的上游超时（配置禁用超时时使用 180 秒）。只恢复明确被拒绝的 HTTP 响应，
