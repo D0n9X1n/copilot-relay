@@ -12,7 +12,7 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
-const { fetchCopilot } = await import("../../src/copilot/client")
+const { connectionResetRetryDelayMs, fetchCopilot } = await import("../../src/copilot/client")
 const { flushLogs } = await import("../../src/lib/log")
 
 test.after(async () => {
@@ -111,4 +111,67 @@ test("a request sends x-github-api-version 2025-04-01 unless it names another ve
   await (await fetchCopilot(provider, "/models", { method: "GET" }, { apiVersion: "2026-06-01" })).text()
 
   assert.deepEqual(versions, ["2025-04-01", "2026-06-01"])
+})
+
+// An upstream that resets the first connection before answering, then answers 200.
+const resettingUpstream = async () => {
+  const arrivals: number[] = []
+  const server = createServer((request, response) => {
+    arrivals.push(performance.now())
+    if (arrivals.length === 1) {
+      request.socket.destroy()
+      return
+    }
+
+    response.writeHead(200, { "content-type": "application/json" })
+    response.end("{}")
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  assert(address && typeof address === "object")
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    arrivals,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+test("a reset connection is retried after a wait, not at once", async (t) => {
+  const upstream = await resettingUpstream()
+  t.after(() => upstream.close())
+
+  const response = await fetchCopilot(
+    { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
+    "/chat/completions",
+    { method: "POST", body: "{}" },
+  )
+  await response.text()
+
+  assert.equal(response.status, 200)
+  assert.equal(upstream.arrivals.length, 2)
+  // Resets come in bursts, and a send within a second of one often fails as well.
+  assert.ok(upstream.arrivals[1] - upstream.arrivals[0] >= connectionResetRetryDelayMs - 50)
+})
+
+test("a request cancelled during the retry wait stops without another attempt", async (t) => {
+  const upstream = await resettingUpstream()
+  t.after(() => upstream.close())
+
+  const controller = new AbortController()
+  const started = performance.now()
+  setTimeout(() => controller.abort(), 200)
+  await assert.rejects(fetchCopilot(
+    { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
+    "/chat/completions",
+    { method: "POST", body: "{}" },
+    { signal: controller.signal },
+  ))
+
+  assert.ok(performance.now() - started < connectionResetRetryDelayMs)
+  await sleep(connectionResetRetryDelayMs)
+  assert.equal(upstream.arrivals.length, 1)
 })

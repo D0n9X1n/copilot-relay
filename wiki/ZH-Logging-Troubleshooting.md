@@ -398,7 +398,9 @@ info request_id=3b241101-e2bb-4255-8caf-4136c566a962 return from upstream method
 debug request_id=3b241101-e2bb-4255-8caf-4136c566a962 Copilot POST /responses -> 200 9200ms (attempt 1) upstream_request_id=5a0f91b1-e0d3-4fd3-81a3-116238688754
 ```
 
-瞬时 5xx 的重试会在 `error` 级别连同重试上下文记录。翻译路径的非 2xx 错误会用单行
+瞬时 5xx 的重试会在 `error` 级别连同重试上下文记录。连接失败也是如此：先记录
+`request failed; retrying (1/2)`，等待 2 秒后再次尝试；重试也失败时记录
+`request failed after 2 attempts`。翻译路径的非 2xx 错误会用单行
 `error` 条目保留有界上游上下文。上游 `response` 位于 `request` 之前，因此过长的请求不会
 把上游正文挤出这条有界条目：
 

@@ -1417,6 +1417,10 @@ to a private temporary file and atomically renamed over the cache before updatin
 live state and rescheduling renewal. Each upstream operation allows one auth
 recovery plus the existing transient retry allowance, at most three HTTP attempts;
 chat-to-Responses fallback is a separate operation under the same caller deadline.
+A 5xx is retried at once. A request whose connection failed, such as `ECONNRESET`,
+waits `connectionResetRetryDelayMs` (2 s) first, because resets come in bursts: a
+send under a second after one failed about a third of the time. The wait ends early
+when the caller cancels or the deadline passes, and nothing is sent again.
 
 A cancelled/timed-out caller stops waiting and is never replayed; other callers
 may still use the shared exchange, which has its own finite upstream timeout

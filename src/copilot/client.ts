@@ -1,6 +1,7 @@
 // Low-level GitHub Copilot HTTP client: adds required headers, retries transient failures,
 // refreshes a rejected token once, and logs timing.
 import { randomUUID } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
@@ -14,6 +15,10 @@ const userAgent = `GitHubCopilotChat/${copilotVersion}`
 const apiVersion = "2025-04-01"
 const maxFetchAttempts = 2
 export const copilotRequestTimeoutMs = 180_000
+// Connection resets to Copilot come in bursts: a send less than a second after one failed about
+// a third of the time, and one two seconds later about as often as any other send. So a request
+// whose connection failed waits this long before it is sent again.
+export const connectionResetRetryDelayMs = 2_000
 
 export interface CopilotProviderContext {
   baseUrl: string
@@ -443,6 +448,12 @@ export const fetchCopilot = async (
         `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${transientRetries}/${maxFetchAttempts}) upstream_request_id=${upstreamRequestId}`,
         error,
       )
+      try {
+        await delay(connectionResetRetryDelayMs, undefined, { signal })
+      } catch (waitError) {
+        throw toCopilotAbortHTTPError(waitError, signal, timeoutMs) ?? waitError
+      }
+
       continue
     }
 

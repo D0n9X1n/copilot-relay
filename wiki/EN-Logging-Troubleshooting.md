@@ -464,7 +464,9 @@ At `debug`, a compact timing summary is also emitted:
 debug request_id=3b241101-e2bb-4255-8caf-4136c566a962 Copilot POST /responses -> 200 9200ms (attempt 1) upstream_request_id=5a0f91b1-e0d3-4fd3-81a3-116238688754
 ```
 
-Transient 5xx retries are logged at `error` with retry context. On translated
+Transient 5xx retries are logged at `error` with retry context. So is a failed
+connection: `request failed; retrying (1/2)`, then a 2 s wait before the next
+attempt, or `request failed after 2 attempts` when the retry failed too. On translated
 non-2xx failures, an `error` entry retains bounded upstream context on one line. The upstream
 `response` comes before the `request`, so a long request cannot push the upstream body out of
 the bounded entry:
