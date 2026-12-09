@@ -1,6 +1,7 @@
 // Low-level GitHub Copilot HTTP client: adds required headers, retries transient failures,
 // refreshes a rejected token once, and logs timing.
 import { randomUUID } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
@@ -14,6 +15,10 @@ const userAgent = `GitHubCopilotChat/${copilotVersion}`
 const apiVersion = "2025-04-01"
 const maxFetchAttempts = 2
 export const copilotRequestTimeoutMs = 180_000
+// Connection resets to Copilot come in bursts: a send less than a second after one failed about
+// a third of the time, and one two seconds later about as often as any other send. So a request
+// whose connection failed waits this long before it is sent again.
+export const connectionResetRetryDelayMs = 2_000
 
 export interface CopilotProviderContext {
   baseUrl: string
@@ -107,6 +112,35 @@ export const isRetryableFetchError = (error: unknown): boolean =>
     && "cause" in error
     && getErrorCode(error.cause) === "ERR_HTTP2_INVALID_SESSION"
   )
+
+// Socket errors that mean a connection to Copilot broke or could not be opened. undici's fetch
+// rejects with a TypeError whose cause carries one of these codes. A local error, such as a
+// blocked port, carries no code and is not a connection failure.
+const connectionFailureCodes = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+])
+
+const isConnectionFailure = (error: unknown): boolean => {
+  let current: unknown = error
+  // The code can sit one or two causes deep, for example under a proxy's own error.
+  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
+    const code = getErrorCode(current)
+    if (code !== undefined && connectionFailureCodes.has(code)) {
+      return true
+    }
+
+    current = "cause" in current ? current.cause : undefined
+  }
+
+  return false
+}
 
 export const toCopilotAbortHTTPError = (
   error: unknown,
@@ -443,6 +477,14 @@ export const fetchCopilot = async (
         `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${transientRetries}/${maxFetchAttempts}) upstream_request_id=${upstreamRequestId}`,
         error,
       )
+      if (isConnectionFailure(error)) {
+        try {
+          await delay(connectionResetRetryDelayMs, undefined, { signal })
+        } catch (waitError) {
+          throw toCopilotAbortHTTPError(waitError, signal, timeoutMs) ?? waitError
+        }
+      }
+
       continue
     }
 

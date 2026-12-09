@@ -315,6 +315,13 @@ JSON 对象的文本会抛出 `UpstreamToolInputError`：非流式路径返回 H
 参数文本，因为其中可能包含用户数据。其他流式失败仍使用通用错误消息，但 prompt 超出
 模型输入上限时除外（见下文“Prompt 超出输入上限”）。
 
+原生 Messages 路由不使用 `parseUpstreamToolInput`。在该路由上，不接受参数的工具会流式
+发送一个空的 `input_json_delta`，`src/copilot/native.ts` 的 `collectNative` 同样把空白
+输入读作 `{}`。只有当本轮以 `tool_use` 结束时才解析流式 `input_json_delta` 文本；此时不是
+JSON 对象的文本是普通错误：JSON 调用方得到 HTTP 500，流式调用方得到通用 SSE `error` 事件。
+以其他原因结束时（例如 `max_tokens`），工具块不经解析直接丢弃。没有任何 delta 的工具块
+保留其开始事件携带的 `input`。
+
 `getClaudeTurnEffort` 先校验初始顶层 effort，再只读遍历消息。合法的 system effort
 标记先处于待生效状态，直到后续 `role: user` 消息将它激活；仅包含工具结果的 user
 消息也算。最后激活的值生效；最新 user 之后的标记仍待生效。翻译保留 system 文本
@@ -1183,6 +1190,12 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 替换值先写入私有临时文件，再原子重命名覆盖缓存，随后更新内存状态并重新安排定时器。
 每个上游操作最多进行一次认证恢复，加上原有瞬时故障重试额度，总计最多三次 HTTP
 尝试；chat 到 Responses 的 fallback 是独立操作，但仍受同一个调用方期限约束。
+5xx 或本地失败（例如被阻止的端口）会立即重试。连接失败的请求先等待
+`connectionResetRetryDelayMs`（2 秒）。`isConnectionFailure` 依据错误 cause 中的 socket
+错误码判断，例如 `ECONNRESET`、`EPIPE`、`ENETUNREACH` 或 `UND_ERR_SOCKET`，而不是依据消息，因为脱敏
+可能改写消息。等待的原因是连接重置成簇出现：在一次失败后一秒内发出的请求约有三分之一也会
+失败。调用方取消（499 `request_cancelled`）或期限到达（504 `upstream_timeout`）时，等待
+提前结束，且不会再次发送。
 
 取消或超时的调用方停止等待，且不会重放；其他调用方仍可使用共享交换结果。共享交换
 有独立且有限的上游超时（配置禁用超时时使用 180 秒）。只恢复明确被拒绝的 HTTP 响应，
@@ -1302,6 +1315,9 @@ token 交换，不写配置或新捕获。它比较当前 handler 实际生成�
 未消费或意外的操作被标为差异，不回退到网络。已校验 manifest 的请求 ID 通过内部
 recorded transport 传入，以准确复现本地错误关联文本；客户端 header 无权选择此 ID。
 当前错误文本变化后，旧错误记录合理地可能返回差异。
+记录的传输错误只保留名称，不保留 socket 错误码，因此 replay 重试失败的连接时不会等待 2 秒。
+若实时请求的期限在这段等待中到达，它不会发出第二个请求，replay 会把自己发出的重试报告为
+意外操作。
 
 比较忽略传输 chunk 分界，仅规范化已知的新生成 bridge ID，并保护 provider ID 和字面
 内容。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示

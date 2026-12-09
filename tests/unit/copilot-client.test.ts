@@ -12,8 +12,10 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
-const { fetchCopilot } = await import("../../src/copilot/client")
-const { flushLogs } = await import("../../src/lib/log")
+const { connectionResetRetryDelayMs, fetchCopilot } = await import("../../src/copilot/client")
+const { HTTPError } = await import("../../src/lib/error")
+const { withRecordedTransport } = await import("../../src/lib/request-trace")
+const { flushLogs, log } = await import("../../src/lib/log")
 
 test.after(async () => {
   await flushLogs()
@@ -112,3 +114,167 @@ test("a request sends x-github-api-version 2025-04-01 unless it names another ve
 
   assert.deepEqual(versions, ["2025-04-01", "2026-06-01"])
 })
+
+// An upstream that resets the first connection before answering, then answers 200.
+const resettingUpstream = async () => {
+  const arrivals: number[] = []
+  const server = createServer((request, response) => {
+    arrivals.push(performance.now())
+    if (arrivals.length === 1) {
+      request.socket.destroy()
+      return
+    }
+
+    response.writeHead(200, { "content-type": "application/json" })
+    response.end("{}")
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  assert(address && typeof address === "object")
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    arrivals,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+test("a reset connection is retried after a wait, not at once", async (t) => {
+  const upstream = await resettingUpstream()
+  t.after(() => upstream.close())
+
+  const response = await fetchCopilot(
+    { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
+    "/chat/completions",
+    { method: "POST", body: "{}" },
+  )
+  await response.text()
+
+  assert.equal(response.status, 200)
+  assert.equal(upstream.arrivals.length, 2)
+  // Resets come in bursts, and a send within a second of one often fails as well.
+  assert.equal(connectionResetRetryDelayMs, 2_000)
+  assert.ok(upstream.arrivals[1] - upstream.arrivals[0] >= 2_000 - 50)
+})
+
+for (const ending of [
+  { name: "cancelled", status: 499, code: "request_cancelled", reason: () => new DOMException("aborted", "AbortError") },
+  { name: "past its deadline", status: 504, code: "upstream_timeout", reason: () => new DOMException("The operation timed out.", "TimeoutError") },
+]) {
+  test(`a request ${ending.name} during the retry wait answers ${ending.status} without another attempt`, { timeout: 10_000 }, async (t) => {
+    const upstream = await resettingUpstream()
+    t.after(() => upstream.close())
+
+    const controller = new AbortController()
+    let markRetryLogged = () => {}
+    const retryLogged = new Promise<void>((resolve) => {
+      markRetryLogged = resolve
+    })
+    const logError = log.error.bind(log)
+    t.mock.method(log, "error", (...args: Parameters<typeof log.error>) => {
+      if (String(args[0]).includes("request failed; retrying")) {
+        markRetryLogged()
+      }
+
+      logError(...args)
+    })
+    // Abort once the first attempt has failed, so the abort lands inside the wait.
+    const request = fetchCopilot(
+      { baseUrl: upstream.baseUrl, token: "test-token", vsCodeVersion: "1.99.3" },
+      "/chat/completions",
+      { method: "POST", body: "{}" },
+      { signal: controller.signal },
+    )
+    // The client logs the retry just before it starts the wait.
+    await retryLogged
+    const aborted = performance.now()
+    controller.abort(ending.reason())
+    const error = await request.then(() => undefined, (failure: unknown) => failure)
+
+    assert.ok(error instanceof HTTPError, String(error))
+    assert.equal(error.response.status, ending.status)
+    const body = await error.response.json() as { error: { code: string } }
+    assert.equal(body.error.code, ending.code)
+    assert.ok(performance.now() - aborted < connectionResetRetryDelayMs / 2)
+    await sleep(connectionResetRetryDelayMs)
+    assert.equal(upstream.arrivals.length, 1)
+  })
+}
+
+test("a fetch that fails locally, with no socket error, is retried at once", async (t) => {
+  // undici refuses this port before connecting, with TypeError("fetch failed") and cause "bad port".
+  const retries: string[] = []
+  const logError = log.error.bind(log)
+  t.mock.method(log, "error", (...args: Parameters<typeof log.error>) => {
+    if (String(args[0]).includes("request failed")) {
+      retries.push(String(args[0]))
+    }
+
+    logError(...args)
+  })
+  const started = performance.now()
+  await assert.rejects(fetchCopilot(
+    { baseUrl: "http://127.0.0.1:6667", token: "test-token", vsCodeVersion: "1.99.3" },
+    "/models",
+    { method: "GET" },
+  ), (error: unknown) => error instanceof TypeError && error.message === "fetch failed")
+
+  assert.ok(performance.now() - started < connectionResetRetryDelayMs / 2)
+  assert.equal(retries.length, 2)
+  assert.match(retries[0], /request failed; retrying \(1\/2\)/)
+  assert.match(retries[1], /request failed after 2 attempts/)
+})
+
+test("a failure before any connection is retried at once", async () => {
+  const sent: number[] = []
+  const started = performance.now()
+  const response = await withRecordedTransport({
+    fetch: async () => {
+      sent.push(performance.now())
+      if (sent.length === 1) {
+        throw new Error("local failure before the request was sent")
+      }
+
+      return new Response("{}", { headers: { "content-type": "application/json" } })
+    },
+    refresh: async () => {},
+  }, () => fetchCopilot(
+    { baseUrl: "https://fixture.invalid", token: "test-token", vsCodeVersion: "1.99.3" },
+    "/chat/completions",
+    { method: "POST", body: "{}" },
+  ))
+  await response.text()
+
+  assert.equal(sent.length, 2)
+  assert.ok(performance.now() - started < connectionResetRetryDelayMs / 2)
+})
+
+for (const code of ["ENETUNREACH", "EHOSTUNREACH"]) {
+  test(`a connection failing with ${code} under a proxy's error waits before its retry`, async () => {
+    const sent: number[] = []
+    const response = await withRecordedTransport({
+      fetch: async () => {
+        sent.push(performance.now())
+        if (sent.length === 1) {
+          // undici's TypeError, whose cause is a proxy error, whose cause is the socket error.
+          const socketError = Object.assign(new Error("socket"), { code })
+          throw new TypeError("fetch failed", { cause: new Error("proxy", { cause: socketError }) })
+        }
+
+        return new Response("{}", { headers: { "content-type": "application/json" } })
+      },
+      refresh: async () => {},
+    }, () => fetchCopilot(
+      { baseUrl: "https://fixture.invalid", token: "test-token", vsCodeVersion: "1.99.3" },
+      "/chat/completions",
+      { method: "POST", body: "{}" },
+    ))
+    await response.text()
+
+    assert.equal(sent.length, 2)
+    assert.ok(sent[1] - sent[0] >= 2_000 - 50)
+  })
+}

@@ -590,7 +590,8 @@ async function collectNative(
     message.content = blocks.filter((block) => block.type !== "tool_use")
   } else {
     for (const [index, input] of inputs) {
-      const parsed: unknown = JSON.parse(input)
+      // A tool that takes no parameters streams an empty fragment, and "" is not JSON.
+      const parsed: unknown = input.trim() ? JSON.parse(input) : {}
       if (!valid(parsed)) {
         throw new Error("Native tool input must be an object.")
       }
