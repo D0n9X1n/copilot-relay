@@ -1264,7 +1264,9 @@ Code 的检查，因为 `/healthz` 和 `/v1/models` 都不访问上游。它是�
 上游/下游流，不另开独立 tee。`recordedFetch` 与 `recordedRefresh` 保留有序尝试、
 为重试丢弃的响应及刷新结果。Manifest 记录请求的策略/目录快照、chunk 长度、观察到的
 字节数、正文状态和 handler 是否结束；等正文写入队列完成后，为保留的捕获原子替换
-`meta.json`。
+`meta.json`。中继自己管理的上游截止时间在本地捕获初始化结束后才开始计时，初始化失败也一样。
+因此，磁盘延迟不会在路由开始前消耗这段时间。上传、目录发现与推理仍共用一个截止时间。
+调用者自己管理的截止时间（例如模型探测的截止时间）不会被重置或延长。
 只有进行捕获的 trace 才持有目录副本：`RequestTrace.create` 在决定捕获之后、第一次文件系统
 写入之前，用请求开始时的目录（`runtime.modelCatalog`，否则为 `config.modelCatalog`）填充
 `manifest.runtime.models`。不捕获的请求不设置 `models`，也从不复制目录；`catalogCurrent` 和

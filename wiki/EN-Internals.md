@@ -1514,7 +1514,10 @@ and `recordedRefresh` retain ordered attempts, discarded retry responses and
 refresh outcomes. The manifest records the request's policy/catalog snapshot,
 chunk lengths, observed byte counts, body state and handler settlement; final
 metadata for retained captures replaces `meta.json` atomically after queued body
-writes settle.
+writes settle. The relay-owned upstream deadline starts after local capture setup,
+even when setup fails. Disk latency therefore does not consume that budget before
+the route starts. Upload, discovery and inference still share one deadline.
+A caller-owned deadline, such as a model probe's, is never reset or extended.
 Only a capturing trace holds a copy of the catalog: `RequestTrace.create` fills
 `manifest.runtime.models` from the catalog the request started with
 (`runtime.modelCatalog`, else `config.modelCatalog`) after it decides to capture and

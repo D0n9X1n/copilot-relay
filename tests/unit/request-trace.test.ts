@@ -840,6 +840,114 @@ for (const state of ["error", "cancelled"] as const) {
   })
 }
 
+for (const capture of [true, "failures"] as const) {
+  test(`capture initialization does not consume the owned upstream deadline, mode=${capture}`, async (t) => {
+    await flushLogs()
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const mkdir = fs.mkdir
+    t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+      t.mock.timers.tick(2000)
+      return mkdir(...args)
+    })
+    const trace = await RequestTrace.create(
+      `50000000-0000-4000-8000-${capture === true ? "000000000001" : "000000000002"}`,
+      new Request("http://localhost/v1/messages"), config, {}, capture,
+    )
+    try {
+      assert.equal(trace.upstreamDeadline?.aborted, false)
+      t.mock.timers.tick(config.upstreamTimeoutMs - 1)
+      assert.equal(trace.upstreamDeadline?.aborted, false)
+      t.mock.timers.tick(1)
+      assert.equal(trace.upstreamDeadline?.aborted, true)
+    } finally {
+      trace.handlerSettled()
+      await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+      await trace.finished
+    }
+  })
+}
+
+test("failed capture initialization leaves the owned upstream deadline available", async (t) => {
+  await flushLogs()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { upstreamDeadlineCounts } = await import("../../src/lib/deadline")
+  const before = upstreamDeadlineCounts()
+  const mkdir = fs.mkdir
+  let injected = false
+  t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+    if (!injected) {
+      injected = true
+      t.mock.timers.tick(2000)
+      throw Object.assign(new Error("fixture capture failure"), { code: "EACCES" })
+    }
+
+    return mkdir(...args)
+  })
+  const trace = await RequestTrace.create(
+    "50000000-0000-4000-8000-000000000004", new Request("http://localhost/v1/messages"), config, {}, "failures",
+  )
+  try {
+    assert.equal(trace.manifest.captureError, "capture_initialization_failed")
+    assert.equal(trace.upstreamDeadline?.aborted, false)
+    const armed = upstreamDeadlineCounts()
+    assert.equal(armed.created - before.created, 1)
+    assert.equal(armed.disposed - before.disposed, 0)
+  } finally {
+    trace.handlerSettled()
+    await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+    await trace.finished
+  }
+
+  assert.equal(upstreamDeadlineCounts().disposed - before.disposed, 1)
+})
+
+test("client cancellation during capture setup disposes the owned deadline", async (t) => {
+  const { upstreamDeadlineCounts } = await import("../../src/lib/deadline")
+  const before = upstreamDeadlineCounts()
+  const controller = new AbortController()
+  const mkdir = fs.mkdir
+  t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+    controller.abort()
+    return mkdir(...args)
+  })
+  const trace = await RequestTrace.create(
+    "50000000-0000-4000-8000-000000000005", new Request("http://localhost/v1/messages", { signal: controller.signal }), config, {}, "failures",
+  )
+  try {
+    assert.equal(trace.signal.aborted, true)
+    const after = upstreamDeadlineCounts()
+    assert.equal(after.created - before.created, 1)
+    assert.equal(after.disposed - before.disposed, 1)
+  } finally {
+    trace.handlerSettled()
+    await trace.finished
+  }
+})
+
+test("capture initialization preserves caller-owned deadline expiration", async (t) => {
+  await flushLogs()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { createUpstreamDeadline } = await import("../../src/lib/deadline")
+  const deadline = createUpstreamDeadline(1000)
+  const mkdir = fs.mkdir
+  t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+    t.mock.timers.tick(2000)
+    return mkdir(...args)
+  })
+  const trace = await RequestTrace.create(
+    "50000000-0000-4000-8000-000000000003", new Request("http://localhost/v1/messages"), config, {}, "failures", deadline.signal,
+  )
+  try {
+    assert.equal(trace.upstreamDeadline, deadline.signal)
+    assert.equal(trace.upstreamDeadline.aborted, true)
+  } finally {
+    trace.handlerSettled()
+    await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+    await trace.finished
+    deadline.dispose()
+  }
+})
+
 test("an interrupted success deletion never publishes a complete partial recording", async (t) => {
   const trace = await failureTrace()
   const directory = trace.captureDirectory!

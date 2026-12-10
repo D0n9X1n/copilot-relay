@@ -744,58 +744,58 @@ export class RequestTrace {
   ): Promise<RequestTrace> {
     const trace = new RequestTrace(id, request, config, runtime)
     trace.captureRequested = capture
-    if (upstreamDeadline) {
-      trace.upstreamDeadline = upstreamDeadline
-    } else {
+    // A caller-owned deadline already runs independently; never reset it for capture work.
+    trace.upstreamDeadline = upstreamDeadline
+    // Observers retain a handle; awaiting settlement here would deadlock response consumption.
+    traceObserver.getStore()?.(trace)
+
+    if (capture) {
+      // Only a capture reads the catalog copy, so a request that records nothing skips it. It is
+      // taken before the first await, while the catalog is still the one the constructor saw.
+      const catalog = runtime.modelCatalog ?? config.modelCatalog
+      trace.manifest.runtime.models = catalog ? [...catalog.models.entries()] : undefined
+
+      try {
+        if (!uuidPattern.test(id)) {
+          throw new Error("Invalid capture identifier.")
+        }
+
+        // Each level is made private and its identity remembered, so later writes can recheck that
+        // none of them was replaced.
+        const root = path.join(paths.appDir, capture === "failures" ? "failures" : "captures")
+        trace.directories.set(paths.appDir, await privateDirectory(paths.appDir))
+        trace.directories.set(root, await privateDirectory(root))
+        const dayDirectory = path.join(root, formatLogDate(new Date()))
+        trace.directories.set(dayDirectory, await privateDirectory(dayDirectory))
+
+        // Not recursive: the request's own directory must not exist yet.
+        const directory = path.join(dayDirectory, id)
+        await fs.mkdir(directory, { mode: 0o700 })
+        trace.directories.set(directory, await checkedDirectory(directory))
+        trace.captureDirectory = directory
+        activeCaptures.add(directory)
+        pendingCaptures.add(trace.finished)
+        void trace.finished.finally(() => pendingCaptures.delete(trace.finished))
+        await trace.writeManifest("meta.json")
+        log.debug(`request_id=${id} capture=${directory} privacy=full-bodies`)
+      } catch {
+        trace.manifest.captureState = "incomplete"
+        trace.manifest.captureError = "capture_initialization_failed"
+        log.error(`request_id=${id} capture initialization failed; request continues`)
+      }
+    }
+
+    // Local capture setup must not consume the upstream budget before the route can run.
+    // Arm after successful or failed initialization; upload, discovery and inference still share it.
+    if (!upstreamDeadline) {
       const deadline = createUpstreamDeadline(config.upstreamTimeoutMs)
       trace.upstreamDeadline = deadline.signal
       trace.releaseDeadline = deadline.dispose
     }
 
-    // A request already aborted before the trace existed releases it at once.
+    // An abort before or during capture setup must not leave the newly armed timer alive.
     if (trace.clientSettled) {
       trace.releaseDeadline()
-    }
-
-    // Observers retain a handle; awaiting settlement here would deadlock response consumption.
-    traceObserver.getStore()?.(trace)
-
-    if (!capture) {
-      return trace
-    }
-
-    // Only a capture reads the catalog copy, so a request that records nothing skips it. It is
-    // taken before the first await, while the catalog is still the one the constructor saw.
-    const catalog = runtime.modelCatalog ?? config.modelCatalog
-    trace.manifest.runtime.models = catalog ? [...catalog.models.entries()] : undefined
-
-    try {
-      if (!uuidPattern.test(id)) {
-        throw new Error("Invalid capture identifier.")
-      }
-
-      // Each level is made private and its identity remembered, so later writes can recheck that
-      // none of them was replaced.
-      const root = path.join(paths.appDir, capture === "failures" ? "failures" : "captures")
-      trace.directories.set(paths.appDir, await privateDirectory(paths.appDir))
-      trace.directories.set(root, await privateDirectory(root))
-      const dayDirectory = path.join(root, formatLogDate(new Date()))
-      trace.directories.set(dayDirectory, await privateDirectory(dayDirectory))
-
-      // Not recursive: the request's own directory must not exist yet.
-      const directory = path.join(dayDirectory, id)
-      await fs.mkdir(directory, { mode: 0o700 })
-      trace.directories.set(directory, await checkedDirectory(directory))
-      trace.captureDirectory = directory
-      activeCaptures.add(directory)
-      pendingCaptures.add(trace.finished)
-      void trace.finished.finally(() => pendingCaptures.delete(trace.finished))
-      await trace.writeManifest("meta.json")
-      log.debug(`request_id=${id} capture=${directory} privacy=full-bodies`)
-    } catch {
-      trace.manifest.captureState = "incomplete"
-      trace.manifest.captureError = "capture_initialization_failed"
-      log.error(`request_id=${id} capture initialization failed; request continues`)
     }
 
     return trace
