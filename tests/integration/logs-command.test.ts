@@ -242,7 +242,7 @@ test("stopping the logs command ends even when the CLI died and left its tail ho
   assert.equal(follower.exited(), true)
 })
 
-test("logs prints the last ten lines of today's log and follows appended lines", { timeout: 30_000 }, async (t) => {
+test("logs prints the last ten lines of today's log and follows appended lines", { timeout: process.platform === "win32" ? 60_000 : 30_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-cmd-"))
   const logFile = todayLogPath(home)
   await fs.mkdir(path.dirname(logFile), { recursive: true })
@@ -250,13 +250,20 @@ test("logs prints the last ten lines of today's log and follows appended lines",
   const initialLines = Array.from({ length: 15 }, (_, index) => `2026-12-05T00:00:${String(index).padStart(2, "0")}.000Z info entry-${index + 1}`)
   await fs.writeFile(logFile, `${initialLines.join("\n")}\n`, "utf8")
 
+  const started = performance.now()
   const follower = spawnLogsCli(home)
   t.after(async () => {
     await follower.stop("SIGTERM")
     await fs.rm(home, { recursive: true, force: true })
   })
 
-  await follower.waitForOutput((output) => splitLines(output).length >= 10)
+  // Allow the first Windows CLI/PowerShell launch its own bounded startup budget. Appends below
+  // keep the normal 15-second deadline; this does not relax byte or line-count assertions.
+  await follower.waitForOutput((output) => splitLines(output).length >= 10, process.platform === "win32" ? 45_000 : 15_000)
+  if (process.platform === "win32") {
+    t.diagnostic(`Initial log follower output after ${Math.round(performance.now() - started)}ms`)
+  }
+
   assert.deepEqual(splitLines(follower.stdout()), initialLines.slice(-10))
 
   const appended = "2026-12-05T00:01:00.000Z info appended-after-start"
