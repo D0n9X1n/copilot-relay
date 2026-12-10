@@ -1,5 +1,7 @@
 # Development
 
+[中文](ZH-Development.md)
+
 Setup, checks, and the workflow every change goes through. For the design map see
 [Architecture](EN-Architecture.md); for the mechanics and invariants see
 [Internals](EN-Internals.md).
@@ -476,7 +478,12 @@ matched benchmark, in [Internals](EN-Internals.md).
 | `info` | Errors plus startup/preflight status, request IDs, model/effort summaries, upstream lifecycle, HTTP codes and separate completion/cache outcomes |
 | `debug` | Info plus timing/capture-path logs and private raw observed-body captures; no routine payload-object dumps |
 
-Any other `logLevel` value is invalid and must fail startup.
+Any other `logLevel` value is invalid and must fail startup. Separately,
+`captureFailures: true` (default) temporarily records every admitted `/v1/*` POST,
+then retains failure/indeterminate captures under `failures/` and deletes clean
+complete requests after settlement. `false` disables that mode, not debug's
+all-request capture under `captures/`. Both use `logRetentionDays`; there is no
+total disk quota, and deletion is not secure erasure.
 
 Keep model/effort metadata at `info`; native requests also identify their API.
 Report completion/refusal/truncation and cache usage separately from HTTP 200.

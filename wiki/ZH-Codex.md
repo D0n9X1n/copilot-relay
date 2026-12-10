@@ -142,8 +142,10 @@ GPT 请求常被记录为 `body=cancelled`，同时带有 `response_status=compl
 - 只支持 HTTP 和 SSE：没有 WebSocket，也没有 `/responses/compact`。Codex 会用普通请求
   自行压缩长对话。
 - `upstreamTimeoutSeconds` 限制每个请求的时长，包括较长的流式回答。
-- 在 `logLevel: debug` 下，Codex 请求和其他请求一样会被捕获，但
-  `copilot-relay replay` 只接受 Messages 和 token 计数的捕获。
+- 默认的 `captureFailures: true` 保留失败/无法确定结果的 Codex 请求；`logLevel: debug`
+  保留全部已接入捕获。包括临时记录在内，正文均不脱敏，见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+  `copilot-relay replay` 仍只接受 Messages/token 计数；`/v1/responses` 捕获只供查看，
+  重放报告 `MALFORMED`。
 - 中继已用 Codex CLI 0.164.0 及其 app server 验证。之后的 Codex 版本可能改变发送的内容。
 
 ## 问题排查

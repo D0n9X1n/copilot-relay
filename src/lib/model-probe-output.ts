@@ -216,7 +216,7 @@ export const renderProbeDetails = (row: ProbeRow, diagnostic?: RequestDiagnostic
   if (diagnostic.capture.state === "complete") {
     lines.push(`  Offline replay: copilot-relay replay ${diagnostic.requestId}`)
   } else if (diagnostic.capture.state === "off") {
-    lines.push("  Replay unavailable: debug was off; capture privately if the error repeats.")
+    lines.push("  Replay unavailable: capture is off or was not retained; enable captureFailures or debug for private captures.")
   } else {
     lines.push("  Replay unavailable: capture is not complete.")
   }

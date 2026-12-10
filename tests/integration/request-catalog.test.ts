@@ -21,6 +21,7 @@ const { createServer, startServer } = await import("../../src/server")
 const { modelNormalizations, normalizeClaudeModelId, routeModelId, resolveReasoningEffort } = await import("../../src/lib/models")
 const { RequestTrace, withRecordedTransport, withRequestTrace, withTraceObserver } = await import("../../src/lib/request-trace")
 const { runtimeState, snapshotRuntimeState, withRuntimeState } = await import("../../src/lib/state")
+const { flushCaptures } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 
 const providerA = "https://catalog-a.invalid"
@@ -33,6 +34,7 @@ const configFor = (copilotBaseUrl: string): ProxyConfig => ({
 })
 
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })

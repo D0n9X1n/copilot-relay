@@ -16,7 +16,10 @@ const { runtimeState } = await import("../../src/lib/state")
 const { flushLogs } = await import("../../src/lib/log")
 const { readLogs } = await import("../fixtures/logs")
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
@@ -550,3 +553,29 @@ test("a streamed reply reaches Codex with one id per output item", async (t) => 
 
   assert.deepEqual(received.map((event) => event.item_id ?? event.item?.id ?? event.response.output[0].id), ["first", "first", "first", "first"])
 })
+
+for (const streaming of [false, true]) {
+  test(`Responses refusal capture preserves inspection bytes without enabling replay, stream=${streaming}`, async (t) => {
+    const { withTraceObserver } = await import("../../src/lib/request-trace")
+    const { replayCapture } = await import("../../src/replay")
+    let trace: import("../../src/lib/request-trace").RequestTrace | undefined
+    const body = streaming
+      ? 'event: response.refusal.delta\ndata: {"type":"response.refusal.delta","delta":"PRIVATE_REFUSAL"}\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+      : JSON.stringify({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL" }] }] })
+    const relay = await startRelay(t, (response) => {
+      response.writeHead(200, { "content-type": streaming ? "text/event-stream" : "application/json" })
+      response.end(body)
+    })
+    const response = await withTraceObserver((value) => {
+      trace = value
+    }, () => relay.send(codexBody({ stream: streaming })))
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), body)
+    assert.ok(trace)
+    await trace.finished
+    assert.equal(trace.diagnosticSnapshot().capture.state, "complete")
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "client-response.bin"), "utf8"), body)
+    assert.equal((await replayCapture(trace.requestId)).verdict, "MALFORMED")
+  })
+}

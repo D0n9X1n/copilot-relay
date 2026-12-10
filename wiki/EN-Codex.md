@@ -160,8 +160,11 @@ request is often logged with `body=cancelled` next to
 - HTTP and SSE only: no WebSockets, and no `/responses/compact`. Codex compacts
   long conversations itself with ordinary requests.
 - `upstreamTimeoutSeconds` caps each request, including a long streamed answer.
-- With `logLevel: debug` a Codex request is captured like any other, but
-  `copilot-relay replay` accepts only Messages and count-tokens captures.
+- Default `captureFailures: true` retains failed/indeterminate Codex requests;
+  `logLevel: debug` retains all admitted captures. Bodies are unredacted, including
+  temporary recordings; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
+  `copilot-relay replay` still accepts only Messages/count-tokens: `/v1/responses`
+  captures are inspection-only and report `MALFORMED`.
 - The relay was checked with Codex CLI 0.164.0 and its app server. Later Codex
   versions can change what they send.
 

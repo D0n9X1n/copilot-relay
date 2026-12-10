@@ -37,7 +37,10 @@ const payload = JSON.stringify({
   messages: [{ role: "user", content: "Reply OK" }],
 })
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(tempHome, { force: true, recursive: true })
 })
@@ -724,4 +727,39 @@ test("isolated model probes carry the configured apiKey through admission", asyn
 
   assert.equal(result, 0)
   assert.equal(upstream.requests.filter((path) => path === "/chat/completions").length, 1)
+})
+
+test("failure capture snapshots admitted policy without recording rejected requests or GETs", async () => {
+  const { withTraceObserver } = await import("../../src/lib/request-trace")
+  type Trace = import("../../src/lib/request-trace").RequestTrace
+  const seen: Trace[] = []
+  const config = configFor({ apiKey: relayKey })
+  const app = createServer(config)
+  const send = async (route: string, method: string, headers: Record<string, string>, body?: string) => {
+    const response = await withTraceObserver((trace) => {
+      seen.push(trace)
+    }, () => app.fetch(new Request(`http://localhost${route}`, { method, headers, body })))
+    await response.text()
+    return response
+  }
+
+  await send("/v1/messages", "POST", { "content-type": "application/json" }, "{")
+  await send("/v1/messages", "POST", { "x-api-key": relayKey, "content-type": "text/plain" }, "{")
+  await send("/v1/messages", "POST", { "x-api-key": relayKey, "content-type": "application/json", origin: "https://unexpected.invalid" }, "{")
+  await send("/v1/models", "GET", { "x-api-key": relayKey })
+  assert.equal(seen.length, 0)
+
+  const headers = { "x-api-key": relayKey, "content-type": "application/json" }
+  const first = await withTraceObserver((trace) => {
+    seen.push(trace)
+  }, () => app.fetch(new Request("http://localhost/v1/messages/count_tokens", { method: "POST", headers, body: '{"model":"gpt-6.2-astra","messages":null}' })))
+  config.captureFailures = false
+  await first.text()
+  await seen[0].finished
+  assert.equal(seen[0].diagnosticSnapshot().capture.state, "complete")
+  assert.equal(path.basename(path.dirname(path.dirname(seen[0].captureDirectory!))), "failures")
+  await send("/v1/messages/count_tokens", "POST", headers, '{"model":"gpt-6.2-astra","messages":null}')
+  await seen[1].finished
+  assert.equal(seen[1].diagnosticSnapshot().capture.state, "off")
+  assert.equal(seen[1].captureDirectory, undefined)
 })

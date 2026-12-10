@@ -1,5 +1,7 @@
 # Architecture
 
+[中文](ZH-Architecture.md)
+
 `copilot-relay` is just another relay for Claude Code and Codex to use a GitHub
 Copilot subscription. It exposes Claude-compatible endpoints on localhost and
 translates those requests into GitHub Copilot upstream calls. For the public Responses route, the destination model determines whether the relay forwards to Copilot Responses or translates to native Claude Messages.
@@ -29,7 +31,7 @@ flowchart TD
     Auth["Live token refresh"] -.-> Copilot
     Auth -.-> Native
     Routes -->|"Claude JSON or SSE"| Client
-    Routes -.->|"Debug: observed bodies"| Capture["Private captures and completion metadata"]
+    Routes -.->|"Failure or debug capture: observed bodies"| Capture["Private captures and completion metadata"]
 ```
 
 The public boundary speaks Claude; orchestration selects a translated or native
@@ -50,7 +52,7 @@ sequenceDiagram
     participant T as Translation
     participant A as Copilot adapter
     participant U as GitHub Copilot
-    participant D as Private debug capture
+    participant D as Private body capture
     C->>R: POST /v1/messages
     R->>R: Admit request and snapshot policy before body read
     alt Native Claude selected
@@ -65,7 +67,7 @@ sequenceDiagram
     U-->>A: JSON or SSE
     A-->>R: Native events or translated result
     R-->>C: Claude JSON or SSE
-    opt Debug capture enabled at admission
+    opt Failure or debug capture enabled at admission
         R-->>D: Observed bodies, ordered exchanges and outcomes
     end
 ```
@@ -249,13 +251,18 @@ A changed host or port does not rebind an existing listener. See
     copilot-relay.2026-07-31.log   <- active, local date
     copilot-relay.2026-07-30.log
     copilot-relay.2026-07-29.log
-  captures/<local-date>/<request-id>/
+  failures/<local-date>/<request-id>/   <- default: failure/indeterminate retention
+  captures/<local-date>/<request-id>/   <- debug: all admitted captures
     meta.json
     client-request.bin
     client-response.bin
     upstream-<order>-request.bin
     upstream-<order>-response.bin
 ```
+
+Both capture roots use the body/metadata files shown above. Failure-only mode
+writes every admitted `/v1/*` POST temporarily, deleting clean complete records after
+settlement; deletion is not secure erasure.
 
 `github_token` is the long-lived login/refresh source. `copilot_token.json`
 caches the short-lived Copilot bearer token with its refresh metadata.
@@ -278,6 +285,7 @@ port: 4142
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
 logLevel: info
+captureFailures: true
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
@@ -312,7 +320,7 @@ resolved for each entry when it is logged, so it rotates at local midnight witho
 a timer, and `logRetentionDays` keeps the chosen number of local calendar days
 including today. Entries reach the file in call order through one queue and one
 open file; the reuse rules are in [Internals](EN-Internals.md).
-Debug captures share that retention window, with startup/reload and throttled
+Failure and debug captures share that retention window, with startup/reload and throttled
 request-time cleanup that preserves active or unknown-owner pending captures.
 Detailed safety/leftover rules are in [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
@@ -333,14 +341,26 @@ The central logger passes emitted values through `scrubSensitiveUrls` before bot
 sinks, redacting sensitive URL tails even at `debug`. This is not general payload
 redaction. Ordinary payload rendering remains bounded and one-line.
 
-`logLevel: debug` also enables **raw full observed body** capture for admitted
-Messages/count-token/Responses POSTs under `captures/<local-date>/<request-id>/`, with private
-0700 directories and 0600 files on POSIX. Metadata headers are allowlisted; auth
+Default `captureFailures: true` temporarily streams raw observed bodies of every
+admitted `/v1/*` POST to `failures/<local-date>/<request-id>/`, then deletes clean
+complete requests after settlement. Errors and indeterminate outcomes are retained,
+including recovered retry errors, refusals and observer/capture problems.
+`captureFailures: false` disables failure-only recording, but `logLevel: debug`
+still retains all admitted captures under `captures/<local-date>/<request-id>/`.
+The admission-time policy stays with the request across reloads. Pre-admission
+Host/Origin/auth/content-type rejections, non-POST requests and replay transports
+are not captured. Recording never changes provider responses, routing or retries.
+
+Both modes use private 0700 directories and 0600 files on POSIX. There is no total
+disk quota; deletion is not secure erasure. Retained failure paths and capture
+state are logged at `info` after settlement. Metadata headers are allowlisted; auth
 headers are excluded. Body bytes bypass log rendering and redaction: prompts,
 tool payloads and upstream echoes can themselves contain secrets. **Never share
 captures wholesale.** Cancellation, queue overload or write failure cannot become
-a silently complete capture. Offline replay checks the current handler, not live
-upstream availability. Limits, exit codes and handling are in
+a silently complete capture. UUID lookup searches both roots and rejects duplicate
+IDs. Offline replay checks only Messages/count-tokens with the current handler,
+not live upstream availability; Responses/unknown paths are inspection-only
+(`MALFORMED` in replay). Limits, exit codes and handling are in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
 ## Testing strategy

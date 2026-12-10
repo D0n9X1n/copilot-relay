@@ -23,7 +23,10 @@ const { runtimeState } = await import("../../src/lib/state")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs, log } = await import("../../src/lib/log")
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })

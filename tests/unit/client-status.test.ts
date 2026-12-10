@@ -16,6 +16,7 @@ const { paths } = await import("../../src/lib/paths")
 const backend = await import("../../src/lib/client-status")
 
 const config: AppConfig = {
+  captureFailures: true,
   models: ["private-alpha", "private-beta"], apiKey: "fixture-private-key", host: "localhost", port: 4321,
   copilotBaseUrl: "https://example.invalid", logLevel: "info", logRetentionDays: 3, thinkEffort: "max", upstreamTimeoutSeconds: 180,
   youngGenerationMiB: 4,

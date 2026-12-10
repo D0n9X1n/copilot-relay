@@ -1,5 +1,7 @@
 # Logs and troubleshooting
 
+[中文](ZH-Logging-Troubleshooting.md)
+
 Use this page when `copilot-relay` starts but Claude Code requests fail, route to
 the wrong model, or feel slow — and as the reference for what every log line
 means.
@@ -83,11 +85,12 @@ translation failure require different next steps.
 4. Use the generated local/upstream request IDs and known provider/message IDs to
    correlate attempts. A discarded failed attempt followed by success is different
    from a final failure. Refresh results are shown without token values.
-5. If a complete debug capture exists, details show `capture=complete` and an
-   **offline** `copilot-relay replay <request-id>` command. `capture=off` means debug
-   was off; `capture=incomplete`, `pending` or `failed` means no complete recording
-   is available. Replay never resends to Copilot. `MATCH` means the current handler
-   reproduces the recorded behavior, including a refusal/error—not that the model
+5. Default `captureFailures: true` can retain failures even at `info`. If a complete
+   private probe capture exists, details show `capture=complete` and an **offline**
+   `copilot-relay replay <request-id>` command. `capture=off` means capture was off
+   or the request was not retained; `capture=incomplete`, `pending` or `failed`
+   means no complete recording is available. Replay never resends to Copilot.
+   `MATCH` means the current handler reproduces the recorded behavior, including a refusal/error—not that the model
    is healthy or the provider's refusal reason is known. Older captures may give
    DIFF when a newer handler adds request-ID text to an error message.
 
@@ -120,9 +123,10 @@ is only one possible cause, not a diagnosis of a generic API error. Use `NO_COLO
 when copying console output. The colored `status` view keeps textual labels and
 unchanged exit codes; `status --json` stays uncolored.
 
-If the error repeats, use a short intentional debug window or a separate-port,
-isolated diagnostic instance as described below. Do not restart an active relay
-just to reproduce it, enable debug globally without considering concurrent
+First look for the failing turn under `~/.copilot-relay/failures/` using its request
+ID. If the error repeats without enough evidence, use a short intentional debug
+window or a separate-port, isolated diagnostic instance as described below. Do not
+restart an active relay just to reproduce it, enable debug globally without considering concurrent
 requests, or upload an entire capture. Raw prompts/tool results can contain
 sensitive data; share only reviewed status/ID fields and structural replay results.
 
@@ -172,7 +176,7 @@ relay first.
 
 ### Retention
 
-Normal relay logs and debug captures share `logRetentionDays` in
+Normal relay logs, failure captures and debug captures share `logRetentionDays` in
 `~/.copilot-relay/config.yaml` (default `3`). It is a calendar retention window,
 not a byte quota.
 
@@ -184,10 +188,12 @@ file, any of which would silently extend or shorten the window. Only the relay's
 dated/legacy log filenames are swept; service-manager stderr files and unrelated
 diagnostics are not owned by this cleanup.
 
-Capture age comes from the enclosing local-date directory. Cleanup runs at startup,
-on config reload and, throttled to hourly checks, when admitted POST requests
-arrive; offline replay never triggers it. Active captures are protected, including
-pending captures whose owner is live or cannot be established. Abandoned pending
+Capture age comes from the enclosing local-date directory in both `captures/` and
+`failures/`. Cleanup runs at startup, on config reload and, throttled to hourly
+checks, when admitted `/v1/*` POST requests arrive. `models --deep` initializes
+retention with the configured days before probing and flushes capture writes
+before exit; offline replay never triggers cleanup. Active captures are protected,
+including pending captures whose owner is live or cannot be established. Abandoned pending
 captures are eligible only when the recorded owner is known to have exited.
 Symlinks, unexpected files and unknown/changing records are retained, not recursively
 removed. Thus some unsafe/unknown leftovers can outlive the window; inspect them
@@ -220,7 +226,7 @@ Object inspection is bounded at depth 6, 100 array elements and 4000 characters
 per contained string. Final rendered arguments are capped at 16 KiB and each file
 entry at 64 KiB, with `[truncated]` marking that cap. URL and known credential
 redaction happens before the final limits, in both sinks. These entries are not
-byte-exact captures; separate debug body files are not subject to these limits.
+byte-exact captures; separate failure/debug body files are not subject to these limits.
 
 ### Line format
 
@@ -240,25 +246,46 @@ Only three levels are valid:
 | --- | --- |
 | `error` | Startup, preflight, request, token refresh, and upstream failures. |
 | `info` | Errors plus startup/preflight status, request IDs, model/effort summaries, upstream lifecycle, HTTP codes, and completion/refusal/cache metadata. |
-| `debug` | Info plus detailed timing/capture-path logs and automatic raw full-body capture for admitted Messages/count-token/Responses POSTs; no routine full-payload log dumps. |
+| `debug` | Info plus detailed timing/capture-path logs and raw observed-body capture for all admitted `/v1/*` POSTs, including successes; no routine full-payload log dumps. |
 
 Invalid values such as `warn`, `trace`, or `silent` stop startup. File logs
 follow the same `logLevel` filter as console logs.
 
-Start with `info`. Enable `logLevel: debug` only for a short, intentional capture
-window, then restore `info`. It captures **all admitted Messages/count-token/Responses POSTs
-during that window**, not just the request you are investigating. It does not
-retroactively recover prior traffic. GET/static probes and requests rejected by
-Host/Origin/content-type admission are not full-body captures.
+Start with `info`. `captureFailures: true` (default) records failure/indeterminate
+requests independently of log level, including at `error`. Set it to `false` to
+disable failure-only capture; this does **not** disable debug capture. To disable
+body recording, also use `info` or `error`.
+
+Enable `logLevel: debug` only for a short, intentional window, then restore `info`.
+It retains **all admitted `/v1/*` POSTs during that window**, not just the request
+you are investigating. Neither mode retroactively recovers prior traffic. Requests
+rejected before admission by Host, Origin, authentication or content-type checks,
+non-POST requests (including static probes), paths outside `/v1/*`, and replay
+transports are not captured.
 
 ## Debug captures and offline replay
+
+Failure-only capture is on by default; debug is the distinct mode that keeps all
+admitted requests. The recording policy does not change provider responses,
+routing or retries. Both modes use the same format and privacy boundaries.
 
 Capture format 2 records the ordered selection separately from the upstream catalog. A format 1 capture is not converted: `replay` reports `MALFORMED` at `capture.format`. Use the relay version that recorded it to replay it offline.
 
 ### What is stored
 
-Debug automatically writes raw, full **observed** client request, upstream request/
-response, and downstream response bytes under:
+With `captureFailures: true` outside debug, **every admitted `/v1/*` POST** temporarily
+streams raw observed client request, upstream request/response and downstream
+response bytes to private disk under:
+
+```text
+~/.copilot-relay/failures/<local-date>/<request-id>/
+```
+
+Clean, complete requests are deleted only after the handler, body consumption,
+cancellation and queued writes settle. This is **not secure erasure**: successful
+payloads were still written to disk. Debug keeps all admitted captures under the
+following root instead, even with `captureFailures: false`. Both roots use the
+same files:
 
 ```text
 ~/.copilot-relay/captures/<local-date>/<request-id>/
@@ -287,17 +314,33 @@ metadata/excerpts locally before sharing anything.
 
 ### Completeness and limits
 
+Failure retention is conservative. It keeps HTTP errors, client aborts (`499`),
+transport/handler/token-refresh errors and failed retry attempts even if a later
+attempt succeeds. It also keeps protocol-signalled refusals (`content_filter`,
+`refusal`, Responses `response.refusal.delta` / `response.refusal.done` events or
+refusal content), failed/cancelled Responses, non-token-limit incomplete outcomes
+and WebSearch errors. Classification uses protocol fields, not words in prompts or generated text. Ordinary token-limit
+stops (`length`, `max_tokens`, `max_output_tokens`) alone are not failures.
+
+A missing generation terminal marker, malformed observed metadata, or overflow of
+the observer's 2 × 1024 × 1024 decoded-character bound (whole JSON body or one SSE
+line, about 2 MiB for ASCII) is indeterminate and retained. Capture queue/write
+problems are retained too, when storage is available. These are recording decisions,
+not changes to the answer or provider retry policy.
+
 The writer has a maximum **8 MiB queued bytes per request** and **100,000 recorded
-chunks per body**. Disk writes are asynchronous; forwarding is not stalled to
-keep a capture complete. Overload, write/initialization/finalization failure,
-cancellation or a still-pending body leaves explicit incomplete/pending state,
+chunks per body**. A single outbound request body above 8 MiB exceeds the queue
+and leaves an incomplete capture. Disk writes are asynchronous; forwarding is
+not stalled to keep a capture complete. Overload, write/initialization/finalization
+failure, cancellation or a still-pending body leaves explicit incomplete/pending state,
 not a success claim. Replay reports `INCOMPLETE` for unfinished captures. Read the
 `captureState`, `captureError` and body states in `meta.json`; an initialization
 failure may leave only the normal error log and no usable capture directory.
 
-These are queue/metadata bounds, not a total disk quota. A sustained debug window
-can write large bodies. Raw streams contain only bytes the handler/client path
-actually consumed; a cancelled/discarded transport is not secretly drained for
+These are queue/metadata bounds, **not a total disk quota**. Failure-only mode also
+writes successful traffic temporarily, and retained failures or a sustained debug
+window can consume substantial disk space. Raw streams contain only bytes the
+handler/client path actually consumed; a cancelled/discarded transport is not secretly drained for
 diagnostics. A complete byte recording may still contain a semantic refusal,
 truncated generation or error. Capture completeness does **not** mean answer success.
 
@@ -308,11 +351,13 @@ copilot-relay replay <request-id>
 copilot-relay replay /absolute/path/to/capture-directory
 ```
 
-Both forms are `copilot-relay replay <request-id|directory>`. An ID searches the
-local date directories; an explicit directory can be outside the default home.
-Replay accepts Messages and count-tokens captures; a Codex `/v1/responses` capture
-is recorded for inspection but reported `MALFORMED` by replay. Replay runs the **actual current in-process handler** using recorded ordered
-upstream/refresh transport, with no sockets, real authentication, token/config
+Both forms are `copilot-relay replay <request-id|directory>`. A UUID searches local
+date directories under both `captures/` and `failures/`; duplicate IDs across roots
+or dates are ambiguous and refused. An explicit directory can be outside the
+default home. Replay accepts only `/v1/messages` and `/v1/messages/count_tokens`
+captures; `/v1/responses` and unknown paths are inspection-only and reported
+`MALFORMED` by the existing replay allowlist. Replay runs the **actual current
+in-process handler** using recorded ordered upstream/refresh transport, with no sockets, real authentication, token/config
 writes or new capture. It compares actual outgoing requests and final JSON/SSE,
 not just two saved files. Output is a heading, the verdict, and a table with each
 exchange's status, known completion reason and numeric token/cache usage, plus client
@@ -440,7 +485,7 @@ with an absent field. The summary contains metadata, not the normal prompt/tool
 payload dump, and strips terminal controls to stay on one line.
 The native route has a narrower summary with `upstream_api=messages`, the routed
 model and effective effort. The full original model/control fields remain in a
-debug capture, not in a guarantee that both summary formats are identical.
+private capture, not in a guarantee that both summary formats are identical.
 The Codex route logs `client=codex … upstream_api=responses` with the requested and
 effective effort and the initiator, plus `subagent=` for a Codex subagent and
 `removed=` naming fields dropped because Copilot rejects them; see [Codex](EN-Codex.md).
@@ -478,6 +523,17 @@ error Failed to create responses: route=/responses model=gpt-6-astra status=400 
 
 ### Request captures
 
+After a failure-mode trace settles, a retained directory is reported at `info`
+with its final capture state (so `error` logging hides this line, not the capture):
+
+```text
+info request_id=<request-id> capture=/home/<user>/.copilot-relay/failures/<local-date>/<request-id> capture_state=complete privacy=full-bodies
+```
+
+An incomplete retained trace reports `capture_state=incomplete`; initialization
+failure may leave no usable directory. Clean requests deleted after settlement
+do not produce a retained-path line.
+
 At `debug`, capture initialization reports the local request ID and directory
 (example path):
 
@@ -512,13 +568,13 @@ error Failed to refresh Copilot token: ...
 info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=180
 ```
 
-Hot reload updates `logLevel`, `logRetentionDays`, `thinkEffort`,
+Hot reload updates `logLevel`, `captureFailures`, `logRetentionDays`, `thinkEffort`,
 `upstreamTimeoutSeconds`, `copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`,
 `models`, and `apiKey`. Changing `host`, `port`, `upstreamProxy`, or
 `youngGenerationMiB` requires a restart. The watcher never rewrites the file: invalid,
 empty, or partial saves retain the last valid settings until every materialized
-key is present again. Active requests retain their admission-time policy while
-using refreshed credentials.
+key is present again. Capture changes apply to the next admitted requests.
+Active requests retain their admission-time policy while using refreshed credentials.
 
 ## Startup failed
 
@@ -1150,7 +1206,7 @@ For bug reports, include only reviewed, necessary information:
 - the `info` request/outcome summary, distinguishing HTTP status from completion
 - a sanitized related `error` excerpt if needed
 - replay verdict and structural diff paths, not body files
-- whether debug was enabled and whether the capture was complete
+- the capture policy (`captureFailures` and `logLevel`) and whether the capture was complete
 - relevant config with private endpoints and values removed
 
 A captured refusal establishes that refusal was observed, not why the provider

@@ -26,7 +26,7 @@ flowchart LR
 - **Full advertised capacity** — discovered context and output limits, with no silent trimming of your input.
 - **WebSearch that fits the conversation** — relay-managed search, then an answer that can still use your tools.
 - **Prompt-cache report** — measured hit rates per model and route; a selected model with no measurements shows an unknown rate, not a miss.
-- **Diagnose offline** — debug mode records full bodies for `copilot-relay replay` (unredacted, so never share them wholesale).
+- **Diagnose offline** — `captureFailures: true` (default) retains failed/uncertain requests; debug retains all. Bodies are unredacted, even while temporarily stored ([privacy and replay limits](wiki/EN-Logging-Troubleshooting.md) · [中文](wiki/ZH-Logging-Troubleshooting.md)).
 - **Runs anywhere** — foreground or as a login service on macOS, Windows and Linux; set `apiKey` before binding beyond loopback.
 
 ## Quick start

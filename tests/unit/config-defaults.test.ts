@@ -235,3 +235,58 @@ test("an invalid youngGenerationMiB stops config loading", async () => {
     await assert.rejects(readAppConfig(), /Invalid youngGenerationMiB/)
   }
 })
+
+test("failure capture defaults on and persists strict boolean settings and aliases", async () => {
+  assert.equal((await readAppConfig()).captureFailures, true)
+  assert.match(await readConfigFile(), /^captureFailures: true$/m)
+
+  for (const key of ["captureFailures", "capture_failures"]) {
+    await writeConfigFile(`${key}: false\n`)
+    assert.equal((await readAppConfig()).captureFailures, false)
+    assert.equal((await readAppConfig()).captureFailures, false)
+    assert.match(await readConfigFile(), new RegExp(`^${key}: false$`, "m"))
+  }
+
+  for (const value of ["TRUE", "False", "1", "yes", "", "SYNTHETIC_SECRET"]) {
+    const original = `captureFailures: ${value}\n`
+    await writeConfigFile(original)
+    await assert.rejects(readAppConfig(), { message: "Invalid captureFailures: expected true or false" })
+    assert.equal(await readConfigFile(), original)
+  }
+})
+
+test("failure capture reload applies only to future policy snapshots", async (t) => {
+  const { readProxyConfig, snapshotProxyConfig } = await import("../../src/lib/config")
+  await writeConfigFile("captureFailures: true\n")
+  let active = readProxyConfig(await readAppConfig())
+  const complete = await readConfigFile()
+  const admitted = snapshotProxyConfig(active)
+  assert.equal(admitted.captureFailures, true)
+  let poll: (() => void | Promise<void>) | undefined
+  t.mock.method(globalThis, "setInterval", (callback: () => void | Promise<void>) => {
+    poll = callback
+    return { unref() {} } as unknown as ReturnType<typeof setInterval>
+  })
+  const errors: string[] = []
+  t.mock.method(log, "error", (...values: unknown[]) => {
+    errors.push(values.join(" "))
+  })
+  const timer = watchAppConfig((next) => {
+    active = readProxyConfig(next)
+  })
+  try {
+    assert.ok(poll)
+    await poll()
+    await writeConfigFile(complete.replace("captureFailures: true", "capture_failures: false"))
+    await poll()
+    assert.equal(active.captureFailures, false)
+    assert.equal(admitted.captureFailures, true)
+    await writeConfigFile(complete.replace("captureFailures: true", "captureFailures: SYNTHETIC_SECRET"))
+    await poll()
+    assert.equal(active.captureFailures, false)
+    assert.match(errors.join("\n"), /Invalid captureFailures/)
+    assert.doesNotMatch(errors.join("\n"), /SYNTHETIC_SECRET/)
+  } finally {
+    clearInterval(timer)
+  }
+})

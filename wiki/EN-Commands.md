@@ -1,5 +1,7 @@
 # Commands
 
+[中文](ZH-Commands.md)
+
 `copilot-relay` is one executable with several commands. This page lists what
 each command does, its options, what it reads, writes and contacts, and how it
 exits. Settings live in `~/.copilot-relay/config.yaml`; see
@@ -45,7 +47,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `usage` | Shows the Copilot plan and quota | GitHub |
 | `cache` | Reports prompt-cache hit rates from local logs | Nothing |
 | `logs` | Follows today's local log file from its last ten lines | Nothing |
-| `replay` | Replays a debug capture offline | Nothing |
+| `replay` | Replays a retained failure or debug capture offline | Nothing |
 | `completion` | Prints a shell completion script | Nothing |
 
 `auth`, `stop`, `status`, ordinary `models`, `cache`, `usage` and `completion --models` can read `config.yaml` but do not rewrite it. If the file uses a supported older format, they interpret it in memory. `logs`, `replay` and `completion <SHELL>` do not read the file.
@@ -82,11 +84,17 @@ While it runs, it applies changes to `config.yaml`, except for the keys listed a
 requiring a restart under "Hot reload vs restart" in
 [Configuration](EN-Configuration.md). With `upstreamProxy` set, its GitHub and
 Copilot requests go through that proxy. It writes its log to
-`~/.copilot-relay/logs/` and applies `logRetentionDays` to its logs and debug
-captures.
+`~/.copilot-relay/logs/` and applies `logRetentionDays` to logs and both capture
+roots. Default `captureFailures: true` temporarily records admitted `/v1/*` POSTs
+in `~/.copilot-relay/failures/<local-date>/<request-id>/`, deleting clean complete
+requests after settlement and retaining failures/indeterminate outcomes. `false`
+disables this mode, not debug's all-request capture under `captures/`. Capture
+policy changes apply to new requests. Bodies are unredacted, deletion is not secure
+erasure, and there is no total disk quota; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
 On `SIGINT` or `SIGTERM` it stops accepting connections, closes idle connections at
-once and the rest after two seconds, then removes the pid file.
+once and the rest after two seconds, then removes the pid file and waits for
+capture/log writes before exit.
 
 It exits `1` when startup fails, for example when the port is already in use. After
 a signal it exits `0`, or `1` if closing the server failed.
@@ -313,6 +321,13 @@ with `--deep`: find the ID first, then test it with `--deep --model <id>`. It lo
 `config.yaml` and signs in as `start` does; with `--deep`, the device-code prompt
 goes to stderr.
 
+`models --deep` uses the same capture policy: default `captureFailures: true` can
+retain a failure/indeterminate probe at `info`, without enabling debug. `--details`
+offers offline replay only for a complete retained capture; `capture=off` can also
+mean a clean request was deleted, not just disabled capture. The command initializes
+capture retention with the configured `logRetentionDays` before probing and waits
+for capture writes before exit. These captures do not add provider calls or retries.
+
 | Exit | Meaning |
 | --- | --- |
 | `0` | The list was printed, a search matched, or every entry `--deep` checked passed. |
@@ -415,14 +430,20 @@ copilot-relay replay /absolute/path/to/capture-directory
 | --- | --- |
 | `<TARGET>` | Request ID or capture directory |
 
-Replays a debug capture through the relay's current request handling and compares
-the result with the recording, offline. Captures exist only for requests a relay
-handled with `logLevel: debug`, under
-`~/.copilot-relay/captures/<local-date>/<request-id>/`. An ID is searched for in
-those date directories, and an ID found under two dates is refused; an explicit
-directory can be outside `~/.copilot-relay`. Replay opens no socket, uses no real
-credentials, writes no token, config or new capture, and does not read
-`config.yaml`.
+Replays a retained failure or debug capture through the relay's current request
+handling and compares the result with the recording, offline. Default
+`captureFailures: true` retains failure/indeterminate records under
+`~/.copilot-relay/failures/<local-date>/<request-id>/`; `logLevel: debug` retains
+all admitted captures under `~/.copilot-relay/captures/<local-date>/<request-id>/`.
+A UUID searches both roots' date directories; duplicate IDs across roots or dates
+are ambiguous and refused. An explicit directory can be outside `~/.copilot-relay`.
+Replay opens no socket, uses no real credentials, writes no token, config or new
+capture, and does not read `config.yaml` or run retention cleanup.
+
+The existing path allowlist accepts only `/v1/messages` and
+`/v1/messages/count_tokens`. `/v1/responses` and unknown paths are inspection-only
+captures: replay reports `MALFORMED`, not a new provider call. Partial recordings
+cannot produce `MATCH`; replay reports `INCOMPLETE` for unfinished supported captures.
 
 The result names the verdict with a mark and what it means, the recorded request,
 and one row per upstream exchange with its status, outcome and token counts. A

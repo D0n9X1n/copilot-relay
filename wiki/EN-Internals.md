@@ -1,5 +1,7 @@
 # Internals
 
+[中文](ZH-Internals.md)
+
 The precise mechanics behind the boundaries drawn in
 [Architecture](EN-Architecture.md). This page is written for anyone — human or
 coding agent — who has to change the relay without breaking something that was
@@ -112,7 +114,7 @@ No default migration is added. A user's pin belongs to the user; the old
 
 Hot-reloaded — applies to work that starts after the change:
 
-`logLevel`, `logRetentionDays`, `thinkEffort`, `upstreamTimeoutSeconds`,
+`logLevel`, `captureFailures`, `logRetentionDays`, `thinkEffort`, `upstreamTimeoutSeconds`,
 `copilotBaseUrl`, `webSearchBackend`, `claudeUpstreamApi`, `models`, `apiKey`
 
 Requires restart:
@@ -201,7 +203,7 @@ which Copilot never lists, so without this every such request would wait for a
 `/models` round trip before it is routed to the default. A catalog for another
 base URL is rediscovered at once. Freshness is judged at the request's
 `admittedAt`, set by `snapshotProxyConfig`, so every pass of one request decides
-it the same way. Debug captures record the catalog's age at admission as
+it the same way. Failure and debug captures record the catalog's age at admission as
 `catalogAgeMs`, and replay pins `admittedAt` and backdates the catalog by that
 age, so a replay rediscovers exactly when the capture did.
 
@@ -1522,7 +1524,8 @@ consumed upstream/downstream streams without an independent tee. `recordedFetch`
 and `recordedRefresh` retain ordered attempts, discarded retry responses and
 refresh outcomes. The manifest records the request's policy/catalog snapshot,
 chunk lengths, observed byte counts, body state and handler settlement; final
-metadata replaces `meta.json` atomically after queued body writes settle.
+metadata for retained captures replaces `meta.json` atomically after queued body
+writes settle.
 Only a capturing trace holds a copy of the catalog: `RequestTrace.create` fills
 `manifest.runtime.models` from the catalog the request started with
 (`runtime.modelCatalog`, else `config.modelCatalog`) after it decides to capture and
@@ -1555,27 +1558,70 @@ that policy but its JSON and detection logic do not change. Deep setup uses
 use `withoutLogging` to avoid raw payload disclosure, then one safe failure summary
 is logged. Device-auth instructions bypass quiet setup through an explicit callback.
 
-Only debug enables body files. `safeHeaders` is an allowlist excluding auth
-headers; policy snapshots omit bearer tokens and private upstream URL tails.
+At admission, `createServer` selects debug capture first, otherwise failure-only
+capture unless `captureFailures: false`. Replay transport always disables recording.
+Only admitted `/v1/*` POSTs reach this recorder: pre-admission Host/Origin/auth/
+content-type rejections and non-POST requests do not create captures. The chosen
+mode is fixed for the request; hot reload applies to subsequent admissions.
+
+Debug writes all captures under `captures/<local-date>/<request-id>/`. Default
+`captureFailures: true` streams every admitted request to private disk under
+`failures/<local-date>/<request-id>/` before its outcome is known. After handler,
+client body, cancellation and writes settle, `keepFailureCapture` retains errors
+and indeterminate records. It combines trace status with `OutcomeObserver` flags
+that latch across later completion metadata. HTTP/transport/handler/refresh errors,
+aborts (`499`), recovered failed attempts, protocol refusals (including Responses
+refusal events/content) and WebSearch errors are retained. Responses failed/cancelled or
+non-token-limit incomplete outcomes also count. No content keyword scanning is
+used. Ordinary `length`, `max_tokens` or `max_output_tokens` alone is not failure.
+Missing generation terminal markers, malformed metadata, or overflow beyond
+2 × 1024 × 1024 decoded characters (whole JSON body or one SSE line, about 2 MiB
+for ASCII) are indeterminate; count-tokens does not require a generation terminal.
+Capture errors/incomplete body states also cause retention. None of these flags
+changes provider responses, routing or retries.
+
+For a clean complete record, handles close before `deleteCapture` checks the
+remembered directory/file identities and known single-link file set. It unlinks
+body files before metadata, leaving the pending manifest until deletion finishes;
+interruption must not leave a complete-labelled partial record. Unknown or changed
+files are retained, never recursively removed. Successful deletion makes the
+diagnostic capture state `off`; this can mean not retained, not just disabled.
+Retained failure paths and capture state are logged at `info` after settlement.
+Deleting successful bodies is **not secure erasure**.
+
+`safeHeaders` is an allowlist excluding auth headers; policy snapshots omit bearer
+tokens and private upstream URL tails.
 **Raw body bytes are intentionally not redacted** and can include credentials
 placed in prompts, tool results or provider echoes. A bounded async write queue
 never blocks forwarding on disk throughput; overload/write failure marks the
 capture incomplete rather than silently truncating a purportedly replayable file.
+The limits are 8 MiB queued bytes per request and 100,000 chunks per body. A single
+outbound body above 8 MiB cannot be fully recorded by this queue. There is no total
+disk quota; successful traffic is written temporarily in failure-only mode too.
+Failure/cancellation never drains hidden bytes to complete a recording. Partial
+supported captures replay as `INCOMPLETE`, not `MATCH`.
 Operational limits, permissions and safe handling are in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
 `cleanupCaptures` shares `logRetentionDays` with logs, using local-calendar date
-directories, and runs on startup/reload. `cleanupCapturesIfDue` adds an hourly
-request-time check outside replay. It retains active captures and pending records
-with live/unknown owners; only `ESRCH` proves a pending owner has exited. Sweeping
+directories in both roots, and runs on startup/reload. `models --deep` initializes
+it with the configured days before probing and flushes captures before exit, so
+retained complete probe failures can offer replay even at `info`. There is no
+implicit sweep before configured retention is initialized. `cleanupCapturesIfDue`
+adds an hourly request-time check outside replay. It retains active captures and
+pending records with live/unknown owners; only `ESRCH` proves a pending owner has exited. Sweeping
 requires validated directory/manifest identity and known regular single-link files,
 leaving unknown or changing content alone. `flushCaptures` waits for cleanup and
 pending captures during graceful shutdown; it cannot rescue a crash or SIGKILL.
 
-`replayCapture` in `src/replay.ts` validates metadata/schema, fixed body filenames,
-chunk totals, paths and size limits before running `createServer(config).fetch`
-in process. `withRecordedTransport` supplies only recorded upstream responses,
-errors and refresh outcomes in their original order. No listener/socket, device
+`replayCapture` in `src/replay.ts` resolves a UUID across both `captures/` and
+`failures/` date directories, rejecting duplicates across roots or dates as
+ambiguous; an explicit directory remains supported. It validates metadata/schema,
+fixed body filenames, chunk totals, paths and size limits before running
+`createServer(config).fetch` in process. The existing client path allowlist accepts
+only `/v1/messages` and `/v1/messages/count_tokens`; `/v1/responses` and unknown
+paths are inspection-only and return `MALFORMED`. `withRecordedTransport` supplies
+only recorded upstream responses, errors and refresh outcomes in their original order. No listener/socket, device
 auth, token refresh exchange, config write or new capture is created. It compares
 actual current outgoing JSON and final JSON/SSE with the recording; unused or
 unexpected operations are differences, not a network fallback. The validated
@@ -1722,7 +1768,7 @@ the handle stat, so comparing `dev` there would refuse every open and drop each 
 `sameOpenedFile` in `src/lib/file-identity.ts` therefore treats a `dev` of 0 on Windows as
 unreported and compares only the file index (`ino`), which is weaker evidence than both;
 two nonzero `dev` values must still match, and other platforms compare both. Two path
-stats are compared with the strict `sameFile`. The debug capture writer, capture retention
+stats are compared with the strict `sameFile`. The body capture writer, capture retention
 and `copilot-relay replay` use the same pair.
 
 Before #141 each entry ran its own directory checks, open, stat, chmod, append and

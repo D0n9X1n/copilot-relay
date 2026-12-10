@@ -1,5 +1,7 @@
 # Configuration
 
+[中文](ZH-Configuration.md)
+
 ## Minimal config
 
 The first start creates `~/.copilot-relay/config.yaml`. The first entry in `models` is the default:
@@ -57,6 +59,7 @@ apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
 logLevel: info
+captureFailures: true
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
@@ -78,13 +81,28 @@ models:
 | `copilotBaseUrl` | GitHub Copilot API base URL. Must be an absolute `http://` or `https://` URL, and may not contain credentials. Keep the default unless you know you need a tenant-specific endpoint. See [copilotBaseUrl rules](#copilotbaseurl-rules). |
 | `upstreamProxy` | Outbound proxy for Copilot and GitHub calls, sign-in included. Empty (the default) connects directly; `env` uses `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`; otherwise an absolute `http://` or `https://` proxy URL. Requires restart. See [upstreamProxy rules](#upstreamproxy-rules). |
 | `logLevel` | One of `error`, `info`, `debug`. `debug` automatically captures full observed request/response bodies as well as bounded logs; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) before enabling it. Any other value fails startup. |
-| `logRetentionDays` | Local calendar days to retain normal relay logs and debug captures, including today; positive integer, default `3`. Active/unknown captures are protected; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for cleanup rules. |
+| `captureFailures` | `true` (default) retains failure/indeterminate captures; `false` disables failure-only capture, but `debug` still records all admitted `/v1/*` POSTs. Only `true` or `false` is valid. Hot-reloads for new requests. See the privacy rules below. |
+| `logRetentionDays` | Local calendar days to retain normal relay logs, failure captures and debug captures, including today; positive integer, default `3`. Active/unknown captures are protected; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for cleanup rules. |
 | `thinkEffort` | Fallback reasoning effort when the request omits it: `low`, `medium`, `high`, `xhigh`, `max`. |
 | `upstreamTimeoutSeconds` | Max seconds one Claude request can wait for upstream Copilot calls. Default: `180`; `0` disables the relay deadline. |
 | `youngGenerationMiB` | Size in MiB of each of V8's two young generation semi-spaces, from `0` to `64`. Default: `4`, which keeps resident memory down for a few milliseconds of extra garbage collection on large requests. `0` keeps Node's own sizing. Requires restart; applied on macOS and Linux with Node 26.1 or later. See [Memory: young generation size](#memory-young-generation-size). |
 | `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses the first compatible selected Responses model. An explicit backend takes precedence. |
 | `claudeUpstreamApi` | Claude upstream protocol: `auto` (default), `messages`, or `chat-completions`. Does not change non-Claude routing. |
 | `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The first is the default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
+
+Failure-only mode temporarily streams **every admitted `/v1/*` POST** to private disk,
+then deletes clean, complete requests after settlement. It does not wait for an
+error before recording. Retained bodies live under
+`~/.copilot-relay/failures/<local-date>/<request-id>/`; debug keeps all captures
+under `captures/` instead, even with `captureFailures: false`. To disable body
+capture, set `captureFailures: false` and use `info` or `error`.
+
+Observed payloads are **unredacted**. Authentication headers and bearer state are
+excluded, but a secret inside a prompt or tool result is still stored. Deletion
+is not secure erasure; there is no total disk quota. Both roots use
+`logRetentionDays`. Capture does not change provider responses, routing or retries.
+For conservative retention rules and replay limits, see
+[Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
 ## Choose Claude's upstream protocol
 
@@ -233,8 +251,10 @@ Details include planned/actual routes, `route_source` (`catalog`, `legacy`,
 count, exact sent/reported IDs, effective effort/output cap, client/upstream HTTP
 status, completion state, correlation IDs and capture state. Untrusted unknown
 endpoint strings are never printed. `SKIPPED` means no inference was sent.
-A replay command appears only for a complete existing private capture. This is
-still a **new real probe**, not offline inspection of an earlier failure; see
+A replay command appears only for a complete existing private capture. Default
+`captureFailures: true` can retain a failed/indeterminate probe even at `info`;
+`models --deep` initializes retention with the configured `logRetentionDays` and
+flushes capture writes before exit. This is still a **new real probe**, not offline inspection of an earlier failure; see
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
 | Status | Meaning |
@@ -635,8 +655,8 @@ it, or with a different key, the relay answers HTTP `401` with an Anthropic-styl
   and on the `--deep` `POST /v1/messages` probe. `copilot-relay models` prints
   `[redacted]` wherever a model ID, a display name, a configured model or a search
   holds it, and `--deep` does not probe an ID that holds it.
-- Debug captures leave out the header that carries the key, but keep request and
-  response bodies unredacted, so a key that a client puts in a prompt is stored
+- Failure and debug captures leave out the header that carries the key, but keep
+  request and response bodies unredacted, so a key that a client puts in a prompt is stored
   there; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 - `config.yaml` then holds the key. A new `config.yaml` is created `0600`,
   readable only by you; an existing one keeps its mode, and the relay never
@@ -810,6 +830,7 @@ See [Internals](EN-Internals.md) for the mechanism and measurements.
 Hot-reloaded, applying to work that starts after the change:
 
 - `logLevel`
+- `captureFailures`
 - `logRetentionDays`
 - `thinkEffort`
 - `upstreamTimeoutSeconds`
@@ -843,8 +864,8 @@ file again, or a different reason, logs again. When a corrected file applies,
 the relay logs `Config reloaded:` at `info`.
 
 Each admitted request snapshots routing, protocol mode, timeout, search backend,
-effort fallback, and the catalog view before reading its body. Reloads affect new
-requests, not retries or later passes of an active turn. Credentials are the
+effort fallback, capture policy, and the catalog view before reading its body.
+Reloads affect new requests, not retries or later passes of an active turn. Credentials are the
 exception: each attempt reads the live refreshed token.
 
 A valid `models` edit changes routing and `GET /v1/models` for new requests. It does not update any client files. Run `copilot-relay setup` again for clients whose model list or credentials should change.
@@ -903,7 +924,8 @@ Use `copilot-relay setup claude-code-cli` to apply the selected IDs and their ca
   setup-receipts/<target>.json
   logs/copilot-relay.2026-07-25.log   <- active, rotates at local midnight
   logs/copilot-relay.2026-07-24.log
-  captures/<local-date>/<request-id>/   <- debug only; private full bodies
+  captures/<local-date>/<request-id>/   <- debug: all admitted captures; private bodies
+  failures/<local-date>/<request-id>/   <- default: retain failure/indeterminate bodies
 ```
 
 `github_token` is the login source. `copilot_token.json` is a short-lived Copilot

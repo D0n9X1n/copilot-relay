@@ -5,6 +5,7 @@ import { loadStandaloneModelCatalog, type CopilotModelCatalog } from "~/copilot/
 import { readSelectionDocument, ConfigValidationError, type AppConfig } from "~/lib/app-config"
 import { setupProxyAuth, signInLines } from "~/lib/auth"
 import { readProxyConfig, type ProxyConfig } from "~/lib/config"
+import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
 import { HTTPError } from "~/lib/error"
 import { consola } from "consola"
 
@@ -197,6 +198,10 @@ export const models = defineCommand({
         failure = "Could not load relay configuration"
         const { config: appConfig } = await readSelectionDocument()
         setLogLevel(appConfig.logLevel)
+        if (args.deep) {
+          await cleanupCaptures(appConfig.logRetentionDays)
+        }
+
         registerSensitiveOrigin(appConfig.copilotBaseUrl)
         // --deep probes send the relay's apiKey to the in-process app.
         registerLogSecret(appConfig.apiKey)
@@ -304,6 +309,7 @@ export const models = defineCommand({
       log.error(`${failure}: ${detail}`)
       process.exitCode = 1
     } finally {
+      await flushCaptures()
       await flushLogs()
     }
   },

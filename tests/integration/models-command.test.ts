@@ -30,6 +30,8 @@ async function fixture(
     interrupt?: boolean;
     controlledProbeTimeout?: boolean;
     logLevel?: "info" | "debug";
+    captureFailures?: boolean
+    retentionDays?: number
     apiKey?: string;
     selectedId?: string;
     deviceAuth?: boolean
@@ -107,6 +109,8 @@ async function fixture(
     "  - missing-opus-model",
     `logLevel: ${options.logLevel ?? "debug"}`,
     `port: ${address.port}`,
+    ...(options.captureFailures === undefined ? [] : [`captureFailures: ${options.captureFailures}`]),
+    ...(options.retentionDays === undefined ? [] : [`logRetentionDays: ${options.retentionDays}`]),
     `upstreamTimeoutSeconds: ${options.timeout ?? 3}`,
     ...(options.apiKey ? [`apiKey: ${options.apiKey}`] : []),
     ...(options.claudeUpstreamApi ? [`claudeUpstreamApi: ${options.claudeUpstreamApi}`] : []),
@@ -1049,8 +1053,8 @@ for (const terminal of [{ stdout: true, stderr: false }, { stdout: false, stderr
   }
 }
 
-for (const logLevel of ["info", "debug"] as const) {
-  test(`deep details report safe refusal evidence with capture ${logLevel}`, async (t) => {
+for (const [logLevel, captureFailures] of [["info", undefined], ["info", false], ["debug", false]] as const) {
+  test(`deep details report safe refusal evidence with capture ${logLevel}/${captureFailures}`, async (t) => {
     const harness = await fixture(
       t,
       async (req, res) => {
@@ -1067,7 +1071,7 @@ for (const logLevel of ["info", "debug"] as const) {
           choices: [{ index: 0, message: { role: "assistant", content: "PRIVATE_REFUSAL" }, finish_reason: "content_filter" }]
         }))
       },
-      { deep: true, logLevel }
+      { deep: true, logLevel, captureFailures }
     )
 
     const result = await harness.run(["models", "--deep", "--model", "claude-opus-5.5", "--details"])
@@ -1084,8 +1088,7 @@ for (const logLevel of ["info", "debug"] as const) {
     assert.match(result.logs, new RegExp(`request_id=${id} model_probe`))
     assert.doesNotMatch(result.output + result.logs, /PRIVATE_REFUSAL|old-private-token-sentinel/)
 
-    // Only debug logging records a capture, so only it can offer an offline replay.
-    if (logLevel === "debug") {
+    if (logLevel === "debug" || captureFailures !== false) {
       // The details wait at most 1 s for the capture to settle, so on slow storage they print
       // capture=pending. The command still exits only after the capture is written, so
       // the capture replays once the command returns, whichever state the details showed.
@@ -1106,7 +1109,9 @@ for (const logLevel of ["info", "debug"] as const) {
     } else {
       assert.match(result.stdout, /capture=off/)
       assert.doesNotMatch(result.stdout, /Offline replay:/)
+      assert.match(result.stdout, /capture is off or was not retained/)
       await assert.rejects(fs.access(path.join(harness.home, ".copilot-relay", "captures")), { code: "ENOENT" })
+      await assert.rejects(fs.access(path.join(harness.home, ".copilot-relay", "failures")), { code: "ENOENT" })
     }
   })
 }
@@ -1507,4 +1512,33 @@ test("models fails safely during initial authentication", async (t) => {
   assert.equal(result.code, 1)
   assert.match(result.output, /Could not authenticate with GitHub Copilot/)
   assert.equal(harness.requests.length, 0)
+})
+
+test("deep probes initialize configured retention before requests and preserve four-day captures", async (t) => {
+  const harness = await fixture(t, async (req, res) => {
+    if (req.method === "GET") {
+      return respond(res, deepCatalog)
+    }
+
+    respond(res, probeReply(await requestBody(req)))
+  }, { deep: true, logLevel: "info", retentionDays: 30 })
+  const { formatLogDate } = await import("../../src/lib/paths")
+  const old = new Date()
+  old.setDate(old.getDate() - 4)
+  const ancient = new Date()
+  ancient.setDate(ancient.getDate() - 31)
+  for (const root of ["captures", "failures"]) {
+    for (const [date, id] of [[old, "50000000-0000-4000-8000-000000000001"], [ancient, "50000000-0000-4000-8000-000000000002"]] as const) {
+      const directory = path.join(harness.home, ".copilot-relay", root, formatLogDate(date), id)
+      await fs.mkdir(directory, { recursive: true })
+      await fs.writeFile(path.join(directory, "meta.json"), JSON.stringify({ format: 2, requestId: id, handlerSettled: true, captureState: "complete" }))
+    }
+  }
+
+  const result = await harness.run(["models", "--deep", "--model", "claude-opus-5.5"])
+  assert.equal(result.code, 0, result.output)
+  for (const root of ["captures", "failures"]) {
+    assert.ok(await fs.stat(path.join(harness.home, ".copilot-relay", root, formatLogDate(old), "50000000-0000-4000-8000-000000000001", "meta.json")))
+    await assert.rejects(fs.stat(path.join(harness.home, ".copilot-relay", root, formatLogDate(ancient))), { code: "ENOENT" })
+  }
 })

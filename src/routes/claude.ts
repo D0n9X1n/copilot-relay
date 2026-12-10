@@ -837,6 +837,7 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
     return c.json({ input_tokens: Math.max(1, finalTokenCount) })
   } catch (error) {
     log.error("Error counting tokens:", error)
+    c.get("requestTrace")?.recordFailure(error instanceof HTTPError ? "local-validation" : "internal-error")
     if (error instanceof HTTPError) {
       c.set("requestErrorMessage", error.message)
       return error.response

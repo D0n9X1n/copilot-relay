@@ -95,7 +95,10 @@ const post = async (app: ReturnType<typeof createServer>, signal?: AbortSignal):
   ...(signal && { signal }),
 }))
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })

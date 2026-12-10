@@ -23,7 +23,10 @@ const { loadCopilotModelCatalog } = await import("../../src/copilot/models")
 const { runtimeState } = await import("../../src/lib/state")
 const { flushLogs } = await import("../../src/lib/log")
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(tempHome, { recursive: true, force: true })
 })

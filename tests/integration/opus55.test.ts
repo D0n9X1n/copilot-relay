@@ -14,9 +14,11 @@ process.env.CONSOLA_LEVEL = "0"
 const { createServer } = await import("../../src/server")
 const { runtimeState } = await import("../../src/lib/state")
 const { opus55Limits } = await import("../fixtures/model-limits")
+const { flushCaptures } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })

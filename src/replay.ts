@@ -342,19 +342,31 @@ const resolveCapture = async (target: string): Promise<string> => {
     return safeDirectory(path.resolve(target))
   }
 
-  const root = await safeDirectory(path.join(paths.appDir, "captures"))
   const matches: string[] = []
-  for (const dateEntry of await fs.readdir(root, { withFileTypes: true })) {
-    if (!dateEntry.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(dateEntry.name)) {
-      continue
+  for (const name of ["captures", "failures"]) {
+    let root: string
+    try {
+      root = await safeDirectory(path.join(paths.appDir, name))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        continue
+      }
+
+      throw error
     }
 
-    const directory = path.join(root, dateEntry.name, target)
-    try {
-      matches.push(await safeDirectory(directory))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error
+    for (const dateEntry of await fs.readdir(root, { withFileTypes: true })) {
+      if (!dateEntry.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(dateEntry.name)) {
+        continue
+      }
+
+      const directory = path.join(root, dateEntry.name, target)
+      try {
+        matches.push(await safeDirectory(directory))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error
+        }
       }
     }
   }
@@ -364,7 +376,7 @@ const resolveCapture = async (target: string): Promise<string> => {
     throw Object.assign(new Error("Capture not found"), { code: "ENOENT" })
   }
 
-  // The same request ID under two dates is ambiguous; refuse rather than guess.
+  // The same request ID under two roots or dates is ambiguous; refuse rather than guess.
   requireValid(matches.length === 1)
   return matches[0]
 }

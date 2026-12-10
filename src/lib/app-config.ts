@@ -30,6 +30,7 @@ export type LogLevelName = (typeof logLevels)[number]
 
 export interface AppConfig {
   apiKey: string
+  captureFailures: boolean
   copilotBaseUrl: string
   host: string
   logLevel: LogLevelName
@@ -54,6 +55,7 @@ export interface AppConfig {
  */
 const defaultConfig: AppConfig = {
   apiKey: "",
+  captureFailures: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
   host: "127.0.0.1",
   logLevel: "info",
@@ -95,6 +97,22 @@ export const normalizeLogLevel = (value: unknown): LogLevelName | undefined => {
   }
 
   return normalized
+}
+
+const normalizeCaptureFailures = (value: unknown): boolean | undefined => {
+  if (value === undefined) {
+    return undefined
+  }
+
+  if (value === true || value === "true") {
+    return true
+  }
+
+  if (value === false || value === "false") {
+    return false
+  }
+
+  throw new ConfigValidationError("Invalid captureFailures: expected true or false")
 }
 
 const normalizeClaudeUpstreamApi = (value: unknown): AppConfig["claudeUpstreamApi"] => {
@@ -424,6 +442,7 @@ const configAliases: Record<string, string> = {
   claude_setup: "claudeSetup",
   codex_setup: "codexSetup",
   api_key: "apiKey",
+  capture_failures: "captureFailures",
   copilot_base_url: "copilotBaseUrl",
   log_level: "logLevel",
   log_retention_days: "logRetentionDays",
@@ -647,7 +666,12 @@ const serializeConfig = (config: AppConfig): string =>
     "#   debug - info plus full private bodies in ~/.copilot-relay/captures; may contain secrets",
     `logLevel: ${config.logLevel}`,
     "",
-    "# Number of days to keep relay logs and settled debug captures.",
+    "# Keep raw failure/indeterminate bodies privately in ~/.copilot-relay/failures.",
+    "# Success bodies are temporarily written then deleted, without secure erasure.",
+    "# Bodies may contain secrets; false disables this, not debug captures.",
+    `captureFailures: ${config.captureFailures}`,
+    "",
+    "# Number of days to keep relay logs and settled captures.",
     `logRetentionDays: ${config.logRetentionDays}`,
     "",
     `# Fallback effort when the request omits it: ${configurableReasoningEfforts.join(", ")}.`,
@@ -674,6 +698,7 @@ const serializeConfig = (config: AppConfig): string =>
 
 const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   apiKey: normalizeApiKey(raw.apiKey) ?? defaultConfig.apiKey,
+  captureFailures: normalizeCaptureFailures(raw.captureFailures) ?? defaultConfig.captureFailures,
   copilotBaseUrl: normalizeCopilotBaseUrl(
     normalizeRequiredString(raw.copilotBaseUrl, "copilotBaseUrl"),
   ) ?? defaultConfig.copilotBaseUrl,

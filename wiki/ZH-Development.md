@@ -1,5 +1,7 @@
 # 开发指南
 
+[English](EN-Development.md)
+
 搭建环境、检查项，以及每个改动都要走的流程。设计地图见
 [架构](ZH-Architecture.md)；机制与不变量见[内部实现](ZH-Internals.md)。
 
@@ -404,7 +406,10 @@ linter 依赖。
 | `info` | error 的内容，加上启动/preflight 状态、request ID、模型与 effort 摘要、上游生命周期、HTTP 状态及独立的完成/缓存结果 |
 | `debug` | info 的内容，加上耗时/捕获路径日志和私有原始已观察正文捕获；不做常规 payload 对象转储 |
 
-其他任何 `logLevel` 值都是非法的，必须让启动失败。
+其他任何 `logLevel` 值都是非法的，必须让启动失败。另有独立的 `captureFailures: true`
+（默认）：临时记录每个已接入 `/v1/*` POST，结束后在 `failures/` 下保留失败/无法确定
+的捕获，删除无异常且完整的请求。`false` 禁用该模式，但不禁用 debug 在 `captures/` 下
+捕获全部请求的模式。两者共用 `logRetentionDays`；没有总磁盘配额，删除不是安全擦除。
 
 模型/effort 元数据保留在 `info`，原生请求还须标明 API。完成/拒答/截断和缓存用量应与
 HTTP 200 分开报告。不能把有界错误上下文当作逐字节记录。只有独立捕获通道存储原始

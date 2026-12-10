@@ -25,7 +25,7 @@ process.env.CONSOLA_LEVEL = "0"
 const { createServer } = await import("../../src/server")
 const { runtimeState } = await import("../../src/lib/state")
 const { flushLogs, isDebugLogging } = await import("../../src/lib/log")
-const { withTraceObserver } = await import("../../src/lib/request-trace")
+const { withTraceObserver, flushCaptures } = await import("../../src/lib/request-trace")
 const { buildCacheReport } = await import("../../src/lib/cache-report")
 const { readLogs } = await import("../fixtures/logs")
 type RequestTrace = import("../../src/lib/request-trace").RequestTrace
@@ -41,6 +41,7 @@ const golden = JSON.parse(
 ) as Golden
 
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
@@ -57,7 +58,7 @@ const readJsonBody = async (request: IncomingMessage): Promise<{ model?: string;
 // Copilot for one WebSearch turn: the decision pass calls web_search, the search runs on
 // /responses, and the final pass, which carries no tools, answers. Each reply has its own usage,
 // with cached input, so a swapped or dropped count shows in the log and in the cache totals.
-const startMockCopilot = async () => {
+const startMockCopilot = async (terminal = false, searchFailure = false) => {
   const upstreamPaths: Array<string> = []
   const server = createHttpServer(async (request, response) => {
     const upstreamPath = request.url ?? "/"
@@ -98,8 +99,15 @@ const startMockCopilot = async () => {
     }
 
     if (upstreamPath === "/responses") {
+      if (searchFailure) {
+        response.statusCode = 503
+        response.end(JSON.stringify({ error: { message: "PRIVATE_SEARCH_ERROR" } }))
+        return
+      }
+
       response.end(JSON.stringify({
         id: "resp_search",
+        ...(terminal && { status: "completed" }),
         created_at: 1,
         model: body.model,
         output: [
@@ -192,63 +200,108 @@ const normalizedTurnLines = (logText: string, requestId: string): Array<string> 
       }))
 }
 
-test("a capture-off WebSearch turn logs and counts what v0.7.1 did", async () => {
-  runtimeState.thinkEffort = "xhigh"
+for (const captureFailures of [false, undefined]) {
+  test(`a successful WebSearch turn preserves log and cache parity with captureFailures=${captureFailures}`, async () => {
+    runtimeState.thinkEffort = "xhigh"
+    runtimeState.modelRouting = { models: ["gpt-5.5", "claude-opus-4.8"] }
+    const mock = await startMockCopilot(captureFailures === undefined)
+    const started = Date.now()
+    let trace: RequestTrace | undefined
+
+    try {
+      assert.equal(isDebugLogging(), false)
+      const app = createServer({
+        captureFailures,
+        copilotBaseUrl: mock.baseUrl,
+        copilotToken: "test-token",
+        host: "127.0.0.1",
+        port: 0,
+        upstreamTimeoutMs: 180_000,
+        vsCodeVersion: "1.99.3",
+      })
+      const response = await withTraceObserver(
+        (value) => {
+          trace = value
+        },
+        () => app.fetch(new Request("http://localhost/v1/messages", {
+          body: JSON.stringify({
+            max_tokens: 16,
+            messages: [{ role: "user", content: "search the web for copilot docs" }],
+            model: "opus",
+            tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }],
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        })),
+      )
+
+      assert.equal(response.status, 200)
+      assert.match(await response.text(), /"web_search_tool_result"/)
+      assert.ok(trace)
+      await trace.finished
+      await flushLogs()
+
+      assert.equal(trace.diagnosticSnapshot().capture.state, "off")
+      assert.deepEqual(mock.upstreamPaths, ["/chat/completions", "/responses", "/chat/completions"])
+      // The synthetic Responses reply now includes its required terminal status. Pin that one
+      // additional routine field while keeping the historical golden and cache counts unchanged.
+      const expectedLines = golden.lines.map((line) => captureFailures === undefined && line.includes("completion path=/responses")
+        ? line.replace("terminal=unknown", "response_status=completed terminal=true")
+        : line)
+      assert.deepEqual(normalizedTurnLines(await readLogs(), trace.requestId), expectedLines)
+      if (captureFailures === undefined) {
+        assert.ok(trace.captureDirectory)
+        await assert.rejects(fs.stat(trace.captureDirectory), { code: "ENOENT" })
+      }
+
+      // What `cache --json` prints: the summary rows of this home's log, the turn's log only.
+      // The golden holds the fields v0.7.1 printed; the warm fields came later and are checked apart.
+      const rows = await buildCacheReport({ view: "summary", since: new Date(started - 60_000), goal: 95 })
+      const recordedFields = rows.map(({ warmRequests, warmInputTokens, warmCacheReadTokens, warmHitRate, ...recorded }) => recorded)
+      assert.deepEqual(recordedFields, golden.cacheRows)
+
+      // The turn's second chat call came straight after its first, so it is warm.
+      assert.deepEqual(rows.map((row) => [row.model, row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens, row.warmHitRate]), [
+        ["claude-opus-4.8", 1, 1500, 1400, 1400 / 1500],
+        ["gpt-5.5", 0, 0, 0, null],
+      ])
+    } finally {
+      delete runtimeState.thinkEffort
+      delete runtimeState.modelRouting
+      await mock.close()
+      await fs.rm(path.join(home, ".copilot-relay", "logs"), { recursive: true, force: true })
+    }
+  })
+}
+
+test("a swallowed WebSearch failure retains the full successful client turn", async () => {
   runtimeState.modelRouting = { models: ["gpt-5.5", "claude-opus-4.8"] }
-  const mock = await startMockCopilot()
-  const started = Date.now()
+  const mock = await startMockCopilot(true, true)
   let trace: RequestTrace | undefined
-
   try {
-    assert.equal(isDebugLogging(), false)
-    const app = createServer({
-      copilotBaseUrl: mock.baseUrl,
-      copilotToken: "test-token",
-      host: "127.0.0.1",
-      port: 0,
-      upstreamTimeoutMs: 180_000,
-      vsCodeVersion: "1.99.3",
-    })
-    const response = await withTraceObserver(
-      (value) => {
-        trace = value
-      },
-      () => app.fetch(new Request("http://localhost/v1/messages", {
-        body: JSON.stringify({
-          max_tokens: 16,
-          messages: [{ role: "user", content: "search the web for copilot docs" }],
-          model: "opus",
-          tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }],
-        }),
-        headers: { "content-type": "application/json" },
-        method: "POST",
-      })),
-    )
-
+    const response = await withTraceObserver((value) => {
+      trace = value
+    }, () => createServer({
+      copilotBaseUrl: mock.baseUrl, copilotToken: "fixture-token", host: "127.0.0.1", port: 0,
+      upstreamTimeoutMs: 3000, vsCodeVersion: "test",
+    }).fetch(new Request("http://localhost/v1/messages", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "opus", max_tokens: 16, messages: [{ role: "user", content: "Search" }], tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }] }),
+    })))
     assert.equal(response.status, 200)
-    assert.match(await response.text(), /"web_search_tool_result"/)
+    const body = await response.text()
+    assert.match(body, /web_search_tool_result_error/)
     assert.ok(trace)
     await trace.finished
-    await flushLogs()
-
-    assert.equal(trace.diagnosticSnapshot().capture.state, "off")
-    assert.deepEqual(mock.upstreamPaths, ["/chat/completions", "/responses", "/chat/completions"])
-    assert.deepEqual(normalizedTurnLines(await readLogs(), trace.requestId), golden.lines)
-
-    // What `cache --json` prints: the summary rows of this home's log, the turn's log only.
-    // The golden holds the fields v0.7.1 printed; the warm fields came later and are checked apart.
-    const rows = await buildCacheReport({ view: "summary", since: new Date(started - 60_000), goal: 95 })
-    const recordedFields = rows.map(({ warmRequests, warmInputTokens, warmCacheReadTokens, warmHitRate, ...recorded }) => recorded)
-    assert.deepEqual(recordedFields, golden.cacheRows)
-
-    // The turn's second chat call came straight after its first, so it is warm.
-    assert.deepEqual(rows.map((row) => [row.model, row.warmRequests, row.warmInputTokens, row.warmCacheReadTokens, row.warmHitRate]), [
-      ["claude-opus-4.8", 1, 1500, 1400, 1400 / 1500],
-      ["gpt-5.5", 0, 0, 0, null],
-    ])
+    assert.equal(trace.diagnosticSnapshot().capture.state, "complete")
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    const manifest = JSON.parse(await fs.readFile(path.join(trace.captureDirectory!, "meta.json"), "utf8"))
+    assert.ok(manifest.exchanges.some((exchange: { status: number }) => exchange.status === 503))
+    assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "client-response.bin"), "utf8"), body)
   } finally {
-    delete runtimeState.thinkEffort
     delete runtimeState.modelRouting
     await mock.close()
+    await flushCaptures()
+    await flushLogs()
   }
 })

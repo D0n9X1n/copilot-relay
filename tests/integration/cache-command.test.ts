@@ -21,7 +21,10 @@ const { getLogPath, paths } = await import("../../src/lib/paths")
 
 assert.ok(paths.logsDir.startsWith(home), paths.logsDir)
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await fs.rm(home, { recursive: true, force: true })
 })
 

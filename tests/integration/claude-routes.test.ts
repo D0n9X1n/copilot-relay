@@ -25,10 +25,12 @@ process.env.CONSOLA_LEVEL = "0"
 const { createServer } = await import("../../src/server")
 const { runtimeState } = await import("../../src/lib/state")
 const { appVersion } = await import("../../src/lib/version")
+const { flushCaptures } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 type ProxyConfig = import("../../src/lib/config").ProxyConfig
 
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(tempHome, { force: true, recursive: true })
 })
@@ -1734,6 +1736,10 @@ test("POST /v1/messages forwards concurrent requests without waiting for earlier
   const secondRequestArrived = new Promise<void>((resolve) => {
     sawSecondRequest = resolve
   })
+  let sawFirstRequest!: () => void
+  const firstRequestArrived = new Promise<void>((resolve) => {
+    sawFirstRequest = resolve
+  })
   let chatRequestCount = 0
   const server = createHttpServer(async (request, response) => {
     const path = request.url ?? "/"
@@ -1751,6 +1757,7 @@ test("POST /v1/messages forwards concurrent requests without waiting for earlier
     const requestNumber = chatRequestCount
     const payload = body as { model?: string }
     if (requestNumber === 1) {
+      sawFirstRequest()
       await firstResponseCanFinish
     } else if (requestNumber === 2) {
       sawSecondRequest()
@@ -1801,6 +1808,7 @@ test("POST /v1/messages forwards concurrent requests without waiting for earlier
       }))
 
     const firstResponse = makeRequest("first request waits upstream")
+    await withTimeout(firstRequestArrived, 1000, "First request did not reach upstream")
     const secondResponse = makeRequest("second request should still forward", true)
 
     await withTimeout(

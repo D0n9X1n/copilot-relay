@@ -43,7 +43,13 @@ upstreamProxy:
 # Any other value is invalid and stops startup.
 logLevel: info
 
-# Number of days to keep relay logs and settled debug captures.
+# Keep raw failure/indeterminate request and response bodies privately in
+# ~/.copilot-relay/failures/<local-date>/<request-id>. Bodies may contain secrets.
+# Success bodies are temporarily written then deleted, without secure erasure.
+# false disables failure capture, not full debug captures. Only true/false accepted.
+captureFailures: true
+
+# Number of days to keep relay logs and settled captures.
 # Counted in local calendar days: 3 keeps today plus the previous two days.
 # The active log file is copilot-relay.<local-date>.log and rotates at local
 # midnight, which is what makes this setting take effect at all.

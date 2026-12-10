@@ -190,6 +190,7 @@ export async function startRelay(
     config.claudeUpstreamApi = nextConfig.claudeUpstreamApi
     // Admission reads this for every request, so a changed key applies to the next one.
     config.apiKey = nextConfig.apiKey
+    config.captureFailures = nextConfig.captureFailures
     runtimeState.modelRouting = { models: nextConfig.models }
   }
 

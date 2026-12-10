@@ -532,6 +532,8 @@ const withinDeadline = async <T>(promise: Promise<T>, operation: string): Promis
 // Unlike fixture(), this path never writes a manifest or injects a transport:
 // the real HTTP client and debug-level RequestTrace must produce replay's input.
 const captureWithHttpCopilot = async (options: {
+  logLevel?: "info" | "debug"
+  status?: number
   payload?: unknown
   configure?: (config: ProxyConfig, runtime: RuntimeState) => void
   respond: (request: HttpCopilotRequest, response: ServerResponse, attempt: number) => void
@@ -585,7 +587,7 @@ const captureWithHttpCopilot = async (options: {
     // Captures must land under this suite's temporary home, never the developer's.
     assert.equal(paths.appDir, path.join(home, ".copilot-relay"))
     const payload = JSON.stringify(options.payload ?? clientPayload)
-    setLogLevel("debug")
+    setLogLevel(options.logLevel ?? "debug")
 
     const recorded = await withinDeadline(withoutLogging(() => withRuntimeState(runtime, async () => {
       const response = await createServer(config).fetch(new Request("http://127.0.0.1/v1/messages", {
@@ -607,12 +609,12 @@ const captureWithHttpCopilot = async (options: {
     await withinDeadline(flushCaptures(), "Capture flush")
 
     assert.equal(handlerError, undefined, "Mock Copilot request failed")
-    assert.equal(recorded.status, 200)
+    assert.equal(recorded.status, options.status ?? 200)
     assert.ok(recorded.requestId)
     assert.match(recorded.requestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
 
     // Captures are filed under captures/<date>/<request ID>; search every date rather than assume one.
-    const root = path.join(paths.appDir, "captures")
+    const root = path.join(paths.appDir, options.logLevel === "info" ? "failures" : "captures")
     const directories = (await Promise.all((await fs.readdir(root, { withFileTypes: true }))
       .filter((date) => date.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(date.name))
       .map(async (date) => {
@@ -736,7 +738,7 @@ const assertRealCaptureReplaysOffline = async (
   assert.ok(!/PRIVATE_|fake-capture-token|NETWORK_OR_AUTH_FORBIDDEN/.test(result.output), "CLI exposed capture content or attempted network/auth")
   assert.equal(result.code, 0, result.output)
   assert.match(result.output, /^Replay · POST \/v1\/messages\r?\n\r?\n {2}(?:✓|ok) MATCH /)
-  assert.ok(result.output.includes(`status 200 · outcome ${outcome}`))
+  assert.ok(result.output.includes(`status ${capture.status} · outcome ${outcome}`))
   // Every recorded upstream route has its own row, in order.
   const routes = [...result.output.matchAll(/^ {2}\d+ {2}(\/\S+)/gm)].map((match) => match[1])
   assert.deepEqual(routes, capture.manifest.exchanges.map((exchange) => exchange.path), "CLI must report recorded upstream routes")
@@ -1085,3 +1087,22 @@ test("real debug capture replays lazy catalog discovery before the bounded chat 
 
   await assertRealCaptureReplaysOffline(t, capture)
 })
+
+for (const kind of ["refusal", "error"] as const) {
+  test(`info failure capture from real local HTTP ${kind} replays offline`, async (t) => {
+    const capture = await captureWithHttpCopilot({
+      logLevel: "info",
+      status: kind === "error" ? 500 : 200,
+      respond: (_request, response) => {
+        response.setHeader("content-type", "application/json")
+        if (kind === "error") {
+          response.statusCode = 500
+          response.end(JSON.stringify({ error: { message: "PRIVATE_ERROR" } }))
+        } else {
+          response.end(JSON.stringify({ ...chatResponse(), choices: [{ index: 0, message: { role: "assistant", content: "PRIVATE_REFUSAL" }, finish_reason: "content_filter" }] }))
+        }
+      },
+    })
+    await assertRealCaptureReplaysOffline(t, capture, kind === "error" ? "unreported" : "refusal")
+  })
+}
