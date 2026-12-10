@@ -74,15 +74,16 @@ Copilot's input limit; it only bounds a `model_context_window` you set in
 Both come from files copied from `openai/codex` at `rust-v0.164.0`, under its
 Apache-2.0 license, in the package's `vendor/codex/`.
 
-How the relay serves each model:
+How the relay serves each model (exact selected IDs only; case, surrounding whitespace and `[1m]` normalize spelling, not identity). This intentionally removes implicit aliases and default remapping. Update client requests or the selected list; setup does not silently fix background model requests. The Responses error envelope is `{error:{message,type:"invalid_request_error",code}}`, including before SSE opens.
 
 | Requested model | Sent to Copilot |
 | --- | --- |
-| a GPT ID Copilot lists with `/responses` | `/responses`, forwarded |
-| a `claude-*` ID Copilot lists with `/v1/messages` | `/v1/messages`, translated; see "Claude models" |
-| an ID the catalog does not list, such as Codex's internal `codex-auto-review` | the default in `models` |
-| an unknown `claude-*` ID with no recognized family match | refused with HTTP 400 `relay_unsupported_model` |
-| a listed ID without a usable endpoint | refused with HTTP 400 `relay_unsupported_endpoint` |
+| a selected GPT ID Copilot lists with `/responses` | `/responses`, forwarded |
+| a selected `claude-*` ID Copilot lists with `/v1/messages` | `/v1/messages`, translated; see "Claude models" |
+| an unselected ID, including catalog-only IDs, family aliases and `codex-auto-review` | refused before discovery with HTTP 400 `relay_model_not_allowed`; no fallback |
+| a missing, null, non-string or empty model | refused with HTTP 400 `missing_model` |
+| a selected Claude ID absent from the discovered catalog, or a retired desktop route | refused with HTTP 400 `relay_unsupported_model` |
+| a selected ID without a usable endpoint | refused with HTTP 400 `relay_unsupported_endpoint` |
 
 ## What the relay changes for GPT models
 
@@ -160,8 +161,11 @@ request is often logged with `body=cancelled` next to
 - HTTP and SSE only: no WebSockets, and no `/responses/compact`. Codex compacts
   long conversations itself with ordinary requests.
 - `upstreamTimeoutSeconds` caps each request, including a long streamed answer.
-- With `logLevel: debug` a Codex request is captured like any other, but
-  `copilot-relay replay` accepts only Messages and count-tokens captures.
+- Default `captureFailures: true` retains failed/indeterminate Codex requests;
+  `logLevel: debug` retains all admitted captures. Bodies are unredacted, including
+  temporary recordings; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
+  `copilot-relay replay` still accepts only Messages/count-tokens: `/v1/responses`
+  captures are inspection-only and report `MALFORMED`.
 - The relay was checked with Codex CLI 0.164.0 and its app server. Later Codex
   versions can change what they send.
 
@@ -172,7 +176,9 @@ request is often logged with `body=cancelled` next to
 | Codex shows its own models or asks you to sign in | Check the result of `copilot-relay setup codex-cli`, `$CODEX_HOME`, and whether Codex has been reopened. |
 | Setup refused to edit | `config.toml` defines `copilot-relay` or `model_providers` with dotted keys or an inline table, is not valid TOML, or holds something the edit would change; the line says which. Fix it, or set up Codex by hand. |
 | HTTP 401 | The relay has an `apiKey` and the request lacks it; reapply Codex setup and reopen the client. |
-| HTTP 400 `relay_unsupported_model` | An unknown Claude identity without a family match, or a retired synthetic desktop route. |
+| HTTP 400 `relay_model_not_allowed` | The requested exact ID is not in `models`; internal/background names have no exception. |
+| HTTP 400 `missing_model` | Supply a nonempty string model. |
+| HTTP 400 `relay_unsupported_model` | A selected Claude ID absent from discovery, or a retired synthetic desktop route. |
 | HTTP 400 `relay_unsupported_endpoint` | The model has no usable endpoint on Copilot; check `copilot-relay models`. |
 | HTTP 400 `unsupported_value` from Copilot | Codex sent a field Copilot rejects that the relay does not yet change. The log line before it names the request. |
 | HTTP 415 | The request was not sent as `application/json`. |

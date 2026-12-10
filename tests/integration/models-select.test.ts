@@ -439,6 +439,9 @@ test("real terminal selection filters, reviews, goes back and saves only once", 
     ["Save and apply", "\u001b[B\u001b[B\r"], ["Enter: review", "\r"], ["Save and apply", "\r"],
   ])
   assert.equal(result.code, 0, result.output)
+  assert.match(result.output, /\[x\] #1 \[default\] Twins \(alpha\)/)
+  assert.match(result.output, /\[x\] #2 Twins \(beta\)/)
+  assert.match(result.output, /\[x\] #1 Twins \(beta\)/)
   for (const phrase of ["USER-CODE", "Twins (alpha)", "Cost: 2x", "Context: 200K", "Default: gamma", "Added: gamma", "Removed: alpha", "config.toml", "Terminal restored"]) {
     assert.ok(result.output.includes(phrase), phrase + "\\n" + result.output)
   }
@@ -607,7 +610,7 @@ test("terminal color distinguishes checks from focus throughout selection and re
   assert.equal(styled.code, 0, styled.output)
   assert.doesNotMatch(plain.output, /\u001b\[[\d;]*m/)
   assert.equal(stripVTControlCharacters(styled.output), stripVTControlCharacters(plain.output))
-  assert.match(styled.output, /> \u001b\[32m\[x\] \[default\] Twins \(alpha\)\u001b\[0m/)
+  assert.match(styled.output, /> \u001b\[32m\[x\] #1 \[default\] Twins \(alpha\)\u001b\[0m/)
   assert.match(styled.output, /> \[ \] Gamma/)
   assert.match(styled.output, /\u001b\[1mReview model selection\u001b\[22m/)
   assert.match(styled.output, /\u001b\[33mRemoved: alpha\u001b\[0m/)

@@ -27,6 +27,7 @@ const completeValues: Record<keyof AppConfig, string> = {
   upstreamProxy: "http://proxy-fixture.invalid:3128",
   logLevel: "info",
   logRetentionDays: "7",
+  captureFailures: "true",
   thinkEffort: "high",
   upstreamTimeoutSeconds: "90",
   youngGenerationMiB: "4",

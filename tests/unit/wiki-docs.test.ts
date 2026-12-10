@@ -704,6 +704,19 @@ test("both guides recommend a bounded auto-compact window with explicit limits",
   }
 })
 
+test("both Configuration guides document failure capture defaults, opt-out and runtime roots", () => {
+  for (const language of ["EN", "ZH"]) {
+    const name = `${language}-Configuration.md`
+    const page = readPage(name)
+    assert.match(page, /^captureFailures: true\r?$/m, `${name}: default in the config example`)
+    assert.match(page, /^\| `captureFailures` \|[^\n]*`false`[^\n]*`debug`/m, `${name}: opt-out does not disable debug capture`)
+    assert.match(page, /^- `captureFailures`\r?$/m, `${name}: hot-reloaded key`)
+    for (const root of ["captures", "failures"]) {
+      assert.ok(page.includes(`${root}/<local-date>/<request-id>/`), `${name}: ${root} runtime directory`)
+    }
+  }
+})
+
 test("both troubleshooting guides distinguish probe evidence from private replay", () => {
   for (const name of ["EN-Logging-Troubleshooting.md", "ZH-Logging-Troubleshooting.md"]) {
     const page = readPage(name)

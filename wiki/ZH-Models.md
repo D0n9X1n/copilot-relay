@@ -12,15 +12,19 @@ models:
 
 ## 选择一次，按需应用
 
-`copilot-relay models` 列出上游目录；加上搜索词可按 ID 或显示名称查找。两种操作都不会改变选择。运行 `copilot-relay models select` 用键盘选择并排列模型，或运行 `copilot-relay models select gpt-6.2-astra claude-opus-5.5` 从指定的准确 ID 开始。空格切换选中状态。要把 `[default]` 移到另一个已勾选的模型，将光标移到该行并按 `d`，无需取消原默认项的勾选。在核对界面用 `PgUp` 和 `PgDn` 翻阅客户端详情。确认顺序和默认项后，可以只保存中继配置，也可以将所选列表应用到指定客户端。以后还可用 `copilot-relay setup` 应用已保存的列表；非交互调用请明确指定目标。见[命令](ZH-Commands.md)。
+`copilot-relay models` 列出上游目录；加上搜索词可按 ID 或显示名称查找。两种操作都不会改变选择。运行 `copilot-relay models select` 用键盘选择并排列模型，或运行 `copilot-relay models select gpt-6.2-astra claude-opus-5.5` 从指定的准确 ID 开始。空格切换选中状态。已勾选行显示选择顺序：`#1 [default]`、`#2`、`#3`，依此类推。筛选时保留全局编号；切换选择或提升默认项时立即更新。未勾选行没有编号。移除默认项后，其余行继续编号，但在选定新默认项前不显示 `[default]`。要把 `[default]` 移到另一个已勾选的模型，将光标移到该行并按 `d`，无需取消原默认项的勾选。在核对界面用 `PgUp` 和 `PgDn` 翻阅客户端详情。确认顺序和默认项后，可以只保存中继配置，也可以将所选列表应用到指定客户端。以后还可用 `copilot-relay setup` 应用已保存的列表；非交互调用请明确指定目标。见[命令](ZH-Commands.md)。
 
 **我选了哪些客户端？** 打开完整选择器中的 **Choose clients**，即可核对上次确认的客户端。选择 **Save and apply** 会记住这些选择。`copilot-relay setup codex-cli` 之类的命令只影响点名的目标，不会取消其他客户端的选择。取消操作或选择 **Save only** 都不会改变记住的客户端。运行 `copilot-relay status` 可检查所选客户端的文件，其他客户端会单独列出。
 
-`start` 在监听前对照目录校验每个所选模型，但**只探测默认模型**，不配置客户端。用 `models --deep --model <id>` 单独验证其他模型（消耗 Copilot 用量）。`GET /v1/models` 按配置顺序公布列表；它既不是健康检查，也不是访问控制名单。
+`start` 在监听前对照目录校验每个所选模型，但**只探测默认模型**，不配置客户端。用 `models --deep --model <id>` 单独验证其他模型（消耗 Copilot 用量）。`GET /v1/models` 按配置顺序公布列表；它反映客户端允许列表，但不是健康检查。
 
 ## 哪个模型回答？
 
-对于 Messages 路由，精确匹配的 ID 优先，不区分大小写并忽略 `[1m]`。`opus` 等 Claude 系列别名匹配列表中该系列的第一项；没有匹配项时使用默认模型。其他名称仅仅包含 `opus` 并不算系列别名。端点和 effort 限制仍然适用。Responses 路由有自己的准入规则，见 [Codex](ZH-Codex.md)。
+`models` 是 Messages、token 计数和 Responses 共用的客户端模型允许列表。请求去除首尾空白、忽略大小写并移除所有 `[1m]` 后，必须精确匹配已选 ID。这些只是拼写规范化；上游收到的是目录中的规范大小写。模型缺失、为 null、非字符串、空字符串或未选中时，会在请求触发的目录发现、推理、tokenization 或 SSE 开始之前返回 HTTP 400。没有系列别名、未选版本匹配、仅凭目录准入、默认模型回退或隐式的 `codex-auto-review` 例外。只有列表中确实选了某个裸名称时才接受它；正常配置使用真实目录 ID。端点和 effort 限制仍然适用。Responses 错误见 [Codex](ZH-Codex.md)。
+
+这会有意打破依赖重映射的客户端行为。第一项仍是 setup 和启动探测的默认值，不会替代无效请求。Claude Code 的后台标题、Explore、Haiku 和子代理请求也必须使用明确选中的 ID，否则返回 HTTP 400。Setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请自行对齐客户端请求的 ID 或中继的 `models` 列表；中继不会悄悄修改 setup 或环境设置。
+
+操作者明确配置的 `webSearchBackend` 独立于客户端允许列表。内部深度探测会临时选择目标 ID，结束后恢复原列表；客户端无法借此绕过校验。
 
 ## 1M context
 

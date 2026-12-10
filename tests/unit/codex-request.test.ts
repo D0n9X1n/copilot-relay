@@ -41,6 +41,8 @@ const errorCode = async (pending: Promise<unknown> | (() => unknown)): Promise<s
 
 test.afterEach(() => {
   delete runtimeState.modelRouting
+  delete runtimeState.modelCatalog
+  delete runtimeState.upstreamBaseUrl
 })
 
 test("parseCodexPayload accepts a model with string or array input and refuses anything else", async () => {
@@ -48,7 +50,10 @@ test("parseCodexPayload accepts a model with string or array input and refuses a
   assert.equal(parseCodexPayload('{"model":"gpt-6-astra","input":[]}').model, "gpt-6-astra")
   assert.equal(await errorCode(() => parseCodexPayload("{")), "invalid_json")
   assert.equal(await errorCode(() => parseCodexPayload('{"input":"hi"}')), "missing_model")
-  assert.equal(await errorCode(() => parseCodexPayload('{"model":" ","input":"hi"}')), "missing_model")
+  for (const model of [null, 42, {}, [], "", "  "]) {
+    assert.equal(await errorCode(() => parseCodexPayload(JSON.stringify({ model, input: "hi" }))), "missing_model")
+  }
+
   assert.equal(await errorCode(() => parseCodexPayload('{"model":"gpt-6-astra"}')), "missing_input")
 })
 
@@ -162,7 +167,19 @@ test("includesImage finds images in messages and in tool output", () => {
   assert.equal(includesImage("input_image"), false)
 })
 
+test("Responses admission rejects unselected models with and without a catalog", async () => {
+  runtimeState.modelRouting = { models: ["gpt-selected", "claude-opus-5.5"] }
+  for (const modelCatalog of [undefined, configWith([["catalog-only", {}]]).modelCatalog]) {
+    const config = { ...configWith([]), modelCatalog }
+    pinCopilotModelCatalog(config)
+    for (const model of ["unknown", "catalog-only", "opus", "sonnet", "haiku", "claude-opus-4.8", "default", "codex-auto-review", undefined, null, 42, {}, [], "", "  "]) {
+      assert.equal(await errorCode(resolveCodexModel(config, model)), "relay_model_not_allowed")
+    }
+  }
+})
+
 test("resolveCodexModel sends a listed GPT model as named to /responses", async () => {
+  runtimeState.modelRouting = { models: ["gpt-6-astra"] }
   const config = configWith([["gpt-6-astra", { supportedEndpoints: ["/responses"], type: "chat" }]])
 
   assert.deepEqual(await resolveCodexModel(config, "gpt-6-astra"), { model: "gpt-6-astra", api: "responses" })
@@ -174,12 +191,12 @@ test("resolveCodexModel sends a listed Claude model with /v1/messages to the Mes
   assert.deepEqual(await resolveCodexModel(config, "claude-opus-5.5"), { model: "claude-opus-5.5", api: "messages" })
 })
 
-test("Codex chooses the protocol from the resolved model, including its default and family aliases", async () => {
+test("Codex chooses the protocol only from the selected exact model", async () => {
   const config = configWith([["Claude-Sonnet-5", { supportedEndpoints: ["/v1/messages"] }]])
   pinCopilotModelCatalog(config)
   runtimeState.modelRouting = { models: ["claude-sonnet-5"] }
 
-  for (const requested of ["codex-auto-review", "sonnet", "claude-sonnet-4-5", "CLAUDE-SONNET-5[1m]"]) {
+  for (const requested of ["claude-sonnet-5", "  CLAUDE-SONNET-5[1m][1M]  "]) {
     assert.deepEqual(await resolveCodexModel(config, requested), { model: "Claude-Sonnet-5", api: "messages" })
   }
 })
@@ -192,19 +209,21 @@ test("resolveCodexModel refuses unlisted Claude models and models without a usab
   ])
   // A pinned catalog is not refreshed, so the unlisted name is decided without a network call.
   pinCopilotModelCatalog(config)
-  runtimeState.modelRouting = { models: ["gpt-4o"] }
+  runtimeState.modelRouting = { models: ["gpt-4o", "claude-haiku-4.5", "text-embedding-3-small", "claude-unknown-9"] }
 
-  assert.equal(await errorCode(resolveCodexModel(config, "claude-opus-9")), "relay_unsupported_model")
+  assert.equal(await errorCode(resolveCodexModel(config, "claude-opus-9")), "relay_model_not_allowed")
   assert.equal(await errorCode(resolveCodexModel(config, "claude-unknown-9")), "relay_unsupported_model")
   assert.equal(await errorCode(resolveCodexModel(config, "claude-haiku-4.5")), "relay_unsupported_endpoint")
   assert.equal(await errorCode(resolveCodexModel(config, "gpt-4o")), "relay_unsupported_endpoint")
   assert.equal(await errorCode(resolveCodexModel(config, "text-embedding-3-small")), "relay_unsupported_endpoint")
 })
 
-test("resolveCodexModel forwards any non-Claude model when no catalog describes the upstream", async () => {
+test("resolveCodexModel permits only selected non-Claude IDs without a catalog", async () => {
   const config: ProxyConfig = { ...configWith([]), modelCatalog: undefined }
 
-  for (const id of ["gpt-9-future", "opus"]) {
+  runtimeState.modelRouting = { models: ["gpt-9-future"] }
+  assert.equal(await errorCode(resolveCodexModel(config, "opus")), "relay_model_not_allowed")
+  for (const id of ["gpt-9-future"]) {
     assert.deepEqual(await resolveCodexModel(config, id), { model: id, api: "responses" })
   }
 })

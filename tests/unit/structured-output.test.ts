@@ -12,7 +12,7 @@ const schema = {
 }
 
 const request = (format?: unknown) => ({
-  model: "gpt-4o-mini",
+  model: "gpt-6.2-astra",
   max_tokens: 64,
   messages: [{ role: "user" as const, content: "Is the sky blue on a clear day?" }],
   ...(format !== undefined && { output_config: { format } }),

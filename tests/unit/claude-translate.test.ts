@@ -78,7 +78,7 @@ test("normalizes final assistant prefill before sending upstream", () => {
       { role: "user", content: "hello" },
       { role: "assistant", content: "partial answer  \n" },
     ],
-    model: "claude-opus-4.8",
+    model: "claude-opus-5.5",
   })
 
   assert.equal(payload.messages.at(-2)?.role, "assistant")
@@ -96,7 +96,7 @@ test("keeps non-final assistant history unchanged", () => {
       { role: "assistant", content: "historical answer  " },
       { role: "user", content: "continue" },
     ],
-    model: "claude-opus-4.8",
+    model: "claude-opus-5.5",
   })
 
   assert.equal(payload.messages[1]?.role, "assistant")
@@ -113,7 +113,7 @@ test("drops empty final assistant prefill", () => {
       { role: "user", content: "hello" },
       { role: "assistant", content: "   \n" },
     ],
-    model: "claude-opus-4.8",
+    model: "claude-opus-5.5",
   })
 
   assert.equal(payload.messages.length, 1)
@@ -159,7 +159,7 @@ test("drops synthesized web-search blocks from replayed assistant history", () =
       },
       { role: "user", content: "now write that to a file" },
     ],
-    model: "claude-opus-4.8",
+    model: "claude-opus-5.5",
   })
 
   const serialized = JSON.stringify(payload.messages)
@@ -242,7 +242,7 @@ test("translateToOpenAI sends the admitted model instead of routing the payload'
   runtimeState.modelRouting = { models: ["gpt-6.2-astra", "claude-opus-5.5"] }
   try {
     const payload = translateToOpenAI(
-      { model: "opus", max_tokens: 16, messages: [{ role: "user", content: "hi" }] },
+      { model: "claude-opus-5.5", max_tokens: 16, messages: [{ role: "user", content: "hi" }] },
       undefined,
       undefined,
       { upstreamModel: "gpt-6.2-astra" },

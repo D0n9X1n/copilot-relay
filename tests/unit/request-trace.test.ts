@@ -460,7 +460,7 @@ for (const native of [false, true]) {
     }).fetch(new Request("http://localhost/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "opus", max_tokens: 16, messages: [{ role: "user", content: "Hi" }] }),
+      body: JSON.stringify({ model: "claude-opus-5.5", max_tokens: 16, messages: [{ role: "user", content: "Hi" }] }),
     })))
     assert.equal(response.status, 400)
     await response.text()
@@ -559,4 +559,418 @@ test("a capturing trace writes the model catalog it started with to its metadata
   assert.equal(Object.hasOwn(meta.runtime, "modelRouting"), false)
   assert.deepEqual(meta.runtime.models, [...traceCatalog.models.entries()])
   assert.equal(meta.runtime.catalogCurrent, true)
+})
+
+let failureSequence = 0
+const failureTrace = async (route = "/v1/messages", body: string | null = '{"prompt":"PRIVATE_BODY"}') => {
+  const request = new Request(`http://localhost${route}`, {
+    method: "POST",
+    headers: { authorization: "Bearer PRIVATE_CLIENT", "content-type": "application/json" },
+    body,
+  })
+  const trace = await RequestTrace.create(
+    `30000000-0000-4000-8000-${String(++failureSequence).padStart(12, "0")}`,
+    request, config, {}, "failures",
+  )
+  assert.equal(await trace.captureRequest(request).text(), body ?? "")
+  return trace
+}
+
+for (const [name, payload, retained, route] of [
+  ["normal stop", { stop_reason: "end_turn" }, false],
+  ["token stop", { stop_reason: "max_tokens" }, false],
+  ["chat token stop", { choices: [{ finish_reason: "length" }] }, false],
+  ["Responses token stop", { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }, false, "/v1/responses"],
+  ["count tokens", { input_tokens: 12 }, false, "/v1/messages/count_tokens"],
+  ["refusal", { stop_reason: "refusal" }, true],
+  ["content filter", { choices: [{ finish_reason: "content_filter" }] }, true],
+  ["Responses refusal content", { status: "completed", output: [{ content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL" }] }] }, true, "/v1/responses"],
+  ["Responses failed", { status: "failed" }, true, "/v1/responses"],
+  ["Responses cancelled", { status: "cancelled" }, true, "/v1/responses"],
+  ["Responses unknown incomplete", { status: "incomplete" }, true, "/v1/responses"],
+  ["native search unavailable", { stop_reason: "end_turn", content: [{ type: "web_search_tool_result", content: { type: "web_search_tool_result_error", error_code: "unavailable" } }] }, true],
+  ["missing terminal", { content: [] }, true],
+  ["unknown terminal", { stop_reason: "unknown" }, true],
+  ["large JSON", { stop_reason: "end_turn", content: "x".repeat(2 * 1024 * 1024) }, true],
+] as const) {
+  test(`failure-only capture ${retained ? "retains" : "deletes"} ${name}`, async () => {
+    const trace = await failureTrace(route)
+    const directory = trace.captureDirectory!
+    trace.handlerSettled()
+    const body = JSON.stringify(payload)
+    assert.equal(await trace.captureResponse(Response.json(payload)).text(), body)
+    await trace.finished
+    if (retained) {
+      assert.equal(path.basename(path.dirname(path.dirname(directory))), "failures")
+      const meta = JSON.parse(await fs.readFile(path.join(directory, "meta.json"), "utf8"))
+      assert.equal(meta.captureState, "complete")
+      assert.equal(await fs.readFile(path.join(directory, "client-response.bin"), "utf8"), body)
+      assert.doesNotMatch(JSON.stringify(meta), /PRIVATE_CLIENT|PRIVATE_CREDENTIAL|authorization/)
+    } else {
+      await assert.rejects(fs.stat(directory), { code: "ENOENT" })
+      assert.equal(trace.diagnosticSnapshot().capture.state, "off")
+    }
+  })
+}
+
+for (const [name, first] of [
+  ["SSE error", { type: "error", error: { type: "api_error" } }],
+  ["Responses refusal delta", { type: "response.refusal.delta", delta: "PRIVATE_REFUSAL" }],
+  ["Responses refusal done", { type: "response.refusal.done", refusal: "PRIVATE_REFUSAL" }],
+  ["Responses refusal part", { type: "response.content_part.done", part: { type: "refusal", refusal: "PRIVATE_REFUSAL" } }],
+  ["SSE overflow", { type: "response.output_text.delta", delta: "x".repeat(2 * 1024 * 1024) }],
+] as const) {
+  test(`failure-only capture latches ${name} before a later completion`, async () => {
+    const trace = await failureTrace("/v1/responses")
+    const body = `data: ${JSON.stringify(first)}\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n`
+    await finishTrace(trace, new Response(body, { headers: { "content-type": "text/event-stream" } }))
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "client-response.bin"), "utf8"), body)
+  })
+}
+
+for (const failure of ["handler", "validation", "fetch", "upstream-status", "upstream-refusal", "discarded-retry", "refresh"] as const) {
+  test(`failure-only capture keeps recovered ${failure} evidence`, async () => {
+    const trace = await failureTrace()
+    if (failure === "handler") {
+      trace.handlerSettled(new Error("PRIVATE_HANDLER_ERROR"))
+    } else if (failure === "validation") {
+      trace.recordFailure("local-validation")
+    } else if (failure === "refresh") {
+      await assert.rejects(trace.refresh(async () => {
+        throw new Error("PRIVATE_REFRESH_ERROR")
+      }))
+    } else {
+      await withRequestTrace(trace, async () => {
+        const pending = recordedFetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture" }, async () => {
+          if (failure === "fetch") {
+            throw new Error("PRIVATE_FETCH_ERROR")
+          }
+
+          return Response.json({ status: "completed", ...(failure === "upstream-refusal" && { output: [{ content: [{ type: "refusal" }] }] }) }, { status: failure === "upstream-status" || failure === "discarded-retry" ? 503 : 200 })
+        })
+        if (failure === "fetch") {
+          await assert.rejects(pending)
+        } else {
+          const response = await pending
+          if (failure === "discarded-retry") {
+            const { markDiscardedResponse } = await import("../../src/lib/request-trace")
+            markDiscardedResponse(response)
+          }
+
+          await response.text()
+        }
+      })
+    }
+
+    const meta = await finishTrace(trace)
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    assert.equal(meta.captureState, "complete")
+  })
+}
+
+for (const status of [400, 499, 500]) {
+  test(`failure-only capture retains HTTP ${status}`, async () => {
+    const trace = await failureTrace()
+    const meta = await finishTrace(trace, Response.json({ error: "PRIVATE_ERROR" }, { status }))
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    assert.equal(meta.captureState, "complete")
+    assert.equal(meta.status, status)
+  })
+}
+
+test("failure-only capture retains client cancellation as incomplete", async () => {
+  const trace = await failureTrace()
+  const response = trace.captureResponse(new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode('{"stop_reason":"end_turn"}'))
+  } })))
+  const reader = response.body!.getReader()
+  await reader.read()
+  await reader.cancel()
+  trace.handlerSettled()
+  await trace.finished
+  assert.equal(trace.diagnosticSnapshot().capture.state, "incomplete")
+  assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+  assert.ok(JSON.parse(await fs.readFile(path.join(trace.captureDirectory!, "meta.json"), "utf8")).abort)
+})
+
+for (const change of ["unexpected", "replaced", "symlink", "directory"] as const) {
+  test(`failure-only success deletion preserves ${change} capture data`, { skip: change === "symlink" && process.platform === "win32" }, async (t) => {
+    // Windows refuses a directory rename while it holds an open body file. A bodyless request
+    // leaves only the closed metadata file, so the replacement tests the same identity guard.
+    const trace = await failureTrace("/v1/messages", change === "directory" ? null : undefined)
+    t.after(async () => {
+      trace.handlerSettled()
+      if (!trace.manifest.response) {
+        await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+      }
+
+      await trace.finished
+    })
+    const directory = trace.captureDirectory!
+    const metaFile = path.join(directory, "meta.json")
+    const saved = `${directory}-saved`
+    let protectedFile = path.join(directory, "notes.txt")
+    if (change === "unexpected") {
+      await fs.writeFile(protectedFile, "USER_DATA")
+    } else if (change === "directory") {
+      await fs.rename(directory, saved)
+      await fs.mkdir(directory)
+      protectedFile = path.join(directory, "meta.json")
+      await fs.writeFile(protectedFile, "USER_DATA")
+    } else {
+      const outside = path.join(home, `protected-${change}`)
+      await fs.writeFile(outside, "USER_DATA")
+      await fs.unlink(metaFile)
+      if (change === "symlink") {
+        await fs.symlink(outside, metaFile)
+      } else {
+        await fs.copyFile(outside, metaFile)
+      }
+
+      protectedFile = metaFile
+    }
+
+    trace.handlerSettled()
+    await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+    await trace.finished
+    assert.equal(path.basename(path.dirname(path.dirname(directory))), "failures")
+    assert.equal(await fs.readFile(protectedFile, "utf8"), "USER_DATA")
+    assert.notEqual(trace.diagnosticSnapshot().capture.state, "off")
+  })
+}
+
+test("failure-only finalization stays active until safe deletion finishes", async (t) => {
+  const trace = await failureTrace()
+  const directory = trace.captureDirectory!
+  let release!: () => void
+  let entered!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const deleting = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const unlink = fs.unlink
+  let intercepted = false
+  t.mock.method(fs, "unlink", async (file: PathLike) => {
+    if (String(file).startsWith(`${directory}${path.sep}`) && !intercepted) {
+      intercepted = true
+      entered()
+      await blocked
+    }
+
+    return unlink(file)
+  })
+  trace.handlerSettled()
+  await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+  await Promise.race([deleting, trace.finished])
+  try {
+    assert.equal(intercepted, true, "successful capture must enter safe deletion")
+    let flushed = false
+    const flushing = flushCaptures().then(() => {
+      flushed = true
+    })
+    const future = new Date()
+    future.setDate(future.getDate() + 10)
+    await cleanupCaptures(3, future)
+    assert.equal(flushed, false)
+    assert.ok(await fs.stat(path.join(directory, "meta.json")))
+    release()
+    await flushing
+    await assert.rejects(fs.stat(directory), { code: "ENOENT" })
+  } finally {
+    release()
+    await trace.finished
+  }
+})
+
+test("retention sweeps settled captures in both private roots", async () => {
+  const debug = await seedCapture("2001-01-01", "201", "complete")
+  const failure = await seedCapture("2001-01-01", "202", "complete")
+  const destination = failure.replace(`${path.sep}captures${path.sep}`, `${path.sep}failures${path.sep}`)
+  await fs.mkdir(path.dirname(destination), { recursive: true })
+  await fs.rename(failure, destination)
+  await cleanupCaptures(3)
+  await assert.rejects(fs.stat(debug), { code: "ENOENT" })
+  await assert.rejects(fs.stat(destination), { code: "ENOENT" })
+})
+
+test("failure-only capture retains a large upstream outcome even with a small successful client body", async () => {
+  const trace = await failureTrace()
+  const body = JSON.stringify({ status: "completed", output: [{ content: [{ type: "output_text", text: "x".repeat(2 * 1024 * 1024) }] }] })
+  const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture" }, async () => new Response(body))
+  assert.equal(await response.text(), body)
+  const meta = await finishTrace(trace)
+  assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+  assert.equal(meta.captureState, "complete")
+  assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "upstream-1-response.bin"), "utf8"), body)
+})
+
+test("failure-only capture keeps an oversized outbound request honestly incomplete", async () => {
+  const trace = await failureTrace()
+  const body = "x".repeat(8 * 1024 * 1024 + 1)
+  const response = await trace.fetch({ method: "POST", path: "/v1/messages", headers: {}, upstreamRequestId: "fixture", body }, async () => Response.json({ stop_reason: "end_turn" }))
+  await response.text()
+  const meta = await finishTrace(trace)
+  assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+  assert.equal(meta.captureState, "incomplete")
+  assert.equal(meta.captureError, "capture_queue_limit")
+  assert.equal(meta.exchanges[0].request.bytes, body.length)
+})
+
+for (const state of ["error", "cancelled"] as const) {
+  test(`failure-only capture keeps non-discarded upstream ${state} incomplete`, async () => {
+    const trace = await failureTrace()
+    const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture" }, async () => new Response(new ReadableStream({
+      pull(controller) {
+        if (state === "error") {
+          controller.error(new Error("PRIVATE_STREAM_ERROR"))
+        }
+      },
+    })))
+    if (state === "error") {
+      await assert.rejects(response.text())
+    }
+
+    const meta = await finishTrace(trace)
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    assert.equal(meta.captureState, "incomplete")
+    assert.equal(meta.exchanges[0].response.state, state)
+  })
+}
+
+for (const capture of [true, "failures"] as const) {
+  test(`capture initialization does not consume the owned upstream deadline, mode=${capture}`, async (t) => {
+    await flushLogs()
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const mkdir = fs.mkdir
+    t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+      t.mock.timers.tick(2000)
+      return mkdir(...args)
+    })
+    const trace = await RequestTrace.create(
+      `50000000-0000-4000-8000-${capture === true ? "000000000001" : "000000000002"}`,
+      new Request("http://localhost/v1/messages"), config, {}, capture,
+    )
+    try {
+      assert.equal(trace.upstreamDeadline?.aborted, false)
+      t.mock.timers.tick(config.upstreamTimeoutMs - 1)
+      assert.equal(trace.upstreamDeadline?.aborted, false)
+      t.mock.timers.tick(1)
+      assert.equal(trace.upstreamDeadline?.aborted, true)
+    } finally {
+      trace.handlerSettled()
+      await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+      await trace.finished
+    }
+  })
+}
+
+test("failed capture initialization leaves the owned upstream deadline available", async (t) => {
+  await flushLogs()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { upstreamDeadlineCounts } = await import("../../src/lib/deadline")
+  const before = upstreamDeadlineCounts()
+  const mkdir = fs.mkdir
+  let injected = false
+  t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+    if (!injected) {
+      injected = true
+      t.mock.timers.tick(2000)
+      throw Object.assign(new Error("fixture capture failure"), { code: "EACCES" })
+    }
+
+    return mkdir(...args)
+  })
+  const trace = await RequestTrace.create(
+    "50000000-0000-4000-8000-000000000004", new Request("http://localhost/v1/messages"), config, {}, "failures",
+  )
+  try {
+    assert.equal(trace.manifest.captureError, "capture_initialization_failed")
+    assert.equal(trace.upstreamDeadline?.aborted, false)
+    const armed = upstreamDeadlineCounts()
+    assert.equal(armed.created - before.created, 1)
+    assert.equal(armed.disposed - before.disposed, 0)
+  } finally {
+    trace.handlerSettled()
+    await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+    await trace.finished
+  }
+
+  assert.equal(upstreamDeadlineCounts().disposed - before.disposed, 1)
+})
+
+test("client cancellation during capture setup disposes the owned deadline", async (t) => {
+  const { upstreamDeadlineCounts } = await import("../../src/lib/deadline")
+  const before = upstreamDeadlineCounts()
+  const controller = new AbortController()
+  const mkdir = fs.mkdir
+  t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+    controller.abort()
+    return mkdir(...args)
+  })
+  const trace = await RequestTrace.create(
+    "50000000-0000-4000-8000-000000000005", new Request("http://localhost/v1/messages", { signal: controller.signal }), config, {}, "failures",
+  )
+  try {
+    assert.equal(trace.signal.aborted, true)
+    const after = upstreamDeadlineCounts()
+    assert.equal(after.created - before.created, 1)
+    assert.equal(after.disposed - before.disposed, 1)
+  } finally {
+    trace.handlerSettled()
+    await trace.finished
+  }
+})
+
+test("capture initialization preserves caller-owned deadline expiration", async (t) => {
+  await flushLogs()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { createUpstreamDeadline } = await import("../../src/lib/deadline")
+  const deadline = createUpstreamDeadline(1000)
+  const mkdir = fs.mkdir
+  t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+    t.mock.timers.tick(2000)
+    return mkdir(...args)
+  })
+  const trace = await RequestTrace.create(
+    "50000000-0000-4000-8000-000000000003", new Request("http://localhost/v1/messages"), config, {}, "failures", deadline.signal,
+  )
+  try {
+    assert.equal(trace.upstreamDeadline, deadline.signal)
+    assert.equal(trace.upstreamDeadline.aborted, true)
+  } finally {
+    trace.handlerSettled()
+    await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+    await trace.finished
+    deadline.dispose()
+  }
+})
+
+test("an interrupted success deletion never publishes a complete partial recording", async (t) => {
+  const trace = await failureTrace()
+  const directory = trace.captureDirectory!
+  const unlink = fs.unlink
+  let removed = 0
+  t.mock.method(fs, "unlink", async (file: PathLike) => {
+    if (String(file).startsWith(`${directory}${path.sep}`)) {
+      if (removed > 0) {
+        throw Object.assign(new Error("fixture deletion interruption"), { code: "EACCES" })
+      }
+
+      removed++
+    }
+
+    return unlink(file)
+  })
+  trace.handlerSettled()
+  assert.equal(await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text(), '{"stop_reason":"end_turn"}')
+  await trace.finished
+  assert.equal(removed, 1)
+  assert.equal(trace.diagnosticSnapshot().capture.state, "incomplete")
+  const manifest = JSON.parse(await fs.readFile(path.join(directory, "meta.json"), "utf8"))
+  assert.notEqual(manifest.captureState, "complete")
+  const { replayCapture } = await import("../../src/replay")
+  assert.equal((await replayCapture(trace.requestId)).verdict, "INCOMPLETE")
 })

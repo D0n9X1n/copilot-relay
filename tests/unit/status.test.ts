@@ -59,6 +59,7 @@ relayListener.fetch = async () => {
 // AppConfig -> StatusConfig mapping rather than a hand-written parallel shape.
 const baseConfig = toStatusConfig({
   apiKey: "",
+  captureFailures: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
   models: ["gpt-5.6-sol", "claude-opus-5"],
   host: "127.0.0.1",
@@ -800,7 +801,7 @@ test("keeps the --json config key set stable when optional keys are unset", () =
     config: Record<string, unknown>
   }
 
-  assert.equal(Object.keys(parsed.config).length, 13)
+  assert.equal(Object.keys(parsed.config).length, 14)
   assert.ok("webSearchBackend" in parsed.config)
   assert.equal(parsed.config.webSearchBackend, null)
   assert.ok("upstreamProxy" in parsed.config)
@@ -815,6 +816,7 @@ test("keeps the --json config key set stable when optional keys are unset", () =
 test("passes config values through unchanged except unset optional keys", () => {
   const appConfig = {
     apiKey: "",
+    captureFailures: true,
     copilotBaseUrl: "https://example.invalid",
     models: ["gpt-x", "opus-x"],
     host: "0.0.0.0",
@@ -842,6 +844,7 @@ test("passes config values through unchanged except unset optional keys", () => 
 // below. This is a working custom-gateway shape: it is used as `${base}/models`.
 const secretUrlConfig = {
   apiKey: "",
+  captureFailures: true,
   copilotBaseUrl:
     "https://gateway.example/tenant/PATH_SENTINEL?key=QUERY_SENTINEL#FRAG_SENTINEL",
   models: ["gpt-5.6-sol", "claude-opus-5"],
@@ -905,7 +908,7 @@ test("hides copilot base url path, query and fragment in --json output", () => {
 
   const parsed = JSON.parse(serialized) as { config: Record<string, unknown> }
   // Key set and count must not shift just because one value is now redacted.
-  assert.equal(Object.keys(parsed.config).length, 13)
+  assert.equal(Object.keys(parsed.config).length, 14)
   assert.ok(String(parsed.config.copilotBaseUrl).includes("https://gateway.example"))
 })
 

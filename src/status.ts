@@ -210,6 +210,7 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   webSearchBackend: 10,
   models: 11,
   claudeUpstreamApi: 12,
+  captureFailures: 13,
 }
 
 const configRowKeys = (

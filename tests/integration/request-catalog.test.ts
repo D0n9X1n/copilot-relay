@@ -21,6 +21,7 @@ const { createServer, startServer } = await import("../../src/server")
 const { modelNormalizations, normalizeClaudeModelId, routeModelId, resolveReasoningEffort } = await import("../../src/lib/models")
 const { RequestTrace, withRecordedTransport, withRequestTrace, withTraceObserver } = await import("../../src/lib/request-trace")
 const { runtimeState, snapshotRuntimeState, withRuntimeState } = await import("../../src/lib/state")
+const { flushCaptures } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 
 const providerA = "https://catalog-a.invalid"
@@ -33,11 +34,16 @@ const configFor = (copilotBaseUrl: string): ProxyConfig => ({
 })
 
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
 
 // runtimeState is process-wide: clear what a test may set so the next one starts clean.
+test.beforeEach(() => {
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
+})
+
 test.afterEach(() => {
   delete runtimeState.modelCatalog
   delete runtimeState.upstreamBaseUrl
@@ -193,7 +199,7 @@ test("first auto request after provider reload discovers native support before v
   runtimeState.upstreamBaseUrl = providerB
 
   const requests: Array<{ path: string; body: Record<string, unknown> }> = []
-  const payload = { model: "opus", max_tokens: 256, messages: [{ role: "user", content: "hello" }] }
+  const payload = { model: nativeModel, max_tokens: 256, messages: [{ role: "user", content: "hello" }] }
   const post = (body: unknown, route = "/v1/messages") => app.fetch(new Request(`http://127.0.0.1${route}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -269,11 +275,11 @@ test("first auto request after provider reload discovers native support before v
   })
 })
 
-test("an exact Claude ID discovered on provider change gets native validation, not fallback validation", async () => {
+test("a selected new Claude ID discovered on provider change gets native validation", async () => {
   const root = configFor(providerB)
   root.claudeUpstreamApi = "messages"
   root.modelCatalog = { baseUrl: providerA, models: new Map() }
-  runtimeState.modelRouting = { models: ["gpt-default"] }
+  runtimeState.modelRouting = { models: ["gpt-default", "claude-sonnet-new"] }
   const id = "claude-sonnet-new"
   const paths: string[] = []
   await withRecordedTransport({
@@ -299,12 +305,12 @@ test("an exact Claude ID discovered on provider change gets native validation, n
   })
 })
 
-test("a model the refreshed catalog lists reaches its exact ID instead of the default", async () => {
+test("a selected new model discovers its exact catalog ID before inference", async () => {
   const root = configFor(providerB)
   const stale = () => ({ baseUrl: providerA, models: new Map() })
   root.modelCatalog = stale()
   runtimeState.modelCatalog = root.modelCatalog
-  runtimeState.modelRouting = { models: [model, "claude-opus-5.5"] }
+  runtimeState.modelRouting = { models: [model, "claude-opus-5.5", "grok-4.7"] }
   runtimeState.upstreamBaseUrl = providerB
   const app = createServer(root)
   // Each entry is a picker-enabled chat model with a vendor, so a newest-per-vendor selection would
@@ -432,12 +438,12 @@ test("late provider A discovery updates its admitted request without overwriting
     assert.equal(root.upstreamTimeoutMs, 9000)
     assert.equal(root.claudeUpstreamApi, "chat-completions")
     await withRuntimeState(runtimeA, async () => {
-      assert.equal(routeModelId("opus"), "claude-opus-before")
+      assert.equal(routeModelId("claude-opus-before"), "claude-opus-before")
       assert.equal(resolveReasoningEffort(), "low")
       assert.equal(await boundModelOutputTokens(admittedA, model, 256), aLimits.max_output_tokens)
     })
 
-    assert.equal(routeModelId("opus"), "claude-opus-after")
+    assert.equal(routeModelId("claude-opus-after"), "claude-opus-after")
     assert.equal(resolveReasoningEffort(), "max")
   } finally {
     release.resolve()
@@ -561,7 +567,7 @@ test("a refreshed catalog's spelling of the chosen model reaches the native requ
     const post = () => app.fetch(new Request("http://127.0.0.1/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "opus", max_tokens: 64, messages: [{ role: "user", content: "hello" }] }),
+      body: JSON.stringify({ model: "claude-opus-5.5-lab", max_tokens: 64, messages: [{ role: "user", content: "hello" }] }),
     }))
     const response = await post()
 

@@ -21,6 +21,7 @@ export interface ProxyConfig {
   // The inbound key clients must present; empty or absent disables the check. Admission reads it
   // from the live config on every request, so a hot reload applies to the next one.
   apiKey?: string
+  captureFailures?: boolean
   // When a request snapshot was admitted, in epoch milliseconds. Catalog freshness is judged at
   // this instant rather than whenever a later pass asks, so one request decides it once, and a
   // replay that sets it reproduces the decision.
@@ -88,4 +89,5 @@ export const readProxyConfig = (config: AppConfig): ProxyConfig => ({
   webSearchBackend: config.webSearchBackend,
   claudeUpstreamApi: config.claudeUpstreamApi,
   apiKey: config.apiKey,
+  captureFailures: config.captureFailures,
 })

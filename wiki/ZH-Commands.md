@@ -1,5 +1,7 @@
 # 命令
 
+[English](EN-Commands.md)
+
 `copilot-relay` 是一个带多个命令的可执行文件。本页列出每个命令做什么、有哪些选项、读写和联系
 什么，以及如何退出。设置保存在 `~/.copilot-relay/config.yaml`，见[配置说明](ZH-Configuration.md)。
 
@@ -40,7 +42,7 @@ copilot-relay models --help
 | `usage` | 显示 Copilot 套餐与配额 | GitHub |
 | `cache` | 从本地日志报告 prompt 缓存命中率 | 无 |
 | `logs` | 从最后十行起跟踪当天的本地日志文件 | 无 |
-| `replay` | 离线重放 debug 捕获 | 无 |
+| `replay` | 离线重放保留的失败捕获或 debug 捕获 | 无 |
 | `completion` | 打印 shell 补全脚本 | 无 |
 
 `auth`、`stop`、`status`、普通 `models`、`cache`、`usage` 和 `completion --models` 可以读取 `config.yaml`，但不改写它。遇到支持的旧格式时，它们只在内存中按新格式解读。`logs`、`replay` 和 `completion <SHELL>` 不读此文件。
@@ -69,10 +71,15 @@ copilot-relay start
 
 运行期间，它会应用 `config.yaml` 的变更，但[配置说明](ZH-Configuration.md)中“热重载与重启”
 一节列为需要重启的键除外。设置了 `upstreamProxy` 时，它对 GitHub 和 Copilot 的请求都经过该
-代理。它把日志写到 `~/.copilot-relay/logs/`，并对日志和 debug 捕获应用 `logRetentionDays`。
+代理。它把日志写到 `~/.copilot-relay/logs/`，并对日志及两个捕获目录应用 `logRetentionDays`。
+默认的 `captureFailures: true` 将已接入的 `/v1/*` POST 临时记录在
+`~/.copilot-relay/failures/<local-date>/<request-id>/`，结束后删除无异常且完整的请求，
+保留失败/无法确定的结果。`false` 禁用此模式，但不会禁用 debug 在 `captures/` 下记录
+全部请求的模式。捕获策略变更对新请求生效。正文不脱敏，删除不是安全擦除，且没有总磁盘配额；
+见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 收到 `SIGINT` 或 `SIGTERM` 时，它停止接受连接，立即关闭空闲连接，两秒后关闭其余连接，然后删除
-pid 文件。
+pid 文件，并在退出前等待捕获/日志写入完成。
 
 启动失败时以 `1` 退出，例如端口已被占用。收到信号后以 `0` 退出；关闭服务失败时以 `1` 退出。
 
@@ -268,6 +275,12 @@ Copilot chat models · 4 of 6
 `--deep --model <id>` 测试。它像 `start` 一样加载 `config.yaml` 并登录；加 `--deep` 时，设备码提示
 输出到 stderr。
 
+`models --deep` 使用相同的捕获策略：默认的 `captureFailures: true` 即使在 `info` 下
+也可保留失败/无法确定结果的探测，无须启用 debug。`--details` 仅为完整且保留的捕获
+提供离线重放命令；`capture=off` 也可能表示无异常请求已删除，而不只是捕获关闭。
+命令在探测前按配置的 `logRetentionDays` 初始化捕获清理，退出前等待捕获写入完成。
+这些捕获不会增加上游调用或重试。
+
 | 退出码 | 含义 |
 | --- | --- |
 | `0` | 打印了列表、搜索有匹配，或 `--deep` 检查的每个条目都通过。 |
@@ -282,7 +295,7 @@ Copilot chat models · 4 of 6
 
 `[IDS]` 是准确的目录 ID，默认项在首位。没有终端时至少提供一个：`copilot-relay models select gpt-6.2-astra claude-opus-5.5` 替换中继的选择，**不写客户端**。加 `--apply` 会同时应用到支持的客户端，配合 `--details` 可查看应用后的诊断。若只要部分目标，先只保存，再用 `setup` 明确指定目标。选择需要可用的目录；无人值守时还需缓存凭据。ID 不可用或重复时，在写设置前报错。
 
-在终端用上下键移动、空格切换选中状态、`/` 筛选；筛选不会丢弃已选项。`>` 表示键盘焦点，并不等于选中。`[x]` 表示已选（开启样式时为绿色），`[ ]` 表示未选。`[default]` 标记列表首项。将光标移到另一个已勾选的模型并按 `d`，即可将其设为默认，两项均保持勾选。按 Enter 核对顺序、增减项及各客户端的计划；详情超出一屏时，用 `PgUp` 和 `PgDn` 翻页查看。如果移除了原默认项且还有多项可选，先选新默认模型。随后选择 **Save only**（只保存）、**Save and apply**（保存并应用）、**Back**（返回）或 **Choose clients**（选择客户端）。保存前按 Ctrl+C 可取消。setup 使用相同的核对流程。输入、认证、目录或保存冲突错误退出 `1`；保存后有客户端应用或记录写入失败，退出 `2`。重试前请逐个检查结果。
+在终端用上下键移动、空格切换选中状态、`/` 筛选；筛选不会丢弃已选项。`>` 表示键盘焦点，并不等于选中。`[x]` 表示已选（开启样式时为绿色），`[ ]` 表示未选。已勾选行用 `#1`、`#2`、`#3` 等显示选择顺序；筛选时保留这些全局编号。`[default]` 标记已确认的首项。移除默认项后，其余行继续编号，但在选定新默认项前不显示该标记。未勾选行没有编号。将光标移到另一个已勾选的模型并按 `d`，即可将其设为默认，两项均保持勾选。按 Enter 核对顺序、增减项及各客户端的计划；详情超出一屏时，用 `PgUp` 和 `PgDn` 翻页查看。如果移除了原默认项且还有多项可选，先选新默认模型。随后选择 **Save only**（只保存）、**Save and apply**（保存并应用）、**Back**（返回）或 **Choose clients**（选择客户端）。保存前按 Ctrl+C 可取消。setup 使用相同的核对流程。输入、认证、目录或保存冲突错误退出 `1`；保存后有客户端应用或记录写入失败，退出 `2`。重试前请逐个检查结果。
 
 ## `usage`
 
@@ -365,11 +378,17 @@ copilot-relay replay /absolute/path/to/capture-directory
 | --- | --- |
 | `<TARGET>` | 请求 ID 或捕获目录 |
 
-离线地把一份 debug 捕获送入中继当前的请求处理，并把结果与录制内容比较。只有中继在
-`logLevel: debug` 下处理过的请求才有捕获，位于
-`~/.copilot-relay/captures/<local-date>/<request-id>/`。ID 会在这些日期目录中查找，同一个 ID
-出现在两个日期下时会被拒绝；明确给出的目录可以不在 `~/.copilot-relay` 之内。重放不打开 socket，
-不使用真实凭据，不写入 token、配置或新的捕获，也不读取 `config.yaml`。
+离线地把保留的失败捕获或 debug 捕获送入中继当前的请求处理，并把结果与录制内容比较。
+默认的 `captureFailures: true` 在 `~/.copilot-relay/failures/<local-date>/<request-id>/`
+下保留失败/无法确定结果的记录；`logLevel: debug` 在
+`~/.copilot-relay/captures/<local-date>/<request-id>/` 下保留全部已接入捕获。UUID 会在
+两个根目录的日期目录中查找；跨根目录或日期重复的 ID 存在歧义，会被拒绝。明确给出的目录
+可以不在 `~/.copilot-relay` 之内。重放不打开 socket，不使用真实凭据，不写入 token、配置
+或新捕获，不读取 `config.yaml`，也不运行保留期清理。
+
+现有路径允许列表只接受 `/v1/messages` 和 `/v1/messages/count_tokens`。
+`/v1/responses` 及未知路径的捕获只供查看：重放报告 `MALFORMED`，不会重新调用上游。
+部分记录不能产生 `MATCH`；对支持路径的未完成捕获，重放报告 `INCOMPLETE`。
 
 结果用一个标记给出结论及其含义，然后是记录的请求，以及每个上游交换一行：状态、结果和 token 数。`DIFF`
 在表格下按路径和固定原因列出不同的字段，从不引用请求或响应的文本。路径从不截断：太长、无法在 80 列内

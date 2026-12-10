@@ -16,6 +16,7 @@ const gray = (text: string): string => `\u001b[90m${text}\u001b[0m`
 
 const config = toStatusConfig({
   apiKey: "",
+  captureFailures: true,
   copilotBaseUrl: "https://api.githubcopilot.com",
   models: ["gpt-6.2-astra", "claude-opus-5.5"],
   host: "127.0.0.1",

@@ -31,7 +31,8 @@ const transportContext = new AsyncLocalStorage<RecordedTransport>()
 const traceObserver = new AsyncLocalStorage<(trace: RequestTrace) => void>()
 const responseExchanges = new WeakMap<Response, CapturedExchange>()
 const pendingCaptures = new Set<Promise<void>>()
-let captureRetentionDays = 3
+// No implicit sweep before a serving command initializes its configured retention.
+let captureRetentionDays: number | undefined
 let nextCleanupAt = 0
 let pendingCleanup: Promise<void> = Promise.resolve()
 
@@ -224,6 +225,8 @@ class OutcomeObserver {
   private pending = ""
   private overflow = false
   readonly fields: Record<string, unknown> = {}
+  failure = false
+  indeterminate = false
 
   private readonly sse: boolean
   private readonly metadataValue: (value: unknown) => string | undefined
@@ -242,6 +245,7 @@ class OutcomeObserver {
         this.pending += text
       } else {
         this.overflow = true
+        this.indeterminate = true
       }
 
       return
@@ -257,6 +261,7 @@ class OutcomeObserver {
         this.pending += part
       } else {
         this.overflow = true
+        this.indeterminate = true
       }
 
       if (part.endsWith("\n")) {
@@ -271,9 +276,11 @@ class OutcomeObserver {
   }
 
   finish(): void {
-    if (!this.overflow && this.pending) {
-      this.parse(this.sse ? this.pending.replace(/^data:\s*/, "").trim() : this.pending)
+    if (!this.overflow && this.pending && (!this.sse || this.pending.startsWith("data:"))) {
+      this.parse(this.sse ? this.pending.slice(5).trim() : this.pending)
     }
+
+    this.pending = ""
   }
 
   private parse(text: string): void {
@@ -281,10 +288,15 @@ class OutcomeObserver {
     try {
       payload = JSON.parse(text)
     } catch {
+      if (text !== "[DONE]") {
+        this.indeterminate = true
+      }
+
       return
     }
 
     if (!record(payload)) {
+      this.indeterminate = true
       return
     }
 
@@ -332,6 +344,35 @@ class OutcomeObserver {
     if (payload.type === "error" || record(payload.error)) {
       this.fields.error = "upstream_error"
     }
+
+    // Inspect only protocol fields, never text patterns in user/model content. Flags latch even
+    // when a later completion replaces the routine outcome fields.
+    const failedContent = (content: unknown): boolean => {
+      if (!record(content)) {
+        return false
+      }
+
+      return content.type === "refusal"
+        || content.type === "web_search_tool_result_error"
+        || content.type === "web_search_tool_result" && record(content.content)
+          && content.content.type === "web_search_tool_result_error"
+    }
+
+    const failedItem = (item: unknown): boolean => record(item)
+      && (failedContent(item) || Array.isArray(item.content) && item.content.some(failedContent))
+    this.failure ||= finish === "content_filter"
+      || stop === "refusal"
+      || category !== undefined
+      || status === "failed" || status === "cancelled"
+      || status === "incomplete" && incomplete !== "max_output_tokens"
+      || incomplete === "content_filter"
+      || payload.type === "error" || record(payload.error) || record(value.error)
+      || ["response.refusal.delta", "response.refusal.done", "response.failed", "response.cancelled"].includes(payload.type)
+      || typeof choice?.message?.refusal === "string" && choice.message.refusal.length > 0
+      || typeof choice?.delta?.refusal === "string" && choice.delta.refusal.length > 0
+      || Array.isArray(value.output) && value.output.some(failedItem)
+      || Array.isArray(value.content) && value.content.some(failedContent)
+      || failedContent(payload.content_block) || failedContent(payload.part) || failedItem(payload.item)
 
     // Counts are recorded under their Messages names but copied as reported, not normalized:
     // Chat Completions prompt_tokens and Responses input_tokens include cached input, while
@@ -449,6 +490,7 @@ export class RequestTrace {
   private openFiles = new Map<string, FileHandle>()
   private directories = new Map<string, Stats>()
   private metadataStat?: Stats
+  private files = new Map<string, Stats>()
   private cancelling = new Set<Promise<void>>()
   private abortBodies = new Set<() => void>()
   private upstreamBodies = new Set<() => void>()
@@ -457,7 +499,11 @@ export class RequestTrace {
   private deferredHandler = false
   private removeAbort?: () => void
   private readonly credentials = new Set<string>()
-  private captureRequested = false
+  private captureRequested: boolean | "failures" = false
+  private notRetained = false
+  private observedFailure = false
+  private observedIndeterminate = false
+  private handlerError = false
   private finishedSettling = false
   private failure?: RequestDiagnostic["failure"]
 
@@ -466,7 +512,7 @@ export class RequestTrace {
   }
 
   private diagnosticCaptureState(): RequestDiagnostic["capture"]["state"] {
-    if (!this.captureRequested) {
+    if (!this.captureRequested || this.notRetained) {
       return "off"
     }
 
@@ -599,6 +645,7 @@ export class RequestTrace {
     try {
       await handle.writeFile(this.serializeManifest())
       await handle.sync()
+      this.files.set(file, await handle.stat())
       if (file === "meta.json") {
         this.metadataStat = await handle.stat()
       }
@@ -691,64 +738,64 @@ export class RequestTrace {
     request: Request,
     config: ProxyConfig,
     runtime: RuntimeState,
-    capture: boolean,
+    capture: boolean | "failures",
     // A deadline the caller owns, such as a model probe's; otherwise the trace arms and owns one.
     upstreamDeadline?: AbortSignal,
   ): Promise<RequestTrace> {
     const trace = new RequestTrace(id, request, config, runtime)
     trace.captureRequested = capture
-    if (upstreamDeadline) {
-      trace.upstreamDeadline = upstreamDeadline
-    } else {
+    // A caller-owned deadline already runs independently; never reset it for capture work.
+    trace.upstreamDeadline = upstreamDeadline
+    // Observers retain a handle; awaiting settlement here would deadlock response consumption.
+    traceObserver.getStore()?.(trace)
+
+    if (capture) {
+      // Only a capture reads the catalog copy, so a request that records nothing skips it. It is
+      // taken before the first await, while the catalog is still the one the constructor saw.
+      const catalog = runtime.modelCatalog ?? config.modelCatalog
+      trace.manifest.runtime.models = catalog ? [...catalog.models.entries()] : undefined
+
+      try {
+        if (!uuidPattern.test(id)) {
+          throw new Error("Invalid capture identifier.")
+        }
+
+        // Each level is made private and its identity remembered, so later writes can recheck that
+        // none of them was replaced.
+        const root = path.join(paths.appDir, capture === "failures" ? "failures" : "captures")
+        trace.directories.set(paths.appDir, await privateDirectory(paths.appDir))
+        trace.directories.set(root, await privateDirectory(root))
+        const dayDirectory = path.join(root, formatLogDate(new Date()))
+        trace.directories.set(dayDirectory, await privateDirectory(dayDirectory))
+
+        // Not recursive: the request's own directory must not exist yet.
+        const directory = path.join(dayDirectory, id)
+        await fs.mkdir(directory, { mode: 0o700 })
+        trace.directories.set(directory, await checkedDirectory(directory))
+        trace.captureDirectory = directory
+        activeCaptures.add(directory)
+        pendingCaptures.add(trace.finished)
+        void trace.finished.finally(() => pendingCaptures.delete(trace.finished))
+        await trace.writeManifest("meta.json")
+        log.debug(`request_id=${id} capture=${directory} privacy=full-bodies`)
+      } catch {
+        trace.manifest.captureState = "incomplete"
+        trace.manifest.captureError = "capture_initialization_failed"
+        log.error(`request_id=${id} capture initialization failed; request continues`)
+      }
+    }
+
+    // Local capture setup must not consume the upstream budget before the route can run.
+    // Arm after successful or failed initialization; upload, discovery and inference still share it.
+    if (!upstreamDeadline) {
       const deadline = createUpstreamDeadline(config.upstreamTimeoutMs)
       trace.upstreamDeadline = deadline.signal
       trace.releaseDeadline = deadline.dispose
     }
 
-    // A request already aborted before the trace existed releases it at once.
+    // An abort before or during capture setup must not leave the newly armed timer alive.
     if (trace.clientSettled) {
       trace.releaseDeadline()
-    }
-
-    // Observers retain a handle; awaiting settlement here would deadlock response consumption.
-    traceObserver.getStore()?.(trace)
-
-    if (!capture) {
-      return trace
-    }
-
-    // Only a capture reads the catalog copy, so a request that records nothing skips it. It is
-    // taken before the first await, while the catalog is still the one the constructor saw.
-    const catalog = runtime.modelCatalog ?? config.modelCatalog
-    trace.manifest.runtime.models = catalog ? [...catalog.models.entries()] : undefined
-
-    try {
-      if (!uuidPattern.test(id)) {
-        throw new Error("Invalid capture identifier.")
-      }
-
-      // Each level is made private and its identity remembered, so later writes can recheck that
-      // none of them was replaced.
-      const root = path.join(paths.appDir, "captures")
-      trace.directories.set(paths.appDir, await privateDirectory(paths.appDir))
-      trace.directories.set(root, await privateDirectory(root))
-      const dayDirectory = path.join(root, formatLogDate(new Date()))
-      trace.directories.set(dayDirectory, await privateDirectory(dayDirectory))
-
-      // Not recursive: the request's own directory must not exist yet.
-      const directory = path.join(dayDirectory, id)
-      await fs.mkdir(directory, { mode: 0o700 })
-      trace.directories.set(directory, await checkedDirectory(directory))
-      trace.captureDirectory = directory
-      activeCaptures.add(directory)
-      pendingCaptures.add(trace.finished)
-      void trace.finished.finally(() => pendingCaptures.delete(trace.finished))
-      await trace.writeManifest("meta.json")
-      log.debug(`request_id=${id} capture=${directory} privacy=full-bodies`)
-    } catch {
-      trace.manifest.captureState = "incomplete"
-      trace.manifest.captureError = "capture_initialization_failed"
-      log.error(`request_id=${id} capture initialization failed; request continues`)
     }
 
     return trace
@@ -773,7 +820,8 @@ export class RequestTrace {
     )
     const done = () => {
       observer.finish()
-      this.manifest.outcome = observer.fields
+      this.observeOutcome(observer, this.manifest.path !== "/v1/messages/count_tokens")
+      this.manifest.outcome = { ...this.manifest.outcome, ...observer.fields }
       this.clientSettled = true
       this.releaseDeadline()
       this.finalizeIfReady()
@@ -803,6 +851,7 @@ export class RequestTrace {
   handlerSettled(error?: unknown): void {
     this.manifest.handlerSettled = true
     if (error) {
+      this.handlerError = true
       this.manifest.outcome = { ...(this.manifest.outcome ?? {}), error: errorName(error) }
     }
 
@@ -841,6 +890,7 @@ export class RequestTrace {
       )
       const done = () => {
         observer.finish()
+        this.observeOutcome(observer, ["/chat/completions", "/responses", "/v1/messages"].includes(input.path) && !exchange.discarded)
         exchange.outcome = observer.fields
         const wireModel = input.outboundModel === observer.fields.model ? undefined : this.metadataValue(input.outboundModel)
         const wireField = wireModel === undefined ? "" : ` wire_model=${wireModel}`
@@ -1019,6 +1069,8 @@ export class RequestTrace {
       return
     }
 
+    // shortcut: a single outbound body above 8 MiB exceeds this queue; stream its recording if
+    // complete captures of larger outbound requests become required.
     // Past 100,000 chunks in one body, or 8 MiB queued but not yet written, recording stops so
     // memory stays bounded. The body itself keeps flowing to its consumer.
     if (body.chunks.length >= 100000 || this.queuedBytes + byteLength > maxQueuedBytes) {
@@ -1055,6 +1107,7 @@ export class RequestTrace {
         }
 
         await handle.writeFile(buffer)
+        this.files.set(body.file, await handle.stat())
       })
       .catch(() => {
         this.manifest.captureError = "capture_write_failed"
@@ -1086,6 +1139,22 @@ export class RequestTrace {
       .filter((key) => fields[key] !== undefined || ["terminal", "stop_reason", "finish_reason"].includes(key))
       .map((key) => `${key}=${fields[key] ?? "unknown"}`)
       .join(" ")
+  }
+
+  private observeOutcome(observer: OutcomeObserver, generation: boolean): void {
+    this.observedFailure ||= observer.failure
+    this.observedIndeterminate ||= observer.indeterminate || generation && observer.fields.terminal !== true
+  }
+
+  private keepFailureCapture(): boolean {
+    return this.failure !== undefined || this.handlerError
+      || this.observedFailure || this.observedIndeterminate
+      || this.manifest.captureState !== "complete"
+      || this.manifest.status === undefined || this.manifest.status >= 400
+      || this.manifest.refreshes.some((refresh) => refresh.outcome !== "success")
+      // A recovered retry may still explain what went wrong; do not hide failed WebSearch calls.
+      || this.manifest.exchanges.some((exchange) => exchange.error !== undefined
+        || exchange.status === undefined || exchange.status >= 400)
   }
 
   private finalizeIfReady(): void {
@@ -1133,6 +1202,20 @@ export class RequestTrace {
           : "complete"
 
         if (this.captureDirectory) {
+          if (this.captureRequested === "failures" && !this.keepFailureCapture()) {
+            // Leave the original pending manifest until deletion finishes. An interrupted unlink
+            // must never leave a complete-labelled record whose body files are already gone.
+            // Close before unlink (required on Windows); stay active until deletion settles.
+            for (const handle of this.openFiles.values()) {
+              await handle.close()
+            }
+
+            this.openFiles.clear()
+            await deleteCapture(this.captureDirectory, this.directories, this.files)
+            this.notRetained = true
+            return
+          }
+
           await this.writeManifest("meta.next.json")
           await this.checkDirectories()
           const manifest = path.join(this.captureDirectory, "meta.json")
@@ -1167,6 +1250,10 @@ export class RequestTrace {
         this.openFiles.clear()
         if (this.captureDirectory) {
           activeCaptures.delete(this.captureDirectory)
+        }
+
+        if (this.captureRequested === "failures" && this.captureDirectory && !this.notRetained) {
+          log.info(`request_id=${this.requestId} capture=${this.captureDirectory} capture_state=${this.manifest.captureState} privacy=full-bodies`)
         }
 
         this.finishedSettling = true
@@ -1248,8 +1335,51 @@ const readRetentionManifest = async (file: string): Promise<unknown> => {
   }
 }
 
-const sweepCaptures = async (days: number, now: Date): Promise<void> => {
-  const root = path.join(paths.appDir, "captures")
+const deleteCapture = async (capture: string, directories: Map<string, Stats>, expected?: Map<string, Stats>): Promise<void> => {
+  const checkDirectories = async () => {
+    for (const [directory, stat] of directories) {
+      await checkedDirectory(directory, stat)
+    }
+  }
+
+  await checkDirectories()
+  const entries = await fs.readdir(capture, { withFileTypes: true })
+  if (entries.some((file) => !file.isFile()
+    || !/^(?:meta(?:\.next)?\.json|client-(?:request|response)\.bin|upstream-[1-9]\d*-(?:request|response)\.bin)$/.test(file.name)
+    || expected && !expected.has(file.name))
+    || expected && entries.length !== expected.size) {
+    throw new Error("Unexpected capture files; retained.")
+  }
+
+  const files = expected ?? new Map(await Promise.all(entries.map(async (file) =>
+    [file.name, await fs.lstat(path.join(capture, file.name))] as const)))
+  const checkFile = async (name: string, stat: Stats) => {
+    const current = await fs.lstat(path.join(capture, name))
+    if (!(expected ? sameOpenedFile(current, stat) : sameFile(current, stat)) || !current.isFile() || current.isSymbolicLink()
+      || current.nlink !== 1 || current.size !== stat.size
+      || current.mtimeMs !== stat.mtimeMs || current.ctimeMs !== stat.ctimeMs) {
+      throw new Error("Capture changed during deletion.")
+    }
+  }
+
+  // Validate the entire known set before removing anything; metadata goes last. Recheck every
+  // identity at each unlink and never recursively delete unexpected or replaced files.
+  for (const [name, stat] of files) {
+    await checkFile(name, stat)
+  }
+
+  const ordered = [...files].sort(([left], [right]) => Number(left === "meta.json") - Number(right === "meta.json"))
+  for (const [name, stat] of ordered) {
+    await checkDirectories()
+    await checkFile(name, stat)
+    await fs.unlink(path.join(capture, name))
+  }
+
+  await checkDirectories()
+  await fs.rmdir(capture)
+}
+
+const sweepCaptures = async (root: string, days: number, now: Date): Promise<void> => {
   const parents = new Map<string, Stats>()
   try {
     parents.set(paths.appDir, await checkedDirectory(paths.appDir))
@@ -1317,55 +1447,7 @@ const sweepCaptures = async (days: number, now: Date): Promise<void> => {
           continue
         }
 
-        // Only a directory holding nothing but the relay's own capture files is removed.
-        const entries = await fs.readdir(capture, { withFileTypes: true })
-        if (
-          entries.some(
-            (file) => !file.isFile()
-              || !/^(?:meta(?:\.next)?\.json|client-(?:request|response)\.bin|upstream-[1-9]\d*-(?:request|response)\.bin)$/.test(file.name),
-          )
-        ) {
-          continue
-        }
-
-        const files = await Promise.all(
-          entries.map(async (file) => ({
-            file: path.join(capture, file.name),
-            stat: await fs.lstat(path.join(capture, file.name)),
-          })),
-        )
-        if (files.some(({ stat }) => !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)) {
-          continue
-        }
-
-        // meta.json goes last, so a sweep that stops partway still leaves the manifest that
-        // identifies the capture.
-        files.sort(
-          (left, right) => Number(path.basename(left.file) === "meta.json")
-            - Number(path.basename(right.file) === "meta.json"),
-        )
-
-        // Rechecked before every unlink: a directory or file that changed since it was inspected
-        // stops the sweep of this capture, and what is left is kept.
-        for (const { file, stat } of files) {
-          await checkParents()
-          await checkedDirectory(directory, dayStat)
-          await checkedDirectory(capture, captureStat)
-          const current = await fs.lstat(file)
-          if (
-            !sameFile(current, stat)
-            || !current.isFile()
-            || current.nlink !== 1
-            || current.size !== stat.size
-            || current.mtimeMs !== stat.mtimeMs
-          ) {
-            throw new Error("Capture changed during retention.")
-          }
-
-          await fs.unlink(file)
-        }
-
-        await fs.rmdir(capture)
+        await deleteCapture(capture, new Map([...parents, [directory, dayStat], [capture, captureStat]]))
       } catch {
         // Unknown or changing records are retained rather than recursively removed.
       }
@@ -1383,7 +1465,11 @@ export const cleanupCaptures = (days: number, now = new Date()): Promise<void> =
   nextCleanupAt = now.getTime() + 60 * 60 * 1000
   // Chained, so two sweeps never overlap and one failure does not stop the next.
   pendingCleanup = pendingCleanup
-    .then(() => sweepCaptures(days, now))
+    .then(async () => {
+      for (const name of ["captures", "failures"]) {
+        await sweepCaptures(path.join(paths.appDir, name), days, now)
+      }
+    })
     .catch(() => {
       log.error("Capture retention failed; existing captures retained.")
     })
@@ -1391,7 +1477,7 @@ export const cleanupCaptures = (days: number, now = new Date()): Promise<void> =
 }
 
 export const cleanupCapturesIfDue = (): void => {
-  if (Date.now() >= nextCleanupAt) {
+  if (captureRetentionDays !== undefined && Date.now() >= nextCleanupAt) {
     void cleanupCaptures(captureRetentionDays)
   }
 }

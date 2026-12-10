@@ -16,7 +16,10 @@ const { runtimeState } = await import("../../src/lib/state")
 const { flushLogs } = await import("../../src/lib/log")
 const { readLogs } = await import("../fixtures/logs")
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
@@ -252,22 +255,21 @@ test("a tool output or a Codex subagent is sent as the agent, and an image turns
   assert.equal(compaction?.headers["x-initiator"], "agent")
 })
 
-test("a model the catalog does not list goes to the first selected model", async (t) => {
+test("an unselected internal model is rejected without discovery or inference", async (t) => {
   const listed = (id: string) => ({
     id,
     supported_endpoints: ["/responses"],
     capabilities: { type: "chat", supports: { reasoning_effort: ["low", "medium", "high"] } },
   })
-  // The first selection is not the shipped default, so a hardcoded fallback would fail here.
+  // No internal model name may implicitly use the first selection.
   const relay = await startRelay(t, replySse, {
     catalog: { data: [listed("gpt-6-astra"), listed("gpt-6-sol")] },
     selectedModels: ["gpt-6-sol"],
   })
-  await (await relay.send(codexBody({ model: "codex-auto-review" }))).text()
-
-  // The relay refreshes the catalog once for the unknown name before falling back.
-  assert.deepEqual(relay.requests.map((request) => request.path), ["/models", "/responses"])
-  assert.equal(responsesCalls(relay)[0]?.body.model, "gpt-6-sol")
+  const response = await relay.send(codexBody({ model: "codex-auto-review" }))
+  assert.equal(response.status, 400)
+  assert.equal((await response.json() as { error: { code: string } }).error.code, "relay_model_not_allowed")
+  assert.deepEqual(relay.requests, [])
 })
 
 const firstEvent = `event: ${sseEvents[0]!.type}\ndata: ${JSON.stringify(sseEvents[0])}\n\n`
@@ -347,6 +349,7 @@ test("a rejected model name is logged without terminal control characters", asyn
 
 test("a Claude model without Messages or a model without /responses is refused before any upstream call", async (t) => {
   const relay = await startRelay(t, replySse, {
+    selectedModels: ["gpt-6-astra", "claude-haiku-4.5", "gpt-4o"],
     models: [
       ["gpt-6-astra", astra],
       ["claude-haiku-4.5", { supportedEndpoints: ["/chat/completions"], type: "chat" }],
@@ -550,3 +553,29 @@ test("a streamed reply reaches Codex with one id per output item", async (t) => 
 
   assert.deepEqual(received.map((event) => event.item_id ?? event.item?.id ?? event.response.output[0].id), ["first", "first", "first", "first"])
 })
+
+for (const streaming of [false, true]) {
+  test(`Responses refusal capture preserves inspection bytes without enabling replay, stream=${streaming}`, async (t) => {
+    const { withTraceObserver } = await import("../../src/lib/request-trace")
+    const { replayCapture } = await import("../../src/replay")
+    let trace: import("../../src/lib/request-trace").RequestTrace | undefined
+    const body = streaming
+      ? 'event: response.refusal.delta\ndata: {"type":"response.refusal.delta","delta":"PRIVATE_REFUSAL"}\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+      : JSON.stringify({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL" }] }] })
+    const relay = await startRelay(t, (response) => {
+      response.writeHead(200, { "content-type": streaming ? "text/event-stream" : "application/json" })
+      response.end(body)
+    })
+    const response = await withTraceObserver((value) => {
+      trace = value
+    }, () => relay.send(codexBody({ stream: streaming })))
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), body)
+    assert.ok(trace)
+    await trace.finished
+    assert.equal(trace.diagnosticSnapshot().capture.state, "complete")
+    assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
+    assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "client-response.bin"), "utf8"), body)
+    assert.equal((await replayCapture(trace.requestId)).verdict, "MALFORMED")
+  })
+}

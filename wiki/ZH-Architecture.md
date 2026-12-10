@@ -1,5 +1,7 @@
 # 架构
 
+[English](EN-Architecture.md)
+
 `copilot-relay` 只是又一个让 Claude Code 和 Codex 使用 GitHub Copilot 订阅的中继。它在
 本地暴露 Claude 兼容接口，并把这些请求翻译成 GitHub Copilot 上游调用；对于公开的 Responses 路由，中继根据目标模型决定转发到 Copilot Responses 还是翻译成原生 Claude Messages。
 
@@ -26,7 +28,7 @@ flowchart TD
     Auth["实时 token 刷新"] -.-> Copilot
     Auth -.-> Native
     Routes -->|"Claude JSON 或 SSE"| Client
-    Routes -.->|"Debug：已观察正文"| Capture["私有捕获与完成元数据"]
+    Routes -.->|"失败或 debug 捕获：已观察正文"| Capture["私有捕获与完成元数据"]
 ```
 
 公开边界讲 Claude，编排层选择翻译路径或原生上游路径。源码地图：
@@ -47,7 +49,7 @@ sequenceDiagram
     participant T as 翻译层
     participant A as Copilot 适配器
     participant U as GitHub Copilot
-    participant D as 私有 debug 捕获
+    participant D as 私有正文捕获
     C->>R: POST /v1/messages
     R->>R: 接入检查，在读取正文前快照策略
     alt 选择了原生 Claude
@@ -62,7 +64,7 @@ sequenceDiagram
     U-->>A: JSON 或 SSE
     A-->>R: 原生事件或翻译结果
     R-->>C: Claude JSON 或 SSE
-    opt 接入时启用了 debug 捕获
+    opt 接入时启用了失败或 debug 捕获
         R-->>D: 已观察正文、有序交换及完成结果
     end
 ```
@@ -118,7 +120,7 @@ Messages/token 计数/Responses的非空 POST 正文必须使用 `application/js
 
 ## 模型路由
 
-`models` 为非空有序列表，第一项是默认 ID。Messages 路由首先精确匹配所选或目录中的 ID（忽略大小写和 `[1m]`），再匹配已识别的 Claude 系列在列表中的第一项，否则使用默认模型。旧桌面配置中的虚构路由会被拒绝，而不会悄悄转发。`GET /v1/models` 只公布所选列表，见[选择模型](ZH-Models.md)。 `src/lib/models.ts` 负责此规则及 `thinkEffort` 默认值校验（`low`、`medium`、`high`、`xhigh`、`max`）。
+`models` 是非空有序的客户端允许列表，第一项为 setup/启动探测的默认 ID。Messages、token 计数和 Responses 在规范首尾空白、大小写及 `[1m]` 后要求精确匹配已选 ID。缺失、格式错误或未选中的 ID 会在请求触发的目录发现或流式响应前返回 HTTP 400，没有系列别名或模型回退。仅存在于目录中不赋予权限。旧桌面配置中的虚构路由也会被拒绝。后台标题/Explore/Haiku/子代理请求遵守相同规则。`GET /v1/models` 公布所选列表。显式内部搜索后端与临时深度探测选择保持独立。见[选择模型](ZH-Models.md)。 `src/lib/models.ts` 负责此规则及 `thinkEffort` 默认值校验（`low`、`medium`、`high`、`xhigh`、`max`）。
 
 模型走哪个上游 **API** 和跑哪个模型是两个问题。`src/copilot/endpoint.ts` 从当前
 提供方目录选择公布的 Chat 或 Responses 接口；两者都可用或元数据缺失时，保留
@@ -228,13 +230,17 @@ HTTP/1.1 server 立即调用 `closeIdleConnections()`。2 秒宽限期结束后�
     copilot-relay.2026-07-31.log   <- 当前文件，本地日期
     copilot-relay.2026-07-30.log
     copilot-relay.2026-07-29.log
-  captures/<local-date>/<request-id>/
+  failures/<local-date>/<request-id>/   <- 默认：保留失败/无法确定的结果
+  captures/<local-date>/<request-id>/   <- debug：全部已接入捕获
     meta.json
     client-request.bin
     client-response.bin
     upstream-<order>-request.bin
     upstream-<order>-response.bin
 ```
+
+两个捕获根目录使用上面列出的相同正文/元数据文件。仅保留失败的模式临时写入每个已接入
+`/v1/*` POST，结束后删除无异常且完整的记录；删除不是安全擦除。
 
 `github_token` 是长期登录/刷新来源。`copilot_token.json` 缓存短期 Copilot bearer
 token 及其刷新元数据。
@@ -255,6 +261,7 @@ port: 4142
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
 logLevel: info
+captureFailures: true
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
@@ -283,7 +290,7 @@ models:
 `~/.copilot-relay/logs/copilot-relay.<本地日期>.log`。每条日志在记录时解析当前文件路径，
 因此无需定时器即可在本地零点轮转；`logRetentionDays` 按包含今天的本地日历天数保留。
 日志经同一个队列和同一个打开的文件按调用顺序写入；复用规则见[内部实现](ZH-Internals.md)。
-Debug 捕获共用该窗口，在启动/重载及请求时节流清理，保留活动捕获及 owner 未知的 pending
+失败捕获和 debug 捕获共用该窗口，在启动/重载及请求时节流清理，保留活动捕获及 owner 未知的 pending
 捕获。安全与残留规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 每条日志是一行物理行，payload 渲染有界。这两条性质都是承重的，不是美观问题；理由
@@ -299,12 +306,20 @@ Debug 捕获共用该窗口，在启动/重载及请求时节流清理，保留�
 中央日志器在写入两个 sink 前都通过 `scrubSensitiveUrls` 处理输出值，在 `debug`
 级别也会脱敏敏感 URL 尾部；这不是通用 payload 脱敏。普通 payload 渲染仍有界且单行。
 
-`logLevel: debug` 还会为通过接入检查的 Messages/token 计数/Responses POST 自动捕获**完整的
-已观察原始正文**，放在 `captures/<local-date>/<request-id>/`，POSIX 上目录权限 0700、
-文件权限 0600。元数据 header 使用允许列表，不包含认证 header。正文不经过日志渲染或
-脱敏：提示词、工具 payload 和上游回显本身都可能包含密钥。**绝不要整份分享捕获。**
-取消、队列过载或写入失败不会被悄悄当作完整捕获。离线重放检查的是当前 handler，不是
-实时上游可用性。限制、退出码及处理方法见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+默认的 `captureFailures: true` 将每个已接入 `/v1/*` POST 的原始已观察正文临时
+流式写入 `failures/<local-date>/<request-id>/`，结束后删除无异常且完整的请求。
+错误和无法确定的结果会保留，包括重试恢复前的错误、拒答及观察器/捕获问题。
+`captureFailures: false` 禁用仅保留失败的录制，但 `logLevel: debug` 仍在
+`captures/<local-date>/<request-id>/` 下保留全部已接入捕获。请求在重载后仍使用接入时
+的捕获策略。接入前被 Host/Origin/认证/content-type 拒绝的请求、非 POST 请求及 replay
+传输不捕获。录制从不改变上游响应、路由或重试。
+
+两种模式在 POSIX 上均使用私有的 0700 目录和 0600 文件。没有总磁盘配额，删除不是安全
+擦除。保留的失败路径及捕获状态在结束后以 `info` 记录。元数据 header 使用允许列表，
+不包含认证 header。正文不经过日志渲染或脱敏：提示词、工具 payload 和上游回显本身都可能包含密钥。**绝不要整份分享捕获。**
+取消、队列过载或写入失败不会被悄悄当作完整捕获。UUID 查找搜索两个根目录，拒绝重复
+ID。离线重放只通过当前 handler 检查 Messages/token 计数，不验证实时上游可用性；
+Responses/未知路径只供查看（重放报告 `MALFORMED`）。限制、退出码及处理方法见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## 测试策略
 

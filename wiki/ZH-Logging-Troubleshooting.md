@@ -1,5 +1,7 @@
 # 日志与问题排查
 
+[English](EN-Logging-Troubleshooting.md)
+
 当 `copilot-relay` 已经启动，但 Claude Code 请求失败、路由到错误的模型、或者感觉很慢
 时，用这一页 —— 它同时也是"每一行日志是什么意思"的参考。
 
@@ -73,8 +75,9 @@ copilot-relay status --deep
    `unknown`，不能据此断言网络或提供方有问题。
 4. 用本地/上游请求 ID 和已知 provider/message ID 关联各次尝试。已丢弃的失败尝试后
    成功，与最终失败不同。刷新结果会显示，但不会输出 token 值。
-5. 完整 debug 捕获存在时，详情显示 `capture=complete` 和**离线**命令
-   `copilot-relay replay <request-id>`。`capture=off` 表示当时未启用 debug；
+5. 默认的 `captureFailures: true` 即使在 `info` 下也可保留失败。完整的私有探测捕获
+   存在时，详情显示 `capture=complete` 和**离线**命令
+   `copilot-relay replay <request-id>`。`capture=off` 表示未启用捕获或请求未被保留；
    `capture=incomplete`、`pending` 或 `failed` 表示没有完整记录。Replay 不会重新
    发送到 Copilot。`MATCH` 说明当前 handler 可复现记录行为，包括拒绝/错误，不代表
    模型健康或已知提供方拒绝原因。新 handler 给错误消息加上请求 ID 后，旧捕获可能
@@ -104,7 +107,8 @@ copilot-relay status --deep
 上下文超限只是一种可能，不能据此诊断笼统 API 错误。复制终端输出时可用 `NO_COLOR=1`。
 彩色 `status` 仍保留文字状态与原退出码，`status --json` 始终无颜色。
 
-重复失败时，按下文使用短暂、明确的 debug 窗口，或另开端口与隔离目录的诊断实例。
+先用失败回合的请求 ID 在 `~/.copilot-relay/failures/` 中查找。若重复失败且证据不足，
+再按下文使用短暂、明确的 debug 窗口，或另开端口与隔离目录的诊断实例。
 不要为了复现而重启活跃 relay，不要忽视并发请求直接全局开启 debug，也不要上传整个
 捕获。原始提示/工具结果可能含敏感数据，只分享人工核对后的状态/ID 和结构性 replay
 结果。
@@ -146,7 +150,7 @@ Gemini、GPT 和 Grok 都没有，而且被拦截的回复通常已经流式输�
 
 ### 保留策略
 
-普通 relay 日志与 debug 捕获共用 `~/.copilot-relay/config.yaml` 的 `logRetentionDays`
+普通 relay 日志、失败捕获与 debug 捕获共用 `~/.copilot-relay/config.yaml` 的 `logRetentionDays`
 （默认 `3`）。这是日历保留窗口，不是字节配额。
 
 保留按**包含今天在内的本地日历日**计数，所以 `3` 保留今天、昨天和前天。是否够到删除
@@ -155,9 +159,10 @@ Gemini、GPT 和 Grok 都没有，而且被拦截的回复通常已经流式输�
 窗口。普通日志只清理 relay 自己的日期/旧式文件名；服务管理器 stderr 文件和其他诊断
 不属于这个清理器。
 
-捕获按外层本地日期目录计龄。启动、配置重载时清理；接入 POST 请求时也检查，节流为
-每小时最多一次，离线重放不触发。活动捕获受到保护，包括 owner 仍存活或无法确定的
-pending 捕获。只有已确认记录的 owner 退出，遗留 pending 捕获才可清理。符号链接、
+`captures/` 和 `failures/` 中的捕获均按外层本地日期目录计龄。启动、配置重载时清理；
+接入 `/v1/*` POST 请求时也检查，节流为每小时最多一次。`models --deep` 在探测前按
+配置的天数初始化清理，退出前等待捕获写入完成；离线重放不触发清理。活动捕获受到保护，
+包括 owner 仍存活或无法确定的 pending 捕获。只有已确认记录的 owner 退出，遗留 pending 捕获才可清理。符号链接、
 意外文件和未知/变化中的记录保留，不递归删除。因此不安全/未知残留可能超过保留窗口，
 应先检查，不能把 retention 当作所有目录必定消失的保证。优雅关停在 server 关闭后等待
 捕获/日志写入；崩溃、SIGKILL 或磁盘失败仍可能留下不完整捕获。
@@ -181,7 +186,7 @@ payload 的第一个片段，而不是匹配的那条日志；按字节算，它
 对象检查的边界是深度 6、100 个数组元素、对象内每个字符串 4000 字符。最终每个渲染
 参数限制 16 KiB，每条文件日志限制 64 KiB，并以 `[truncated]` 标明最终大小截断。
 两端均在最终限制前进行 URL 和已知凭据脱敏。这些日志不是逐字节捕获，下文独立的
-原始 debug 正文文件不受这些限制。
+原始失败/debug 正文文件不受这些限制。
 
 ### 行格式
 
@@ -201,23 +206,39 @@ payload 的第一个片段，而不是匹配的那条日志；按字节算，它
 | --- | --- |
 | `error` | 启动、preflight、请求、token 刷新和上游失败。 |
 | `info` | error 的内容，加上启动/preflight 状态、request ID、模型与 effort 摘要、上游生命周期、HTTP 状态码和完成/拒答/缓存元数据。 |
-| `debug` | info 的内容，加上详细耗时/捕获路径日志，并为通过接入检查的 Messages/token 计数/Responses POST 自动捕获完整原始正文；不做常规完整 payload 日志转储。 |
+| `debug` | info 的内容，加上详细耗时/捕获路径日志，并为全部通过接入检查的 `/v1/*` POST 捕获原始已观察正文，包括成功请求；不做常规完整 payload 日志转储。 |
 
 `warn`、`trace`、`silent` 之类的非法值会让启动失败。文件日志与控制台日志遵循同一个
 `logLevel` 过滤。
 
-先用 `info`。只在明确、短暂的捕获窗口内开启 `logLevel: debug`，之后恢复 `info`。
-这会捕获**窗口内全部通过接入检查的 Messages/token 计数/Responses POST**，不只是你在调查的那次
-请求；不能补回之前的流量。GET/静态探针，以及被 Host/Origin/content-type 接入检查拒绝
-的请求，不进行完整正文捕获。
+先用 `info`。`captureFailures: true`（默认）独立于日志级别记录失败/无法确定结果的
+请求，在 `error` 下也生效。设为 `false` 可禁用仅保留失败的捕获，但**不会**关闭 debug
+捕获。要禁用正文录制，还须使用 `info` 或 `error`。
+
+只在明确、短暂的窗口内开启 `logLevel: debug`，之后恢复 `info`。它保留**窗口内全部
+通过接入检查的 `/v1/*` POST**，不只是正在调查的请求。两种模式都不能补回之前的流量。
+在接入前被 Host、Origin、认证或 content-type 检查拒绝的请求、非 POST 请求（包括静态
+探针）、`/v1/*` 以外的路径及 replay 传输均不捕获。
 
 ## Debug 捕获与离线重放
+
+默认启用仅保留失败的捕获；debug 是保留全部已接入请求的另一种模式。录制策略不改变
+上游响应、路由或重试。两种模式使用相同的格式与隐私边界。
 
 捕获格式 2 将有序的模型选择列表与上游模型目录分开保存。`replay` 不会自动转换格式 1 的捕获；它会报告 `MALFORMED`，并指出 `capture.format`。要离线重放旧捕获，请使用录制它的 relay 版本。
 
 ### 存储内容
 
-Debug 自动把**实际观察到的**完整原始客户端请求、上游请求/响应和下游响应字节写入：
+非 debug 且 `captureFailures: true` 时，**每个通过接入检查的 `/v1/*` POST** 都会把
+实际观察到的原始客户端请求、上游请求/响应及下游响应字节临时流式写入私有磁盘：
+
+```text
+~/.copilot-relay/failures/<local-date>/<request-id>/
+```
+
+只有 handler、正文消费、取消操作及排队写入全部结束后，才删除无异常且完整的请求。
+这**不是安全擦除**：成功请求的 payload 也曾写入磁盘。debug 改为在以下目录保留全部
+已接入捕获，即使 `captureFailures: false` 也是如此。两种目录的文件结构相同：
 
 ```text
 ~/.copilot-relay/captures/<local-date>/<request-id>/
@@ -242,13 +263,27 @@ Header 允许列表仅包含 `content-type`、`accept`、`anthropic-version`、`
 
 ### 完整性与限制
 
+失败保留规则是保守的：HTTP 错误、客户端中止（`499`）、传输/handler/token 刷新错误，
+以及后来重试成功之前的失败尝试都会保留。协议明确报告的拒答（`content_filter`、
+`refusal`、Responses 的 `response.refusal.delta` / `response.refusal.done` 事件或
+refusal 内容）、失败/取消的 Responses、非 token 上限导致的未完成及 WebSearch 错误
+也会保留。分类只检查协议字段，
+不按提示词或生成文字中的词语判断。普通 token 上限停止（`length`、`max_tokens`、
+`max_output_tokens`）本身不算失败。
+
+缺少生成终止标记、已观察元数据格式错误，或超过观察器的 2 × 1024 × 1024 个解码字符
+上限（整个 JSON 正文或单条 SSE 行，ASCII 时约 2 MiB），均视为无法确定结果并保留。
+捕获队列/写入问题在存储可用时也保留。这些只决定录制的去留，不改变回答或上游重试策略。
+
 写入器最多允许**每请求 8 MiB 排队字节**，以及**每正文 100,000 个已记录 chunk**。
+单个出站请求正文超过 8 MiB 会超出队列上限，留下不完整捕获。
 磁盘异步写入，不会为了保持捕获完整而阻塞转发。过载、写入/初始化/最终落盘失败、取消
 或正文仍待完成时，明确保留不完整/待定状态，不声称成功。重放对未完成捕获报告
 `INCOMPLETE`。查看 `meta.json` 的 `captureState`、`captureError` 及正文状态；初始化
 失败时可能只有普通错误日志，没有可用捕获目录。
 
-这些是队列/元数据边界，**不是总磁盘配额**。长时间开 debug 仍可能写入大量正文。
+这些是队列/元数据边界，**不是总磁盘配额**。仅保留失败的模式也会临时写入成功流量，
+保留的失败或长时间开启 debug 都可能占用大量磁盘。
 原始流只包含 handler/客户端路径实际消费的字节，不会为了诊断而暗中读完取消/丢弃的传输。
 完整字节记录仍可能包含语义拒答、生成截断或错误；捕获完整**不代表答案成功**。
 
@@ -259,13 +294,17 @@ copilot-relay replay <request-id>
 copilot-relay replay /absolute/path/to/capture-directory
 ```
 
-两种形式统称 `copilot-relay replay <request-id|directory>`。ID 会搜索本地日期目录；
-显式目录可位于默认 home 之外。重放只接受 Messages 和 token 计数的捕获；Codex 的
-`/v1/responses` 捕获只供查看，重放会报告 `MALFORMED`。重放使用记录的有序上游/刷新传输，运行**当前真正的进程内
+两种形式统称 `copilot-relay replay <request-id|directory>`。UUID 会搜索 `captures/`
+和 `failures/` 下的本地日期目录；跨根目录或日期重复的 ID 存在歧义，会被拒绝。
+显式目录可位于默认 home 之外。重放只接受 `/v1/messages` 和
+`/v1/messages/count_tokens` 捕获；`/v1/responses` 及未知路径只供查看，现有重放
+允许列表对它们报告 `MALFORMED`。重放使用记录的有序上游/刷新传输，运行**当前真正的进程内
 handler**，不创建 socket、不做真实认证、不写 token/config 或新捕获。它比较实际出站
 请求与最终 JSON/SSE，不是仅比较两个已保存文件。输出是一个标题、结论，以及一张表格，列出每次交换的
 状态、已知完成原因和 token/缓存数字，以及客户端 block 类型和工具调用数（见 [命令](ZH-Commands.md)中的
 `replay`）；不会打印工具参数或响应正文。不要只为重放就运行 `auth`、重启守护进程或重新调用 Copilot。
+
+依赖旧别名/默认路由的捕获，在严格允许列表下可能报告 `DIFF`。历史离线重放请使用录制时的 relay 版本；绝不要为复现旧路由而绕过线上允许列表。
 
 | 结果 | 退出码 | 含义 |
 | --- | ---: | --- |
@@ -410,6 +449,16 @@ error Failed to create responses: route=/responses model=gpt-6-astra status=400 
 
 ### 请求捕获
 
+失败模式的 trace 结束后，会在 `info` 级别报告保留的目录及最终捕获状态（`error` 日志
+级别会隐藏此行，但不会关闭捕获）：
+
+```text
+info request_id=<request-id> capture=/home/<user>/.copilot-relay/failures/<local-date>/<request-id> capture_state=complete privacy=full-bodies
+```
+
+保留的不完整 trace 显示 `capture_state=incomplete`；初始化失败可能没有可用目录。
+无异常请求在结束后删除，不产生保留路径日志。
+
 在 `debug` 级别，捕获初始化会报告本地 request ID 和目录（示例路径）：
 
 ```text
@@ -440,11 +489,11 @@ error Failed to refresh Copilot token: ...
 info Config reloaded: logLevel=debug thinkEffort=xhigh upstreamTimeoutSeconds=180
 ```
 
-热重载会更新 `logLevel`、`logRetentionDays`、`thinkEffort`、
+热重载会更新 `logLevel`、`captureFailures`、`logRetentionDays`、`thinkEffort`、
 `upstreamTimeoutSeconds`、`copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、
 `models` 和 `apiKey`。改 `host`、`port`、`upstreamProxy` 或 `youngGenerationMiB` 需要重启。
 Watcher 从不重写文件：无效、空白或不完整保存会保留上一次有效设置，直到全部落盘键再次齐备。
-活动请求保持接入时策略，但会使用刷新后的凭据。
+捕获设置的变更对接下来接入的请求生效；活动请求保持接入时策略，但会使用刷新后的凭据。
 
 ## 启动失败
 
@@ -613,7 +662,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 对比 `requested_model`（Claude Code 发来的）和 `upstream_model`（copilot-relay 发给
-Copilot 的）。先核对准确的目录 ID，再看选择顺序。可识别的 Claude 系列别名路由到列表中该系列的第一项；没有匹配项时使用默认模型。见[选择模型](ZH-Models.md)。
+Copilot 的）。准确 ID 必须在 `models` 中；只规范大小写、首尾空白和 `[1m]`。未选中或格式错误的模型现在返回 HTTP 400，不会换用其他模型。Responses 使用 `relay_model_not_allowed`（格式错误时为 `missing_model`），Messages/count_tokens 使用 `invalid_request_error`。也要检查后台标题/Explore/Haiku/子代理请求：setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请对齐客户端 ID 或允许列表。拒绝不会调用上游，启用失败捕获时仍按普通规则保留。见[选择模型](ZH-Models.md)。
 
 ## think effort 不对
 
@@ -1012,7 +1061,7 @@ thinking、响应及回显 URL 仍可能含私有数据或密钥。不要把整�
 - 对应的 `info` 请求/结果摘要，区分 HTTP 状态与完成状态
 - 必要时附上清理过的相关 `error` 摘录
 - 重放结果及结构 diff 路径，不附正文文件
-- 是否开启 debug、捕获是否完整
+- 捕获策略（`captureFailures` 和 `logLevel`）以及捕获是否完整
 - 去掉私有 endpoint 及敏感值后的相关配置
 
 捕获拒答只能证明观察到了拒答，不能证明 provider 的原因；仍未证明历史拒答由推理内容

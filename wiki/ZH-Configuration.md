@@ -1,5 +1,7 @@
 # 配置说明
 
+[English](EN-Configuration.md)
+
 ## 最小配置
 
 第一次启动会创建 `~/.copilot-relay/config.yaml`。`models` 中的第一项是默认模型：
@@ -52,6 +54,7 @@ apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
 logLevel: info
+captureFailures: true
 logRetentionDays: 3
 thinkEffort: max
 upstreamTimeoutSeconds: 180
@@ -73,13 +76,25 @@ models:
 | `copilotBaseUrl` | GitHub Copilot API 地址。必须是绝对的 `http://` 或 `https://` 地址，且不能包含账号密码。一般不要改。参见 [copilotBaseUrl 规则](#copilotbaseurl-规则)。 |
 | `upstreamProxy` | Copilot 与 GitHub 调用（包括登录）使用的出站代理。留空（默认）表示直连；`env` 表示使用 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`；否则写绝对的 `http://` 或 `https://` 代理地址。需要重启。参见 [upstreamProxy 规则](#upstreamproxy-规则)。 |
 | `logLevel` | 只能是 `error`、`info`、`debug`。`debug` 除有界日志外还会自动捕获完整的已观察请求/响应正文；启用前先看[日志与问题排查](ZH-Logging-Troubleshooting.md)。其他值会导致启动失败。 |
-| `logRetentionDays` | 普通 relay 日志与 debug 捕获保留的本地日历天数，包含今天；正整数，默认 `3`。活动/未知捕获受到保护，清理规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
+| `captureFailures` | `true`（默认）保留失败/无法确定结果的捕获；`false` 禁用仅保留失败的捕获，但 `debug` 仍记录全部已接入 `/v1/*` POST。只接受 `true` 或 `false`，热重载后对新请求生效。隐私规则见下文。 |
+| `logRetentionDays` | 普通 relay 日志、失败捕获与 debug 捕获保留的本地日历天数，包含今天；正整数，默认 `3`。活动/未知捕获受到保护，清理规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
 | `thinkEffort` | 请求未指定时使用的默认推理强度：`low`、`medium`、`high`、`xhigh`、`max`。 |
 | `upstreamTimeoutSeconds` | 单个 Claude 请求等待上游 Copilot 调用的最长秒数，默认 `180`；`0` 禁用 relay 的总超时。 |
 | `youngGenerationMiB` | V8 新生代两个 semi-space 各自的大小（MiB），`0` 到 `64`。默认 `4`：降低常驻内存，代价是大请求多几毫秒垃圾回收。`0` 保留 Node 自己的设置。需要重启；在 macOS 和 Linux 的 Node 26.1 及以上生效。见[内存：新生代大小](#内存新生代大小)。 |
 | `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；显式设置优先；留空时使用所选列表中第一个兼容 Responses 的模型。 |
 | `claudeUpstreamApi` | Claude 上游协议：`auto`（默认）、`messages` 或 `chat-completions`。不改变非 Claude 模型的路由。 |
-| `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），第一项为默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
+| `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），该列表是客户端允许列表；请求 ID 未选中或缺失时返回 HTTP 400，不使用默认模型。第一项为 setup/启动探测默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
+
+仅保留失败的模式会先把**每个通过接入检查的 `/v1/*` POST** 流式写入私有磁盘，
+等请求及记录工作结束后删除无异常且完整的请求，不是等出现错误后才开始录制。
+保留的正文位于 `~/.copilot-relay/failures/<local-date>/<request-id>/`；debug 则在
+`captures/` 下保留全部捕获，即使 `captureFailures: false` 也是如此。要禁用正文捕获，
+设置 `captureFailures: false`，并使用 `info` 或 `error`。
+
+实际观察到的 payload **不脱敏**。认证 header 和 bearer 状态不收录，但提示词或工具
+结果中的密钥仍会存储。删除不是安全擦除，且没有总磁盘配额。两个目录均使用
+`logRetentionDays`。捕获不改变上游响应、路由或重试。保守保留规则及重放限制见
+[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## 选择 Claude 的上游协议
 
@@ -123,6 +138,8 @@ native 从缓存读取了 94.78% 的提示 token，chat 为 94.11%；在结果�
 切换后开始新会话。协议边界而不只是模型可用性，详见[内部实现](ZH-Internals.md)。
 
 ## 选择模型和 thinking effort
+
+客户端请求必须使用 `models` 中的准确 ID。大小写、首尾空白和 `[1m]` 仅用于规范拼写；系列名称、其他版本及仅在目录中的 ID 都不能准入。即使没有缓存目录，也没有默认模型或 `codex-auto-review` 回退。拒绝会在上游 I/O 或流式响应开始前返回 HTTP 400。这次有意的兼容性变化、Claude Code 后台标题/Explore/Haiku/子代理请求，以及 setup 不设置的客户端环境项，见[选择模型](ZH-Models.md)。显式 `webSearchBackend` 是独立的内部选择，不赋予客户端访问权限。
 
 ### 列出可用模型
 
@@ -201,8 +218,9 @@ copilot-relay models --deep --model claude-opus-5.5 --details
 `unavailable`）、已知 `advertised_endpoints`、`unknown_endpoints` 数量、准确的发送/
 报告模型 ID、有效 effort/输出上限、客户端/上游 HTTP 状态、完成状态、关联 ID 和
 捕获状态。不会打印不可信的未知接口字符串。`SKIPPED` 表示没有发送推理请求。
-只有完整且实际存在的私有捕获才会显示 replay 命令。
-它仍然是**新的真实探测**，不是离线查看之前的失败；见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+只有完整且实际存在的私有捕获才会显示 replay 命令。默认的 `captureFailures: true`
+即使在 `info` 下也可保留失败/无法确定结果的探测；`models --deep` 按配置的
+`logRetentionDays` 初始化清理，并在退出前等待捕获写入完成。它仍然是**新的真实探测**，不是离线查看之前的失败；见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 | 状态 | 含义 |
 | --- | --- |
@@ -543,7 +561,7 @@ relay 在读取正文、执行任何路由之前返回 HTTP `401` 及 Anthropic 
   显示为 `[redacted]`，并在 `GET /v1/models` 探测和 `--deep` 的 `POST /v1/messages`
   探测中发送它。模型 ID、显示名称、配置的模型或搜索中含有密钥时，`copilot-relay models`
   打印 `[redacted]`，`--deep` 也不会探测含有密钥的 ID。
-- Debug 捕获不记录携带密钥的 header，但请求和响应正文不脱敏，所以客户端放进提示词的
+- 失败捕获和 debug 捕获不记录携带密钥的 header，但请求和响应正文不脱敏，所以客户端放进提示词的
   密钥会保存在其中；见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 - 此时 `config.yaml` 保存着密钥。新建的 `config.yaml` 模式为 `0600`，只有你能读取；
   已有的文件保留原来的模式，relay 从不修改它。在 Linux 和 macOS 上，设置了 `apiKey`
@@ -689,6 +707,7 @@ Young generation: 4 MiB semi-space limit
 会热重载（对改动之后开始的请求生效）：
 
 - `logLevel`
+- `captureFailures`
 - `logRetentionDays`
 - `thinkEffort`
 - `upstreamTimeoutSeconds`
@@ -718,7 +737,7 @@ relay 仍会每秒重试，但不会重复这一行。再次保存文件或原�
 文件生效时，relay 会以 `info` 级别记录 `Config reloaded:`。
 
 每个通过接入检查的请求都会在读取正文前快照路由、协议模式、超时、搜索后端、effort
-默认值及目录视图。重载只影响新请求，不改变活动回合的重试或后续调用。凭据是例外：
+默认值、捕获策略及目录视图。重载只影响新请求，不改变活动回合的重试或后续调用。凭据是例外：
 每次尝试都会读取实时刷新的 token。
 
 有效的 `models` 修改会改变新请求的路由及 `GET /v1/models`，但不会更新任何客户端文件。要更新客户端的列表或凭据，请另行运行 `copilot-relay setup`。
@@ -773,7 +792,8 @@ Claude 的预算变量是全局设置：所有兼容模型都公布限制时，s
   setup-receipts/<target>.json
   logs/copilot-relay.2026-07-25.log   <- 当前文件，本地零点轮转
   logs/copilot-relay.2026-07-24.log
-  captures/<local-date>/<request-id>/   <- 仅 debug；私有完整正文
+  captures/<local-date>/<request-id>/   <- debug：全部已接入捕获；私有正文
+  failures/<local-date>/<request-id>/   <- 默认：保留失败/无法确定结果的正文
 ```
 
 `github_token` 是登录来源。`copilot_token.json` 是短期 Copilot bearer token

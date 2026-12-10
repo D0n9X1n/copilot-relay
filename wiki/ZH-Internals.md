@@ -1,5 +1,7 @@
 # 内部实现
 
+[English](EN-Internals.md)
+
 [架构](ZH-Architecture.md)里画出的那些边界，背后的精确机制都在这一页。本页面向任何
 需要改动中继、又不想弄坏那些代价高昂才学到的东西的人 —— 无论是人还是编码智能体。
 
@@ -103,7 +105,7 @@ src/
 
 热重载 —— 对改动之后开始的工作生效：
 
-`logLevel`、`logRetentionDays`、`thinkEffort`、`upstreamTimeoutSeconds`、
+`logLevel`、`captureFailures`、`logRetentionDays`、`thinkEffort`、`upstreamTimeoutSeconds`、
 `copilotBaseUrl`、`webSearchBackend`、`claudeUpstreamApi`、`models`、`apiKey`
 
 需要重启：
@@ -169,12 +171,11 @@ base URL、超时、协议模式、搜索后端、effort 和目录视图。后�
 结果中没有目标模型也一样。输出预算处理不能在 SSE 开始后重新发现并改变能力；
 token 计数仍完全本地，不会固定或刷新推理目录。
 
-目录未列出的模型会触发重新发现，这样启动后 Copilot 新增的模型也能被找到。对于中继
+已选但目录未列出的模型可以触发重新发现，这样启动后 Copilot 新增的模型也能被找到。对于中继
 在 60 秒内取回的目录，`ensureCopilotModelCatalog` 不再重复发现：这样的目录仍未列出
-该模型，就视为最新结果。Codex 会发送 Copilot 从不列出的内部模型 `codex-auto-review`，
-没有这条规则，每个这样的请求都要先等一次 `/models` 往返，才能被路由到默认模型。
+该模型，就视为最新结果。未选中的模型（包括 `codex-auto-review`）会在调用此辅助函数或任何上游请求之前被拒绝。
 属于其他 base URL 的目录会立即重新发现。新鲜度按请求的 `admittedAt`（由
-`snapshotProxyConfig` 设置）判断，因此同一请求的每个阶段都得出相同结论。调试捕获把
+`snapshotProxyConfig` 设置）判断，因此同一请求的每个阶段都得出相同结论。失败捕获和 debug 捕获把
 接入时的目录年龄记为 `catalogAgeMs`，重放时固定 `admittedAt` 并按该年龄回拨目录时间，
 因此重放与捕获在同样的条件下重新发现。
 
@@ -358,7 +359,9 @@ WebSearch 检索使用这个当前值，翻译路径的最终回答 payload 直�
 
 `src/lib/models.ts` 按路由代次与目录准备有序选择。`snapshotRuntimeState` 保证配置重载时活动请求继续使用原代次。`getSelectedModelIds()` 返回 `GET /v1/models` 使用的 Claude 侧 ID；`getUpstreamModelIds()` 返回供启动预检与 tokenizer 预加载使用的有序上游 ID。
 
-- `matchModelId` 先精确匹配所选列表或目录中的 ID，再匹配 Claude 系列。`routeModelId` 为 Messages 回退到第一项，并拒绝旧的虚构桌面 ID。Responses 用 `resolveCodexModel` 校验适用的端点。
+- `matchModelId` 安全接收未知输入，去除首尾空白、转小写并移除所有 `[1m]` 后，只检查已选 `byKey` 索引。目录提供上游大小写，不赋予客户端权限。`routeModelId` 对未匹配模型返回静态 Anthropic HTTP 400 `{type:"error",error:{type:"invalid_request_error",message}}`；旧虚构桌面 ID 保留 setup 错误。不使用系列索引或默认回退。
+- `resolveCodexModel` 在目录发现前执行相同的成员校验，固定能力后只重匹配已选 ID 的上游大小写。其 HTTP 400 格式为 `{error:{message,type:"invalid_request_error",code:"relay_model_not_allowed"}}`；解析出的错误模型格式仍使用 `missing_model`。端点/能力错误保持独立。Messages 和 count_tokens 在推理/SSE 或 tokenization 前校验；翻译不会重新路由已准入的 `upstreamModel`。
+- 每个请求的不可变 `routingGeneration` 跨重载保持不变：活动请求继续使用旧列表，新请求拒绝已移除的 ID。内部深度探测临时设置 `modelRouting={models:[id]}`，结束后恢复。显式 `webSearchBackend` 独立使用规范化，不经过客户端准入。两者都不是客户端可控的绕过方式。Claude Code 后台标题/Explore/Haiku/子代理 ID 也必须选中；setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。
 - `canonicalModelId` 去除 `[1m]`，按目录拼写返回 ID，无目录时使用小写。不可变目录用弱引用索引，不重复扫描，也不长期保留任意客户端名称。`routingPreparations()` 和 `modelNormalizations()` 用于测试这项优化。
 - `normalizeClaudeModelId(model, contextWindowTokens?)` 给出 Claude Code 看到的 ID：任何 ID
   （无论是否为 Claude）自己的目录窗口至少为 1,000,000 时加 `[1m]`（即该模型的 1M 版本，目录中
@@ -684,18 +687,7 @@ URL，或 `EnvHttpProxyAgent` 读取的每个代理变量）的凭据注册到 `
 从 chat 消息构造请求体，会把 Codex 的 `custom` 语法工具（`apply_patch`）变成 function
 工具、丢掉 `include`，并丢失加密推理内容。配置方法见 [Codex](ZH-Codex.md)。
 
-**模型。** 目录中没有所请求的 ID 时，`resolveCodexModel` 会刷新一次目录
-（`ensureCopilotModelCatalog`），固定它，然后：
-
-- Copilot 列出且带 `/v1/messages` 的 `claude-*` ID 翻译为 Messages（见下文 **Claude 模型**）；
-  未列出或没有 `/v1/messages` 的会被拒绝；
-- 目录中列出的 ID 原样发送，所以 Codex 自己的 ID（与 Copilot 的相同）会保留 Codex
-  自带的元数据（`apply_patch` 工具和推理等级；上下文窗口取自 Copilot 的模型目录，见
-  [Codex](ZH-Codex.md)）；
-- 目录中没有的 ID，例如 Codex 内部的 `codex-auto-review`，发往默认模型；
-- 条目不是 `chat`、或没有 `/responses` 的模型，在任何上游调用之前就被拒绝。
-
-没有目录时，ID 原样转发。
+**模型。** `resolveCodexModel` 在目录发现前拒绝所选列表之外的 ID；即使没有目录，也不做系列或默认重映射。已选 ID 可刷新缺失的能力（`ensureCopilotModelCatalog`），固定后的目录提供规范上游大小写。已选 Claude ID 必须在发现目录中有可用于聊天的 `/v1/messages` 路由。已选非 Claude ID 使用 `/responses`；公布的端点不兼容或类型不是 chat 时，在推理前拒绝。元数据缺失时保留现有能力策略，但绝不据此准入未选 ID。Codex 自带的请求元数据保持完整；见 [Codex](ZH-Codex.md)。
 
 **改写。** `prepareCodexPayload` 只改动 2026-10-23 用 Codex 形态的请求体探测时
 （`gpt-5.4-nano`、`gpt-6-astra`、`gpt-5.6-sol`）Copilot 返回 HTTP 400 的部分：
@@ -1271,7 +1263,10 @@ Code 的检查，因为 `/healthz` 和 `/v1/models` 都不访问上游。它是�
 `src/lib/request-trace.ts` 的 `RequestTrace` 包装已接入的客户端正文和实际消费的
 上游/下游流，不另开独立 tee。`recordedFetch` 与 `recordedRefresh` 保留有序尝试、
 为重试丢弃的响应及刷新结果。Manifest 记录请求的策略/目录快照、chunk 长度、观察到的
-字节数、正文状态和 handler 是否结束；等正文写入队列完成后，原子替换 `meta.json`。
+字节数、正文状态和 handler 是否结束；等正文写入队列完成后，为保留的捕获原子替换
+`meta.json`。中继自己管理的上游截止时间在本地捕获初始化结束后才开始计时，初始化失败也一样。
+因此，磁盘延迟不会在路由开始前消耗这段时间。上传、目录发现与推理仍共用一个截止时间。
+调用者自己管理的截止时间（例如模型探测的截止时间）不会被重置或延长。
 只有进行捕获的 trace 才持有目录副本：`RequestTrace.create` 在决定捕获之后、第一次文件系统
 写入之前，用请求开始时的目录（`runtime.modelCatalog`，否则为 `config.modelCatalog`）填充
 `manifest.runtime.models`。不捕获的请求不设置 `models`，也从不复制目录；`catalogCurrent` 和
@@ -1296,21 +1291,51 @@ Code 的检查，因为 `/healthz` 和 `/v1/models` 都不访问上游。它是�
 避免原始 payload 泄漏，再单独记录一条安全失败摘要。设备认证提示通过明确回调绕过
 安静启动模式。
 
-只有 debug 才生成正文文件。`safeHeaders` 使用不含认证 header 的允许列表，策略快照
-省略 bearer token 和私有上游 URL 尾部。**原始正文字节刻意不脱敏**，可能包含提示词、
+接入时，`createServer` 优先选择 debug 捕获，否则在未设置 `captureFailures: false`
+时选择仅保留失败的捕获。Replay 传输始终禁用录制。只有已接入的 `/v1/*` POST 会到达
+录制器；接入前被 Host/Origin/认证/content-type 拒绝的请求及非 POST 请求不会创建捕获。
+请求的模式保持不变，热重载只影响之后接入的请求。
+
+Debug 把全部捕获写入 `captures/<local-date>/<request-id>/`。默认的
+`captureFailures: true` 在结果尚未知时，就把每个已接入请求流式写入私有磁盘上的
+`failures/<local-date>/<request-id>/`。handler、客户端正文、取消及写入全部结束后，
+`keepFailureCapture` 结合 trace 状态与 `OutcomeObserver` 标记来保留错误和无法确定
+的记录，后来的完成元数据不会清除这些标记。HTTP/传输/handler/刷新错误、中止（`499`）、后来恢复
+之前的失败尝试、协议拒答（包括 Responses 拒答事件/内容）和 WebSearch 错误都会保留。
+Responses 的失败/取消或非 token 上限导致的未完成也算失败。不扫描内容关键词。
+普通的 `length`、`max_tokens` 或 `max_output_tokens` 本身不算失败。
+缺少生成终止标记、元数据格式错误，或超过 2 × 1024 × 1024 个解码字符（整个 JSON
+正文或单条 SSE 行，ASCII 时约 2 MiB）会标为无法确定；token 计数不要求生成终止标记。
+捕获错误/不完整正文状态也会触发保留。这些标记均不改变上游响应、路由或重试。
+
+对于无异常且完整的记录，先关闭 handle，再由 `deleteCapture` 检查记住的目录/文件
+身份及已知单链接文件集合。正文先于元数据删除；删除完成前一直保留 pending manifest，
+避免中断后留下标为完整的部分记录。未知或变化的文件保留，不递归删除。成功删除后，
+诊断捕获状态为 `off`，它也可能表示未保留，而不只是被禁用。保留的失败路径及捕获状态
+在结束后以 `info` 记录。删除成功正文**不是安全擦除**。
+
+`safeHeaders` 使用不含认证 header 的允许列表，策略快照省略 bearer token 和私有上游 URL 尾部。**原始正文字节刻意不脱敏**，可能包含提示词、
 工具结果或上游回显中的凭据。有界异步写入队列不会让磁盘吞吐阻塞转发；过载/写入失败
-会将捕获标为不完整，而不是静默截断后仍声称可以重放。操作限制、权限和安全处理见
+会将捕获标为不完整，而不是静默截断后仍声称可以重放。上限为每请求 8 MiB 排队字节、
+每正文 100,000 个 chunk；单个出站正文超过 8 MiB 时，此队列无法完整录制。没有总磁盘
+配额，仅保留失败的模式也会临时写入成功流量。失败/取消从不为补全录制而读取隐藏字节。
+支持路径的部分捕获重放结果为 `INCOMPLETE`，而不是 `MATCH`。操作限制、权限和安全处理见
 [日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
-`cleanupCaptures` 与日志共用 `logRetentionDays`，按本地日历日期目录计龄，在启动/
-重载时运行。`cleanupCapturesIfDue` 在非重放请求中增加每小时一次的检查。活动捕获和
-owner 存活/未知的 pending 记录保留，只有 `ESRCH` 才证明 pending owner 已退出。
+`cleanupCaptures` 与日志共用 `logRetentionDays`，按两个根目录中的本地日历日期目录
+计龄，在启动/重载时运行。`models --deep` 在探测前按配置的天数初始化它，退出前等待
+捕获完成，因此即使在 `info` 下，保留的完整失败探测也可提供重放。配置的保留期尚未
+初始化时，不进行隐式清理。`cleanupCapturesIfDue` 在非重放请求中增加每小时一次的检查。
+活动捕获和 owner 存活/未知的 pending 记录保留，只有 `ESRCH` 才证明 pending owner 已退出。
 清理要求目录/manifest 身份有效，且只含已知的普通单链接文件；未知或变化中的内容
 不动。`flushCaptures` 在优雅关停时等待清理与 pending 捕获，不能挽救崩溃或 SIGKILL。
 
-`src/replay.ts` 的 `replayCapture` 在进程内调用 `createServer(config).fetch` 前校验
-元数据/schema、固定正文文件名、chunk 总长、路径与大小限制。`withRecordedTransport`
-只按原顺序提供记录的上游响应、错误和刷新结果。不创建监听器/socket，不执行设备认证、
+`src/replay.ts` 的 `replayCapture` 在 `captures/` 和 `failures/` 的日期目录中查找
+UUID，跨根目录或日期的重复 ID 因歧义被拒绝；仍支持显式目录。进程内调用
+`createServer(config).fetch` 前会校验元数据/schema、固定正文文件名、chunk 总长、路径
+与大小限制。现有客户端路径允许列表只接受 `/v1/messages` 和
+`/v1/messages/count_tokens`；`/v1/responses` 及未知路径只供查看，返回 `MALFORMED`。
+`withRecordedTransport` 只按原顺序提供记录的上游响应、错误和刷新结果。不创建监听器/socket，不执行设备认证、
 token 交换，不写配置或新捕获。它比较当前 handler 实际生成的出站 JSON 与最终 JSON/SSE；
 未消费或意外的操作被标为差异，不回退到网络。已校验 manifest 的请求 ID 通过内部
 recorded transport 传入，以准确复现本地错误关联文本；客户端 header 无权选择此 ID。
@@ -1425,7 +1450,7 @@ drain 进行中执行。它的定时器来自 `node:timers`，而不是全局 `s
 Node 22.13.1 的路径 stat 报告 `dev` 为 0，句柄 stat 报告卷序列号，所以在那里比较 `dev` 会
 拒绝每次打开并丢弃每一批。因此 `src/lib/file-identity.ts` 的 `sameOpenedFile` 在 Windows 上
 把为 0 的 `dev` 视为未报告，只比较文件索引（`ino`），这比同时比较两者的证据弱；两个非 0 的
-`dev` 仍必须相等，其他平台比较两者。两次路径 stat 用严格的 `sameFile` 比较。debug 捕获写入、
+`dev` 仍必须相等，其他平台比较两者。两次路径 stat 用严格的 `sameFile` 比较。正文捕获写入、
 捕获保留清理和 `copilot-relay replay` 使用同一对函数。
 
 #141 之前，每条日志各自执行目录检查、open、stat、chmod、追加和 close，一批突发日志可能

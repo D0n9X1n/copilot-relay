@@ -115,7 +115,6 @@ interface Selection {
   offered: readonly string[]
   pins: Map<string, string>
   byKey: Map<string, string>
-  byFamily: Map<string, string>
   searchBackend?: string
 }
 
@@ -129,15 +128,10 @@ const selections = new WeakMap<ModelRoutingConfig, GenerationSelections>()
 let preparations = 0
 export const routingPreparations = (): number => preparations
 
-// A picker alias names the family itself or a dashed Claude model, never a substring of another ID.
-const claudeFamily = (key: string): string | undefined =>
-  /^(?:claude-(?:\d+(?:[.-]\d+)*-)?)?(opus|sonnet|haiku|fable|mythos)(?:-|$)/.exec(key)?.[1]
-
 const prepareSelection = (routing: ModelRoutingConfig, catalog?: Catalog): Selection => {
   preparations++
   const pins = new Map<string, string>()
   const byKey = new Map<string, string>()
-  const byFamily = new Map<string, string>()
   const offered: string[] = []
   let searchBackend: string | undefined
   for (const configured of routing.models) {
@@ -157,11 +151,6 @@ const prepareSelection = (routing: ModelRoutingConfig, catalog?: Catalog): Selec
     const knownWindowId = window !== undefined && window >= 1_000_000 ? `${id}[1m]` : id
     const visibleId = window === undefined ? configured : knownWindowId
     offered.push(visibleId)
-    const family = isClaudeModelId(id) ? claudeFamily(key) : undefined
-    if (family && !byFamily.has(family)) {
-      byFamily.set(family, id)
-    }
-
     // A catalog can verify retrieval only when it advertises Responses. With no catalog at all,
     // direct embedders retain their non-Claude Responses fallback.
     const servesResponses = catalog === undefined ? !isClaudeModelId(id) : entry?.supportedEndpoints?.includes("/responses")
@@ -170,7 +159,7 @@ const prepareSelection = (routing: ModelRoutingConfig, catalog?: Catalog): Selec
     }
   }
 
-  return { pins, byKey, byFamily, upstream: Object.freeze([...byKey.values()]), offered: Object.freeze(offered), searchBackend }
+  return { pins, byKey, upstream: Object.freeze([...byKey.values()]), offered: Object.freeze(offered), searchBackend }
 }
 
 const preparedSelection = (catalog: Catalog | undefined): Selection => {
@@ -202,27 +191,29 @@ export const selectedSearchBackend = (catalog: Catalog | undefined): string | un
 export const staleDesktopMessage = "This desktop model route is no longer available. Run copilot-relay setup again and select a current model."
 export const isRetiredDesktopRoute = (id: string): boolean => /^claude-(?:opus|sonnet|haiku)-relay$/i.test(id)
 
-// A concrete match is an exact selected/catalog ID or a selected member of the requested
-// family. With no match, each API applies its own fallback and unsupported-model contract.
-export const matchModelId = (model: string, catalog: Catalog | undefined): string | undefined => {
-  const selection = preparedSelection(catalog)
-  const key = model.trim().replace(/\[1m\]/gi, "").toLowerCase()
-  const exact = selection.byKey.get(key) ?? (catalog && catalogIndex(catalog).get(key))
-  if (exact !== undefined) {
-    return exact
+export const modelNotAllowedMessage = "The requested model is not allowed. Use an exact ID from the configured models list."
+
+// Client admission is selected-only. Normalization changes spelling, never model identity.
+export const matchModelId = (model: unknown, catalog: Catalog | undefined): string | undefined => {
+  if (typeof model !== "string") {
+    return undefined
   }
 
-  const family = claudeFamily(key)
-  return family && selection.byFamily.get(family)
+  const key = model.trim().replace(/\[1m\]/gi, "").toLowerCase()
+  return preparedSelection(catalog).byKey.get(key)
 }
 
-export const routeModelId = (model: string): string => {
-  const catalog = currentCopilotCatalog()
-  if (isRetiredDesktopRoute(model.trim().replace(/\[1m\]/gi, ""))) {
+export const routeModelId = (model: unknown): string => {
+  if (typeof model === "string" && isRetiredDesktopRoute(model.trim().replace(/\[1m\]/gi, ""))) {
     throw invalidRequest(staleDesktopMessage)
   }
 
-  return matchModelId(model, catalog) ?? preparedSelection(catalog).upstream[0]
+  const matched = matchModelId(model, currentCopilotCatalog())
+  if (matched === undefined) {
+    throw invalidRequest(modelNotAllowedMessage)
+  }
+
+  return matched
 }
 
 // Each catalog's keys by their lowercase form, built on first use. A published catalog is never

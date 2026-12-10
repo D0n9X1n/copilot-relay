@@ -13,9 +13,11 @@ process.env.CONSOLA_LEVEL = "0"
 
 const { createServer } = await import("../../src/server")
 const { runtimeState } = await import("../../src/lib/state")
+const { flushCaptures } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
@@ -147,7 +149,7 @@ const relay = async (
   assert(address && typeof address === "object")
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  // Only the model under test is selected, so the requested alias reaches it.
+  // Select the exact model the fixture requests.
   runtimeState.modelRouting = { models: [model] }
   const app = createServer({
     copilotBaseUrl: baseUrl,
@@ -162,7 +164,7 @@ const relay = async (
   const response = await app.fetch(new Request("http://localhost/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(claudeRequest),
+    body: JSON.stringify({ ...claudeRequest, model }),
   }))
 
   assert.equal(response.status, 200, await response.clone().text())

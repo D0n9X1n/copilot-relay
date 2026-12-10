@@ -197,3 +197,74 @@ test("missing captures return an exit-1 result without exposing the target", asy
   assert.equal(result.exitCode, 1)
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CAPTURE_NAME/)
 })
+
+test("UUID lookup finds failure captures and rejects cross-root ambiguity", async () => {
+  const capture = await fixture()
+  const destination = capture.directory.replace(`${path.sep}captures${path.sep}`, `${path.sep}failures${path.sep}`)
+  await fs.mkdir(path.dirname(destination), { recursive: true })
+  await fs.rename(capture.directory, destination)
+  assert.equal((await replayCapture(capture.id)).verdict, "MATCH")
+  await fs.cp(destination, capture.directory, { recursive: true })
+  assert.equal((await replayCapture(capture.id)).verdict, "MALFORMED")
+})
+
+test("UUID lookup skips a missing debug root but rejects symlinked failure roots", { skip: process.platform === "win32" }, async () => {
+  const capture = await fixture()
+  const debugRoot = path.dirname(path.dirname(capture.directory))
+  const failureRoot = path.join(path.dirname(debugRoot), "failures")
+  const destination = capture.directory.replace(`${path.sep}captures${path.sep}`, `${path.sep}failures${path.sep}`)
+  await fs.mkdir(path.dirname(destination), { recursive: true })
+  await fs.rename(capture.directory, destination)
+  await fs.rename(debugRoot, `${debugRoot}-saved`)
+  try {
+    assert.equal((await replayCapture(capture.id)).verdict, "MATCH")
+    await fs.rename(failureRoot, `${failureRoot}-saved`)
+    await fs.symlink(`${failureRoot}-saved`, failureRoot, "dir")
+    try {
+      assert.equal((await replayCapture(capture.id)).verdict, "MALFORMED")
+    } finally {
+      await fs.unlink(failureRoot)
+      await fs.rename(`${failureRoot}-saved`, failureRoot)
+    }
+  } finally {
+    await fs.rename(`${debugRoot}-saved`, debugRoot)
+  }
+})
+
+test("complete failed count_tokens captures replay offline while Responses remain inspection-only", async () => {
+  const { paths } = await import("../../src/lib/paths")
+  const { formatLogDate } = await import("../../src/lib/paths")
+  const config = { host: "localhost", port: 0, copilotBaseUrl: "http://127.0.0.1:1", copilotToken: "fixture-token", upstreamTimeoutMs: 1000, vsCodeVersion: "test" }
+  for (const route of ["/v1/messages/count_tokens", "/v1/responses"]) {
+    const response = await createServer(config).fetch(new Request(`http://localhost${route}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: '{"model":"gpt-6.2-astra","messages":null}',
+    }))
+    assert.equal(response.status, 400)
+    await response.text()
+    const { flushCaptures } = await import("../../src/lib/request-trace")
+    await flushCaptures()
+    const id = response.headers.get("x-copilot-relay-request-id")!
+    const directory = path.join(paths.appDir, "failures", formatLogDate(new Date()), id)
+    const manifest = JSON.parse(await fs.readFile(path.join(directory, "meta.json"), "utf8"))
+    assert.equal(manifest.captureState, "complete")
+    assert.equal(manifest.status, 400)
+    const result = await replayCapture(id)
+    assert.equal(result.verdict, route === "/v1/responses" ? "MALFORMED" : "MATCH")
+  }
+})
+
+test("count_tokens fallback preserves the caught failure while its complete response still replays", async () => {
+  const { withTraceObserver } = await import("../../src/lib/request-trace")
+  let trace: import("../../src/lib/request-trace").RequestTrace | undefined
+  const response = await withTraceObserver((value) => {
+    trace = value
+  }, () => createServer({ host: "localhost", port: 0, copilotBaseUrl: "http://127.0.0.1:1", copilotToken: "fixture-token", upstreamTimeoutMs: 1000, vsCodeVersion: "test" }).fetch(new Request("http://localhost/v1/messages/count_tokens", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{",
+  })))
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { input_tokens: 1 })
+  assert.ok(trace)
+  await trace.finished
+  assert.equal(trace.diagnosticSnapshot().capture.state, "complete")
+  assert.equal((await replayCapture(trace.requestId)).verdict, "MATCH")
+})

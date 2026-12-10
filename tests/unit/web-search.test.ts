@@ -35,6 +35,11 @@ const { withUpstreamDeadline } = await import("../../src/lib/deadline")
 const { registerSensitiveOrigin } = await import("../../src/lib/redact")
 const { log, setLogLevel, flushLogs } = await import("../../src/lib/log")
 const { runtimeState } = await import("../../src/lib/state")
+const { routeModelId } = await import("../../src/lib/models")
+
+test.afterEach(() => {
+  delete runtimeState.modelRouting
+})
 
 test.after(async () => {
   await flushLogs()
@@ -54,6 +59,7 @@ test("retrieval selects the first eligible Responses model, independently of ord
   runtimeState.modelRouting = { models: [...config.modelCatalog.models.keys()] }
   try {
     assert.equal(getWebSearchBackendModel(config), "search-a")
+    runtimeState.modelRouting = { models: ["search-a"] }
     assert.equal(getWebSearchBackendModel({ ...config, webSearchBackend: "SEARCH-B[1m]" }), "search-b")
   } finally {
     delete runtimeState.modelRouting
@@ -68,6 +74,8 @@ test("search retrieval honors its backend capabilities without turning into ordi
     modelCatalog: { baseUrl: config.copilotBaseUrl, models: new Map([["future-search", capabilities]]) },
   })
   const sent: Array<{ path: string; body: Record<string, any> }> = []
+  runtimeState.modelRouting = { models: ["claude-opus-5.5"] }
+  assert.throws(() => routeModelId("future-search"))
 
   await withRecordedTransport({
     fetch: async (request) => {

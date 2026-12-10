@@ -23,7 +23,10 @@ const { runtimeState } = await import("../../src/lib/state")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs, log } = await import("../../src/lib/log")
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
@@ -68,7 +71,7 @@ const post = (config: ProxyConfig, payload: Partial<ClaudeMessagesPayload> = {})
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      model: "sonnet",
+      model: runtimeState.modelRouting!.models[0],
       max_tokens: 16,
       messages: [{ role: "user", content: "Reply OK." }],
       ...payload,
@@ -728,7 +731,7 @@ test("provider reload cannot change an admitted Responses search final pass", as
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          model: "sonnet",
+          model: id,
           stream: true,
           max_tokens: 128,
           messages: [{ role: "user", content: "Find a reference" }],
@@ -1191,14 +1194,14 @@ test("retired desktop names return a setup error on both APIs and local counting
   })
 })
 
-for (const [incoming, endpoint, model, alias] of [
-  ["messages", "/chat/completions", "claude-sonnet-wire", "sonnet"],
-  ["messages", "/v1/messages", "claude-sonnet-wire", "sonnet"],
-  ["messages", "/responses", "gpt-wire", "default"],
-  ["responses", "/responses", "gpt-wire", "codex-auto-review"],
-  ["responses", "/v1/messages", "claude-sonnet-wire", "sonnet"],
+for (const [incoming, endpoint, model] of [
+  ["messages", "/chat/completions", "claude-sonnet-wire"],
+  ["messages", "/v1/messages", "claude-sonnet-wire"],
+  ["messages", "/responses", "gpt-wire"],
+  ["responses", "/responses", "gpt-wire"],
+  ["responses", "/v1/messages", "claude-sonnet-wire"],
 ]) {
-  test(`${incoming} to ${endpoint}: model aliases preserve the exact upstream body and local count`, async () => {
+  test(`${incoming} to ${endpoint}: case and context spellings preserve the exact upstream body and local count`, async () => {
     const config = configFor(model, { supportedEndpoints: [endpoint], name: "Fixture Display Label" })
     config.claudeUpstreamApi = "auto"
     config.modelCatalog!.fetchedAt = Date.now()
@@ -1214,7 +1217,7 @@ for (const [incoming, endpoint, model, alias] of [
       },
       refresh: async () => {},
     }, async () => {
-      for (const requested of [model, alias]) {
+      for (const requested of [model, `  ${model.toUpperCase()}[1M][1m]  `]) {
         const claude = {
           model: requested, max_tokens: 16, metadata: { user_id: "stable-session" },
           system: [{ type: "text", text: "Stable prefix", cache_control: { type: "ephemeral" } }],

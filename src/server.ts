@@ -238,12 +238,17 @@ export const createServer = (config: ProxyConfig) => {
 
     // Each request keeps the policy it was admitted with, even across a hot reload.
     const policy = snapshotProxyConfig(config)
+    let capture: boolean | "failures" = false
+    if (!isReplayTransport()) {
+      capture = isDebugLogging() || (policy.captureFailures !== false && "failures")
+    }
+
     const trace = await RequestTrace.create(
       c.get("requestId"),
       c.req.raw,
       policy,
       runtime,
-      !isReplayTransport() && isDebugLogging(),
+      capture,
       c.env?.upstreamDeadline,
     )
     c.set("config", policy)

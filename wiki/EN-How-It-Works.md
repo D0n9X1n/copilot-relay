@@ -1,5 +1,7 @@
 # How copilot-relay works
 
+[中文](ZH-How-It-Works.md)
+
 `copilot-relay` is a local Claude Messages API relay backed by GitHub Copilot. It
 also serves Codex the OpenAI Responses API; see [Codex](EN-Codex.md).
 
@@ -30,7 +32,7 @@ flowchart TD
     N --> U
     U --> B["Claude JSON or SSE response"]
     B --> C
-    R -.->|"Debug"| D["Private observed-body captures"]
+    R -.->|"Failure or debug capture"| D["Private observed-body captures"]
     B -.-> D
     D -.-> P["Offline current-handler replay"]
 ```
@@ -104,7 +106,7 @@ Other OpenAI-compatible routes, such as Chat Completions, are intentionally not 
 
 ## Model routing
 
-`models` is an ordered, nonempty list; the first ID is the default. Messages routes prefer an exact selected or catalog ID (case-insensitive, ignoring `[1m]`), then the first selected member of a recognized Claude family, then the default. A retired synthetic desktop route is rejected, not silently redirected. `GET /v1/models` advertises only the selection. See [Models](EN-Models.md).
+`models` is an ordered, nonempty client allowlist; the first ID is the setup/preflight default. Messages, token counting and Responses require an exact selected ID after whitespace, case and `[1m]` normalization. Missing, malformed and unselected IDs return HTTP 400 before request-triggered discovery or streaming, with no family alias or model fallback. Catalog membership alone grants no permission. A retired synthetic desktop route is also rejected. Background title/Explore/Haiku/subagent requests follow the same rule. `GET /v1/models` advertises the selection. Explicit internal search backends and temporary deep-probe selections remain separate. See [Models](EN-Models.md).
 
 ## Copilot API surface
 
@@ -140,7 +142,7 @@ On startup, the relay reuses the cached Copilot token if it has more than 60
 seconds left. Otherwise it refreshes from `github_token`.
 
 Authentication machinery does not log bearer values. That is not a guarantee
-about secrets you include in prompts or tool results, especially in debug captures.
+about secrets you include in prompts or tool results, including failure/debug captures.
 
 ## Streaming
 
@@ -157,16 +159,22 @@ up to five searches per turn, run in parallel. Continuation/history details are 
 
 ## Debug captures and offline replay
 
-With `logLevel: debug`, admitted Messages/count-token/Responses POSTs automatically capture
-raw observed client/upstream/downstream bodies in
-`~/.copilot-relay/captures/<local-date>/<request-id>/`. Auth headers are excluded,
+Default `captureFailures: true` streams every admitted `/v1/*` POST's raw observed
+client/upstream/downstream bodies to private disk under
+`~/.copilot-relay/failures/<local-date>/<request-id>/`. After settlement it deletes
+clean complete requests and keeps failures/indeterminate outcomes. Deletion is not
+secure erasure. `false` disables failure-only recording, but `logLevel: debug`
+still retains all admitted captures under `~/.copilot-relay/captures/<local-date>/<request-id>/`.
+Both roots share `logRetentionDays`, with no total disk quota. Capture does not
+change provider responses, routing or retries. Auth headers are excluded,
 but prompts and tool results can themselves contain secrets: **never share these
 captures wholesale**. Normal logs remain bounded one-line entries; capture failure
 or overload is explicitly incomplete.
 
 `copilot-relay replay <request-id|directory>` runs the current handler using only
 recorded transport and refresh results, without sockets, authentication, or token/
-config writes. It replays Messages and count-tokens captures; Responses captures
-are recorded for inspection but not replayed. A match means the local
+config writes. A UUID searches both roots; duplicate IDs are refused. It replays
+Messages and count-tokens captures; Responses and unknown paths are inspection-only
+(`MALFORMED` in replay). A match means the local
 transformation still matches, not that Copilot will answer the same way now. See
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for limits and exit codes.

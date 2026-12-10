@@ -624,12 +624,8 @@ claudeRoutes.post("/messages", async (c) => {
     }
 
     validateClaudeMessages(claudePayload.messages, true)
-    // Under explicit Messages policy a refreshed exact catalog ID can change the protocol.
-    // Validate common history now, but do not reject native-only controls as translated (or vice versa).
-    const requestedIsClaude = isClaudeModelId(claudePayload.model.trim())
-    const protocolMayChange = config.modelCatalog !== undefined && requestedIsClaude && !isClaudeModelId(upstreamModel)
     const policy = claudeUpstreamPolicy(config)
-    if (policy !== "auto" && !(policy === "messages" && protocolMayChange)) {
+    if (policy !== "auto") {
       validate()
     }
 
@@ -837,6 +833,7 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
     return c.json({ input_tokens: Math.max(1, finalTokenCount) })
   } catch (error) {
     log.error("Error counting tokens:", error)
+    c.get("requestTrace")?.recordFailure(error instanceof HTTPError ? "local-validation" : "internal-error")
     if (error instanceof HTTPError) {
       c.set("requestErrorMessage", error.message)
       return error.response

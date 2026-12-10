@@ -95,7 +95,10 @@ const post = async (app: ReturnType<typeof createServer>, signal?: AbortSignal):
   ...(signal && { signal }),
 }))
 
+const { flushCaptures } = await import("../../src/lib/request-trace")
+
 test.after(async () => {
+  await flushCaptures()
   await flushLogs()
   await fs.rm(home, { recursive: true, force: true })
 })
@@ -348,7 +351,7 @@ test("the WebSearch passes share one deadline, and a turn that crosses it times 
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      model: "opus",
+      model: opus,
       max_tokens: 64,
       messages: [{ role: "user", content: "search the web for copilot docs" }],
       tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }],

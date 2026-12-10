@@ -26,6 +26,10 @@ test.after(async () => {
   await fs.rm(home, { recursive: true, force: true })
 })
 
+test.beforeEach(() => {
+  runtimeState.modelRouting = { models: ["gpt-6-astra", "claude-opus-5.5", "gemini-4-neon"] }
+})
+
 test.afterEach(() => {
   delete runtimeState.modelRouting
   delete runtimeState.modelCatalog
@@ -64,7 +68,7 @@ const claudeCodeTurn = (turns: number): ClaudeMessagesPayload => {
   }
 
   return claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 64,
     system: [
       { type: "text", text: "Static instructions.", cache_control: { type: "ephemeral" } },
@@ -77,7 +81,7 @@ const claudeCodeTurn = (turns: number): ClaudeMessagesPayload => {
 
 test("Claude chat route sends mid-conversation system turns as in-place reminder turns", () => {
   const payload: ClaudeMessagesPayload = {
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     system: "Stable prompt.",
     messages: [
@@ -111,15 +115,15 @@ test("system turns keep the system role off the Claude chat route", () => {
   for (const [model, options] of [
     ["gpt-6-astra", chatRoute],
     ["gpt-6-astra", { endpoint: "/responses" }],
-    ["opus", {}],
-    ["opus", { endpoint: "/responses" }],
+    ["claude-opus-5.5", {}],
+    ["claude-opus-5.5", { endpoint: "/responses" }],
   ] as const) {
     assert.deepEqual(translateToOpenAI({ model, max_tokens: 32, messages }, undefined, undefined, options).messages, expected)
   }
 
-  // The decision uses the resolved upstream model, not the requested alias.
+  // The decision uses the admitted upstream model, not a later routing generation.
   runtimeState.modelRouting = { models: ["gpt-4.1"] }
-  const routed = translateToOpenAI({ model: "claude-opus-5.5", max_tokens: 32, messages }, undefined, undefined, chatRoute)
+  const routed = translateToOpenAI({ model: "claude-opus-5.5", max_tokens: 32, messages }, undefined, undefined, { ...chatRoute, upstreamModel: "gpt-4.1" })
   assert.equal(routed.model, "gpt-4.1")
   assert.deepEqual(routed.messages, expected)
 })
@@ -152,7 +156,7 @@ test("additional Chat routes keep the last four distinct caller-marked messages"
 
 test("cache breakpoints map to Chat messages but not to Responses or an unknown endpoint", () => {
   const payload = claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     system: [
       { type: "text", text: "Static prompt.", cache_control: { type: "ephemeral" } },
@@ -172,7 +176,7 @@ test("cache breakpoints map to Chat messages but not to Responses or an unknown 
   assert.deepEqual(translated.messages.map((message) => message.copilot_cache_control), [{ type: "ephemeral" }, undefined, undefined, { type: "ephemeral" }])
   assert.deepEqual(payload, original)
 
-  for (const [model, options] of [["opus", {}], ["gpt-6-astra", { endpoint: "/responses" }]] as const) {
+  for (const [model, options] of [["claude-opus-5.5", {}], ["gpt-6-astra", { endpoint: "/responses" }]] as const) {
     const other = translateToOpenAI({ ...payload, model }, undefined, undefined, options)
     assert.ok(other.messages.every((message) => message.copilot_cache_control === undefined))
   }
@@ -180,7 +184,7 @@ test("cache breakpoints map to Chat messages but not to Responses or an unknown 
 
 test("a breakpoint on a turn that translates to nothing marks the previous message", () => {
   const translated = translateToOpenAI(claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     output_config: { effort: "low" },
     messages: [
@@ -214,7 +218,7 @@ test("a breakpoint marks the translated message that holds its block", () => {
 
   for (const [content, expected] of cases) {
     const translated = translateToOpenAI(claudeCode({
-      model: "opus",
+      model: "claude-opus-5.5",
       max_tokens: 32,
       messages: [
         { role: "user", content: "Read both." },
@@ -232,7 +236,7 @@ test("a breakpoint marks the translated message that holds its block", () => {
 test("a null system prompt adds no system message on the Claude chat route", () => {
   // Outside the declared type, but a client may send an absent field as null.
   const translated = translateToOpenAI(claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     system: null,
     messages: [{ role: "user", content: "Hi" }],
@@ -243,7 +247,7 @@ test("a null system prompt adds no system message on the Claude chat route", () 
 
 test("an empty system turn adds no reminder on the Claude chat route", () => {
   const translated = translateToOpenAI({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     messages: [{ role: "user", content: "Hi" }, { role: "system", content: "  " }, { role: "user", content: "Continue" }],
   }, undefined, undefined, chatRoute)
@@ -253,7 +257,7 @@ test("an empty system turn adds no reminder on the Claude chat route", () => {
 
 test("a text-bearing effort switch still sets effort when its text becomes a reminder", () => {
   const translated = translateToOpenAI({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     output_config: { effort: "low" },
     messages: [
@@ -393,7 +397,7 @@ for (const [supportedEndpoints, adapted] of autoModeCases) {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(claudeCode({
-          model: "opus",
+          model: "claude-opus-5.5",
           max_tokens: 32,
           messages: [
             { role: "user", content: "Hi" },
@@ -481,7 +485,7 @@ test("a retry keeps the initiator of the attempt it replaces", async () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "opus",
+        model: "claude-opus-5.5",
         max_tokens: 32,
         messages: [
           { role: "user", content: "Fix the failing test." },
@@ -558,7 +562,7 @@ const toolAddition = { type: "tool_addition", tool: { type: "tool_definition", d
 
 test("a tool change in a system turn keeps its text as the reminder and adds the tool on the Claude chat route", () => {
   const translated = translateToOpenAI(foldClaudeToolChanges(claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     tools: [{ name: "Read", input_schema: { type: "object", properties: {} } }],
     messages: [
@@ -573,7 +577,7 @@ test("a tool change in a system turn keeps its text as the reminder and adds the
 
 test("a tool-only system turn adds no message, and its breakpoint marks the previous message", () => {
   const payload = claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     messages: [
       { role: "user", content: "Hi" },
@@ -581,14 +585,14 @@ test("a tool-only system turn adds no message, and its breakpoint marks the prev
     ],
   })
 
-  for (const model of ["opus", "gpt-6-astra"]) {
+  for (const model of ["claude-opus-5.5", "gpt-6-astra"]) {
     assert.deepEqual(translateToOpenAI(foldClaudeToolChanges({ ...payload, model }), undefined, undefined, chatRoute).messages, [
       { role: "user", content: "Hi", copilot_cache_control: { type: "ephemeral" } },
     ])
   }
 
   // Off Chat a tool-only turn adds neither a message nor a breakpoint.
-  for (const [model, options] of [["gpt-6-astra", { endpoint: "/responses" }], ["opus", {}]] as const) {
+  for (const [model, options] of [["gpt-6-astra", { endpoint: "/responses" }], ["claude-opus-5.5", {}]] as const) {
     assert.deepEqual(translateToOpenAI(foldClaudeToolChanges({ ...payload, model }), undefined, undefined, options).messages, [{ role: "user", content: "Hi" }])
   }
 })
@@ -618,7 +622,7 @@ test("a legacy empty system turn keeps today's translation", () => {
 
 test("an effort control beside a tool change waits for the next user turn", () => {
   const payload = claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     output_config: { effort: "low" },
     messages: [
@@ -634,7 +638,7 @@ test("an effort control beside a tool change waits for the next user turn", () =
 
 test("an effort control beside a tool change still sets the next turn's effort", () => {
   const translated = translateToOpenAI(foldClaudeToolChanges(claudeCode({
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     output_config: { effort: "low" },
     messages: [
@@ -662,8 +666,9 @@ const legacyUpstreamBytes: Record<string, string> = {
 }
 
 test("a request without tool changes serializes to the same upstream bytes as before", () => {
+  runtimeState.modelRouting = { models: ["gpt-6.2-astra", "claude-opus-5.5"] }
   const payload = claudeCode({
-    model: "gpt-6-astra",
+    model: "gpt-6.2-astra",
     max_tokens: 32,
     system: [{ type: "text", text: "Stable prompt.", cache_control: { type: "ephemeral" } }],
     tools: [{ name: "Read", description: "Read a file.", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }],
@@ -678,9 +683,9 @@ test("a request without tool changes serializes to the same upstream bytes as be
   })
 
   for (const [label, model, endpoint] of [
-    ["gpt-chat", "gpt-6-astra", "/chat/completions"],
-    ["claude-chat", "opus", "/chat/completions"],
-    ["gpt-responses", "gpt-6-astra", "/responses"],
+    ["gpt-chat", "gpt-6.2-astra", "/chat/completions"],
+    ["claude-chat", "claude-opus-5.5", "/chat/completions"],
+    ["gpt-responses", "gpt-6.2-astra", "/responses"],
   ] as const) {
     const chat = translateToOpenAI(foldClaudeToolChanges({ ...payload, model }), undefined, undefined, { endpoint })
     const body = endpoint === "/responses" ? buildResponsesRequestPayload(chat, "high") : chat

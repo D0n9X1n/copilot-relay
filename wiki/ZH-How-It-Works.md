@@ -1,5 +1,7 @@
 # 运行原理
 
+[English](EN-How-It-Works.md)
+
 `copilot-relay` 是一个本地 Claude Messages API relay，后端使用 GitHub
 Copilot。它也向 Codex 提供 OpenAI Responses API，见 [Codex](ZH-Codex.md)。
 
@@ -27,7 +29,7 @@ flowchart TD
     N --> U
     U --> B["Claude JSON 或 SSE 响应"]
     B --> C
-    R -.->|"Debug"| D["私有已观察正文捕获"]
+    R -.->|"失败或 debug 捕获"| D["私有已观察正文捕获"]
     B -.-> D
     D -.-> P["用当前 handler 离线重放"]
 ```
@@ -96,7 +98,7 @@ flowchart TD
 
 ## 模型路由
 
-`models` 为非空有序列表，第一项是默认 ID。Messages 路由首先精确匹配所选或目录中的 ID（忽略大小写和 `[1m]`），再匹配已识别的 Claude 系列在列表中的第一项，否则使用默认模型。旧桌面配置中的虚构路由会被拒绝，而不会悄悄转发。`GET /v1/models` 只公布所选列表，见[选择模型](ZH-Models.md)。
+`models` 是非空有序的客户端允许列表，第一项为 setup/启动探测的默认 ID。Messages、token 计数和 Responses 在规范首尾空白、大小写及 `[1m]` 后要求精确匹配已选 ID。缺失、格式错误或未选中的 ID 会在请求触发的目录发现或流式响应前返回 HTTP 400，没有系列别名或模型回退。仅存在于目录中不赋予权限。旧桌面配置中的虚构路由也会被拒绝。后台标题/Explore/Haiku/子代理请求遵守相同规则。`GET /v1/models` 公布所选列表。显式内部搜索后端与临时深度探测选择保持独立。见[选择模型](ZH-Models.md)。
 
 ## Copilot 上游接口
 
@@ -130,7 +132,7 @@ flowchart TD
 否则使用 `github_token` 刷新。
 
 认证逻辑不会记录 bearer 值；但这不保证你写进提示词或工具结果的密钥也会被隐藏，
-尤其是在 debug 捕获里。
+包括失败/debug 捕获中的密钥。
 
 ## 流式响应
 
@@ -143,14 +145,19 @@ flowchart TD
 
 ## Debug 捕获与离线重放
 
-开启 `logLevel: debug` 后，通过接入检查的 Messages/token 计数/Responses POST 会自动将实际观察到的
-客户端/上游/下游原始正文捕获到
-`~/.copilot-relay/captures/<local-date>/<request-id>/`。认证 header 不会收录，但提示词
+默认的 `captureFailures: true` 把每个已接入 `/v1/*` POST 实际观察到的客户端/上游/
+下游原始正文流式写入私有磁盘上的 `~/.copilot-relay/failures/<local-date>/<request-id>/`。
+结束后删除无异常且完整的请求，保留失败/无法确定的结果。删除不是安全擦除。`false`
+禁用仅保留失败的录制，但 `logLevel: debug` 仍在
+`~/.copilot-relay/captures/<local-date>/<request-id>/` 下保留全部已接入捕获。两种目录
+共用 `logRetentionDays`，没有总磁盘配额。捕获不改变上游响应、路由或重试。
+认证 header 不会收录，但提示词
 及工具结果本身可能包含密钥：**绝不要整份分享这些捕获**。普通日志仍是有界单行条目，
 捕获失败或过载会明确标为不完整。
 
 `copilot-relay replay <request-id|directory>` 仅使用记录的传输和刷新结果运行当前
-handler，不建 socket、不认证，也不写 token/config。它重放 Messages 和 token 计数的捕获；
-Responses 的捕获只供查看，不会重放。匹配表示本地转换仍与记录一致，
+handler，不建 socket、不认证，也不写 token/config。UUID 会搜索两个根目录，拒绝重复
+ID。它重放 Messages 和 token 计数的捕获；Responses 及未知路径只供查看（重放报告
+`MALFORMED`）。匹配表示本地转换仍与记录一致，
 不代表 Copilot 现在会给出相同答案。限制及退出码见
 [日志与问题排查](ZH-Logging-Troubleshooting.md)。
