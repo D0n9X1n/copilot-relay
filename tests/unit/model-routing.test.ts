@@ -9,6 +9,7 @@ import {
   getUpstreamModelIds,
   isReasoningEffort,
   isConfiguredReasoningEffort,
+  matchModelId,
   normalizeClaudeModelId,
   normalizeCopilotModelId,
   modelNormalizations,
@@ -35,16 +36,33 @@ const useCatalog = (entries: Array<[string, number | undefined]>) => {
   }
 }
 
-test("ordered selections resolve exact catalog IDs before matching a real Claude family", () => {
-  runtimeState.modelRouting = { models: ["fallback", "other-opus", "claude-opus-5.5", "claude-opus-4.8", "claude-sonnet-5"] }
+test("client admission rejects every unselected or malformed model without aliases or fallback", () => {
+  runtimeState.modelRouting = { models: ["gpt-selected", "claude-opus-5.5"] }
+  useCatalog([["GPT-Selected", undefined], ["catalog-only", undefined]])
+
+  for (const model of ["unknown", "catalog-only", "opus", "sonnet", "haiku", "claude-opus-4.8", "default", "codex-auto-review", undefined, null, 42, {}, [], "", "  ", "[1m]"]) {
+    assert.equal(matchModelId(model, runtimeState.modelCatalog?.models), undefined)
+    assert.throws(() => routeModelId(model), (error: unknown) => {
+      assert.ok(error instanceof Error && "response" in error)
+      assert.equal((error.response as Response).status, 400)
+      assert.equal(error.message, "The requested model is not allowed. Use an exact ID from the configured models list.")
+      return true
+    })
+  }
+
+  assert.equal(routeModelId("  GPT-SELECTED[1M][1m]  "), "GPT-Selected")
+  assert.equal(routeModelId("CLAUDE-OPUS-5.5[1m]"), "claude-opus-5.5")
+})
+
+test("ordered selections accept only their exact IDs and preserve catalog wire casing", () => {
+  runtimeState.modelRouting = { models: ["fallback", "other-opus", "claude-opus-5.5", "claude-opus-4.8", "claude-sonnet-5", "claude-opus-exact"] }
   useCatalog([["Claude-Opus-EXACT", undefined]])
 
   assert.equal(routeModelId("ClAuDe-OpUs-ExAcT[1m]"), "Claude-Opus-EXACT")
   assert.equal(routeModelId("claude-opus-4.8"), "claude-opus-4.8")
-  assert.equal(routeModelId("opus"), "claude-opus-5.5")
-  assert.equal(routeModelId("CLAUDE-SONNET-4-20260101[1M]"), "claude-sonnet-5")
-  assert.equal(routeModelId("accidental-opus-lab"), "fallback")
-  assert.equal(routeModelId("haiku"), "fallback")
+  for (const id of ["opus", "CLAUDE-SONNET-4-20260101[1M]", "accidental-opus-lab", "haiku"]) {
+    assert.throws(() => routeModelId(id))
+  }
 })
 
 test("request snapshots share one immutable selection per publication", () => {
@@ -57,7 +75,7 @@ test("request snapshots share one immutable selection per publication", () => {
   assert.equal(first.modelRouting, second.modelRouting)
   assert.ok(Object.isFrozen(first.modelRouting?.models))
   withRuntimeState(first, () => {
-    assert.equal(routeModelId("default"), "model-0")
+    assert.equal(routeModelId("model-0"), "model-0")
     assert.equal(getUpstreamModelIds(), getUpstreamModelIds())
     assert.equal(getSelectedModelIds(), getSelectedModelIds())
   })
@@ -111,7 +129,7 @@ test("canonicalizes Copilot IDs with and without a catalog", () => {
 })
 
 test("keeps the verified Opus 5.5 upstream ID without context aliases", () => {
-  assert.equal(routeModelId("opus"), "claude-opus-5.5")
+  assert.throws(() => routeModelId("opus"))
   assert.equal(routeModelId("claude-opus-5.5"), "claude-opus-5.5")
   assert.equal(normalizeCopilotModelId("claude-opus-5.5"), "claude-opus-5.5")
   assert.equal(normalizeClaudeModelId("claude-opus-5.5"), "claude-opus-5.5")
@@ -160,87 +178,36 @@ test("splits Claude-facing and upstream configured model ids", () => {
     "claude-opus-4.8",
   ])
   assert.equal(routeModelId("gpt-5.6-sol[1m]"), "gpt-5.6-sol")
-  assert.equal(routeModelId("default"), "gpt-5.6-sol")
+  assert.throws(() => routeModelId("default"))
 })
 
-test("routes genuine Opus aliases to the first selected Claude Opus model", () => {
-  runtimeState.modelRouting = {
-    models: ["gpt-test", "claude-opus-test"],
-  }
-
-  assert.equal(routeModelId("opus"), "claude-opus-test")
-  assert.equal(routeModelId("claude-opus-4.8"), "claude-opus-test")
-  assert.equal(routeModelId("  Claude-OPUS-4.8  "), "claude-opus-test")
-  assert.equal(routeModelId("anything else"), "gpt-test")
-})
-
-// A picker family absent from the selection goes to the first model. A selected
-// Claude family wins even when that model is not first.
-test("routes Claude picker aliases through the ordered selection", () => {
-  runtimeState.modelRouting = {
-    models: ["gpt-test", "claude-opus-test"],
-  }
-
-  for (const model of [
-    "default",
-    "haiku",
-    "claude-haiku-4.5",
-    "sonnet",
-    "sonnet[1m]",
-    "claude-sonnet-5",
-    "fable",
-  ]) {
-    assert.equal(routeModelId(model), "gpt-test")
-  }
-
-  for (const model of ["opus", "opus[1m]", "claude-opus-4.8"]) {
-    assert.equal(routeModelId(model), "claude-opus-test")
+test("unselected concrete versions and bare family aliases never remap", () => {
+  runtimeState.modelRouting = { models: ["gpt-test", "claude-opus-test"] }
+  for (const model of ["opus", "opus[1m]", "claude-opus-4.8", "  Claude-OPUS-4.8  ", "anything else", "default", "haiku", "claude-haiku-4.5", "sonnet", "sonnet[1m]", "claude-sonnet-5", "fable"]) {
+    assert.throws(() => routeModelId(model))
   }
 
   assert.deepEqual(getSelectedModelIds(), ["gpt-test", "claude-opus-test"])
 })
 
-test("routes a catalog ID that is not selected as named without offering it", () => {
-  runtimeState.modelRouting = {
-    models: ["gpt-6-astra", "claude-opus-5.5"],
-  }
-  useCatalog([
-    ["gpt-6-astra", 1_050_000],
-    ["claude-opus-5.5", 1_000_000],
-    ["grok-4.7", 500_000],
-    ["claude-sonnet-5", 200_000],
-  ])
-
-  assert.equal(routeModelId("grok-4.7"), "grok-4.7")
-  assert.equal(routeModelId("GROK-4.7[1M][1m]"), "grok-4.7")
-  assert.equal(routeModelId("claude-sonnet-5"), "claude-sonnet-5")
-  assert.equal(routeModelId("opus[1m]"), "claude-opus-5.5")
-  assert.equal(routeModelId("claude-opus-4-5-20251101"), "claude-opus-5.5")
-  for (const alias of ["sonnet", "haiku", "claude-haiku-4-5-20251001", "codex-auto-review"]) {
-    assert.equal(routeModelId(alias), "gpt-6-astra")
+test("catalog membership alone does not admit a client model", () => {
+  runtimeState.modelRouting = { models: ["gpt-6-astra", "claude-opus-5.5"] }
+  useCatalog([["gpt-6-astra", 1_050_000], ["claude-opus-5.5", 1_000_000], ["grok-4.7", 500_000], ["claude-sonnet-5", 200_000]])
+  for (const model of ["grok-4.7", "GROK-4.7[1M][1m]", "claude-sonnet-5", "opus[1m]", "claude-opus-4-5-20251101", "sonnet", "haiku", "claude-haiku-4-5-20251001", "codex-auto-review"]) {
+    assert.throws(() => routeModelId(model))
   }
 
   assert.deepEqual(getSelectedModelIds(), ["gpt-6-astra[1m]", "claude-opus-5.5[1m]"])
   assert.deepEqual(getUpstreamModelIds(), ["gpt-6-astra", "claude-opus-5.5"])
 })
 
-// An exact ID wins even when its spelling names a different family.
-test("an exact selected ID wins over family matching", () => {
-  runtimeState.modelRouting = {
-    models: ["gpt-opus-lab", "claude-sonnet-5"],
+test("a literal selected ID is accepted even when it spells a bare family or internal name", () => {
+  runtimeState.modelRouting = { models: ["opus", "codex-auto-review", "gpt-opus-lab", "claude-sonnet-5"] }
+  for (const model of ["opus", "codex-auto-review", "gpt-opus-lab", "claude-sonnet-5"]) {
+    assert.equal(routeModelId(`${model.toUpperCase()}[1m]`), model)
   }
 
-  for (const model of ["gpt-opus-lab", "gpt-opus-lab[1m]", "GPT-OPUS-LAB"]) {
-    assert.equal(routeModelId(model), "gpt-opus-lab")
-  }
-
-  for (const model of ["claude-sonnet-5", "claude-sonnet-5[1m]"]) {
-    assert.equal(routeModelId(model), "claude-sonnet-5")
-  }
-
-  assert.equal(routeModelId("opus"), "gpt-opus-lab")
-  assert.equal(routeModelId("haiku"), "gpt-opus-lab")
-  assert.deepEqual(getSelectedModelIds(), ["gpt-opus-lab", "claude-sonnet-5"])
+  assert.throws(() => routeModelId("haiku"))
 })
 
 test("offers one entry when two selections name the same model", () => {
@@ -257,14 +224,14 @@ test("prepares selected IDs once per routing generation and catalog", () => {
   const before = routingPreparations()
 
   for (let index = 0; index < 100; index++) {
-    withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+    withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   }
 
   assert.equal(routingPreparations() - before, 1)
 
   useCatalog([["gpt-6-astra", 1_050_000], ["claude-opus-5.5", 1_000_000]])
   for (let index = 0; index < 100; index++) {
-    withRuntimeState(snapshotRuntimeState(), () => routeModelId("opus"))
+    withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   }
 
   assert.equal(routingPreparations() - before, 2)
@@ -286,7 +253,7 @@ test("republishing identical ordered IDs reuses the preparation without retainin
   assert.equal(routingPreparations() - before, 1)
 
   runtimeState.modelRouting = { models: republished }
-  assert.equal(routeModelId("default"), "republish-c")
+  assert.equal(routeModelId("republish-c"), "republish-c")
   assert.deepEqual(getUpstreamModelIds(), republished)
   assert.equal(routingPreparations() - before, 2)
 
@@ -308,11 +275,11 @@ test("three live routing generations each prepare once", () => {
 
   for (let index = 0; index < 100; index++) {
     const snapshot = snapshots[index % 3]
-    withRuntimeState({ ...snapshot }, () => routeModelId("sonnet"))
+    withRuntimeState({ ...snapshot }, () => routeModelId("claude-opus-5.5"))
   }
 
   assert.equal(routingPreparations() - before, 3)
-  assert.equal(withRuntimeState(snapshots[1], () => routeModelId("haiku")), "gpt-b")
+  assert.equal(withRuntimeState(snapshots[1], () => routeModelId("gpt-b")), "gpt-b")
 })
 
 test("a cold routing source snapshotted many times prepares once", () => {
@@ -320,7 +287,7 @@ test("a cold routing source snapshotted many times prepares once", () => {
   const before = routingPreparations()
 
   for (let index = 0; index < 100; index++) {
-    withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+    withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   }
 
   assert.equal(routingPreparations() - before, 1)
@@ -329,11 +296,11 @@ test("a cold routing source snapshotted many times prepares once", () => {
 test("a selection the warm catalog omits is normalized once per generation and catalog", () => {
   runtimeState.modelRouting = { models: ["GPT-NOT-LISTED[1m]", "claude-opus-5.5"] }
   useCatalog([["claude-opus-5.5", 1_000_000]])
-  withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+  withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   const before = modelNormalizations()
 
   for (let index = 0; index < 100; index++) {
-    assert.equal(withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet")), "gpt-not-listed")
+    assert.equal(withRuntimeState(snapshotRuntimeState(), () => routeModelId("gpt-not-listed")), "gpt-not-listed")
   }
 
   assert.equal(modelNormalizations() - before, 0)
@@ -341,10 +308,10 @@ test("a selection the warm catalog omits is normalized once per generation and c
   // Without a catalog, the same: the selection is computed once for this generation, then never again.
   delete runtimeState.modelCatalog
   runtimeState.modelRouting = { models: ["GPT-NO-CATALOG[1m]", "claude-opus-5.5"] }
-  withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+  withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   const beforeWithout = modelNormalizations()
   for (let index = 0; index < 100; index++) {
-    assert.equal(withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet")), "gpt-no-catalog")
+    assert.equal(withRuntimeState(snapshotRuntimeState(), () => routeModelId("gpt-no-catalog")), "gpt-no-catalog")
   }
 
   assert.equal(modelNormalizations() - beforeWithout, 0)
@@ -353,7 +320,7 @@ test("a selection the warm catalog omits is normalized once per generation and c
 test("selected IDs are canonicalized once per catalog and other names every time", () => {
   runtimeState.modelRouting = { models: ["GPT-6-ASTRA[1m]", "claude-opus-5.5"] }
   useCatalog([["gpt-6-astra", 1_050_000], ["claude-opus-5.5", 1_000_000]])
-  withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+  withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   const before = modelNormalizations()
 
   for (const spelling of ["GPT-6-ASTRA[1m]", "gpt-6-astra", "gpt-6-astra[1m]", "claude-opus-5.5"]) {
@@ -383,11 +350,13 @@ test("a retired selection loses its pin when routing is reloaded, with and witho
 
     runtimeState.modelRouting = { models: ["retired-slot", "claude-opus-5.5"] }
     const oldSnapshot = snapshotRuntimeState()
-    withRuntimeState(oldSnapshot, () => routeModelId("sonnet"))
+    withRuntimeState(oldSnapshot, () => routeModelId("claude-opus-5.5"))
 
     runtimeState.modelRouting = { models: ["replacement-slot", "claude-opus-5.5"] }
-    withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+    withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
 
+    assert.throws(() => routeModelId("retired-slot"))
+    assert.equal(withRuntimeState(oldSnapshot, () => routeModelId("retired-slot")), "retired-slot")
     const before = modelNormalizations()
     withRuntimeState(snapshotRuntimeState(), () => {
       normalizeCopilotModelId("retired-slot")
@@ -408,7 +377,7 @@ test("distinct selections across many reloads do not keep earlier selections' pi
   useCatalog([["claude-opus-5.5", 1_000_000]])
   for (let index = 0; index < 50; index++) {
     runtimeState.modelRouting = { models: [`reload-slot-${index}`, "claude-opus-5.5"] }
-    withRuntimeState(snapshotRuntimeState(), () => routeModelId("sonnet"))
+    withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
   }
 
   const before = modelNormalizations()
@@ -434,7 +403,7 @@ test("an oversized model name is canonicalized each time and not cached", () => 
 
 test("a snapshot serializes only the ordered selection", () => {
   runtimeState.modelRouting = { models: ["gpt-6-astra", "claude-opus-5.5"] }
-  withRuntimeState(snapshotRuntimeState(), () => routeModelId("opus"))
+  withRuntimeState(snapshotRuntimeState(), () => routeModelId("claude-opus-5.5"))
 
   assert.deepEqual(Object.keys(snapshotRuntimeState().modelRouting ?? {}), ["models"])
   assert.deepEqual(JSON.parse(JSON.stringify(snapshotRuntimeState().modelRouting)), {

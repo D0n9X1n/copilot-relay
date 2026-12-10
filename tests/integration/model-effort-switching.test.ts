@@ -52,7 +52,7 @@ const tools: ClaudeTool[] = [
 // names are shortened and suffixed with a hash. GPT models allow 128, which longName fits.
 const modelName = (model: string, name: string) => model.startsWith("gpt-") || name.length <= 64 ? name
   : `${name.replace(/_+/g, "_").slice(0, 53)}_${createHash("sha1").update(name).digest("hex").slice(0, 10)}`
-const selector = (model: string) => model === gpt ? `${gpt}[1m]` : "claude-opus-5-5"
+const selector = (model: string) => model === gpt ? `${gpt}[1m]` : "claude-opus-5.5"
 const other = (model: string) => model === opus ? gpt : opus
 const limits = (model: string) => ({
   max_context_window_tokens: 100_000, max_prompt_tokens: 90_000,
@@ -682,7 +682,7 @@ for (const stream of [false, true]) {
         }
       },
     }, async () => {
-      const payload: ClaudeMessagesPayload = { model: "opus", max_tokens: 256, stream, messages: [{ role: "user", content: "First." }] }
+      const payload: ClaudeMessagesPayload = { model: opus, max_tokens: 256, stream, messages: [{ role: "user", content: "First." }] }
 
       const pending = post(app, payload).then((response) => readReply(response, stream))
       await Promise.race([entered.promise, pending.then(() => assert.fail("request finished before the upstream barrier"))])
@@ -696,8 +696,14 @@ for (const stream of [false, true]) {
 
       assert.equal(first.model, opus)
 
+      const denied = await post(app, payload)
+      assert.equal(denied.status, 400)
+      await denied.text()
+      assert.equal(calls, 1, "a removed model must not reach upstream")
+
       const next = await readReply(await post(app, {
         ...payload,
+        model: "claude-sonnet-4.6",
         messages: [
           ...payload.messages,
           { role: "assistant", content: first.content },

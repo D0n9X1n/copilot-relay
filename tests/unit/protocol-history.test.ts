@@ -33,7 +33,7 @@ test.afterEach(() => {
 
 test("mid-conversation operator text keeps its role without assistant continuation", () => {
   const payload = translateToOpenAI({
-    model: "opus", max_tokens: 32,
+    model: "claude-opus-5.5", max_tokens: 32,
     messages: [
       { role: "user", content: "Review a layout." },
       { role: "system", content: "Operator notice." },
@@ -54,7 +54,7 @@ test("mid-conversation operator text keeps its role without assistant continuati
 
 test("operator text after a tool result never becomes model speech", () => {
   const payload = translateToOpenAI({
-    model: "opus", max_tokens: 32,
+    model: "claude-opus-5.5", max_tokens: 32,
     messages: [
       { role: "user", content: "Read the fixture." },
       { role: "assistant", content: [{ type: "tool_use", id: "tool_1", name: "Read", input: { file_path: "/fixture" } }] },
@@ -75,7 +75,7 @@ test("unsupported message-level controls and unknown roles fail explicitly", () 
   ]) {
     assert.throws(
       () => translateToOpenAI({
-        model: "opus", max_tokens: 32, messages: [{ role: "user", content: "Hi" }, message as never],
+        model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Hi" }, message as never],
       }),
       (error: unknown) => {
         assert(error instanceof Error && "response" in error)
@@ -92,7 +92,7 @@ test("redundant inline effort preserves system text and effective effort", async
     { role: "user" as const, content: "Hi" },
     { role: "system" as const, content: [{ type: "text" as const, text: "Use the current effort." }], output_config: { effort: "low" as const } },
   ]
-  const payload = { model: "opus", max_tokens: 32, output_config: { effort: "low" as const }, messages }
+  const payload = { model: "claude-opus-5.5", max_tokens: 32, output_config: { effort: "low" as const }, messages }
   const original = structuredClone(payload)
 
   const translated = translateToOpenAI(payload)
@@ -149,7 +149,7 @@ test("effort-only controls preserve tool adjacency and translated prefixes", () 
     { role: "assistant", content: [{ type: "tool_use", id: "tool_1", name: "Read", input: { file_path: "/fixture" } }] },
   ]
   const toolResult: ClaudeMessage = { role: "user", content: [{ type: "tool_result", tool_use_id: "tool_1", content: "Fixture." }] }
-  const before: ClaudeMessagesPayload = { model: "opus", max_tokens: 32, output_config: { effort: "low" }, messages: [...prefix, toolResult] }
+  const before: ClaudeMessagesPayload = { model: "claude-opus-5.5", max_tokens: 32, output_config: { effort: "low" }, messages: [...prefix, toolResult] }
 
   // An effort-only switch between a tool call and its result must drop out of
   // the translation; a message there would split the pair.
@@ -185,7 +185,7 @@ test("effort-only controls preserve tool adjacency and translated prefixes", () 
 
 test("text-bearing effort switches preserve operator roles and message order", () => {
   const payload = {
-    model: "opus",
+    model: "claude-opus-5.5",
     max_tokens: 32,
     output_config: { effort: "low" as const },
     messages: [
@@ -214,8 +214,8 @@ test("appending an operator turn keeps earlier request messages unchanged", () =
     { role: "user" as const, content: "Continue" },
   ]
 
-  const before = translateToOpenAI({ model: "opus", max_tokens: 32, system: "Stable prompt", messages: prefix })
-  const after = translateToOpenAI({ model: "opus", max_tokens: 32, system: "Stable prompt", messages: [...prefix, { role: "system", content: "New note" }] })
+  const before = translateToOpenAI({ model: "claude-opus-5.5", max_tokens: 32, system: "Stable prompt", messages: prefix })
+  const after = translateToOpenAI({ model: "claude-opus-5.5", max_tokens: 32, system: "Stable prompt", messages: [...prefix, { role: "system", content: "New note" }] })
 
   assert.deepEqual(after.messages.slice(0, before.messages.length), before.messages)
 })
@@ -247,7 +247,7 @@ test("shared upstream client preserves an already resolved non-Opus target", asy
 
   // Sonnet is not the default: translation and the shared client must preserve its resolved ID.
   runtimeState.modelRouting = { models: ["gpt-4.1", "claude-sonnet-4.6"] }
-  const payload = translateToOpenAI({ model: "sonnet", max_tokens: 32, messages: [{ role: "user", content: "OK" }] })
+  const payload = translateToOpenAI({ model: "claude-sonnet-4.6", max_tokens: 32, messages: [{ role: "user", content: "OK" }] })
   assert.equal(payload.model, "claude-sonnet-4.6")
 
   await createChatCompletions({
@@ -296,7 +296,7 @@ for (const stream of [false, true]) {
           const response = await app.fetch(new Request("http://localhost/v1/messages", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ model: "opus", max_tokens: 32, stream, messages: [{ role: "user", content: "Hello" }, message] }),
+            body: JSON.stringify({ model: "claude-opus-5.5", max_tokens: 32, stream, messages: [{ role: "user", content: "Hello" }, message] }),
           }))
           const body = await response.text()
 
@@ -335,7 +335,7 @@ for (const stream of [false, true]) {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            model: "opus",
+            model: "claude-opus-5.5",
             max_tokens: 32,
             stream,
             messages: [{ role: "user", content: "Hi" }],

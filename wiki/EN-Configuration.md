@@ -88,7 +88,7 @@ models:
 | `youngGenerationMiB` | Size in MiB of each of V8's two young generation semi-spaces, from `0` to `64`. Default: `4`, which keeps resident memory down for a few milliseconds of extra garbage collection on large requests. `0` keeps Node's own sizing. Requires restart; applied on macOS and Linux with Node 26.1 or later. See [Memory: young generation size](#memory-young-generation-size). |
 | `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses the first compatible selected Responses model. An explicit backend takes precedence. |
 | `claudeUpstreamApi` | Claude upstream protocol: `auto` (default), `messages`, or `chat-completions`. Does not change non-Claude routing. |
-| `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The first is the default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
+| `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The list is the client allowlist; unselected or missing request IDs return HTTP 400, never the default. The first is the setup/preflight default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
 
 Failure-only mode temporarily streams **every admitted `/v1/*` POST** to private disk,
 then deletes clean, complete requests after settlement. It does not wait for an
@@ -155,6 +155,8 @@ original route, or begin a new conversation after switching. See
 [Internals](EN-Internals.md) for protocol boundaries, not just model availability.
 
 ## Choose models and thinking effort
+
+Client requests must use exact IDs in `models`. Case, surrounding whitespace and `[1m]` only normalize spelling; family names, other versions and catalog-only IDs do not qualify. There is no default or `codex-auto-review` fallback, even without a cached catalog. Rejection is HTTP 400 before upstream I/O or streaming. See [Models](EN-Models.md) for the intentional compatibility break, including Claude Code background title/Explore/Haiku/subagent requests and the client environment settings setup does not set. An explicit `webSearchBackend` is a separate internal selection, not a client permission.
 
 ### List available models
 

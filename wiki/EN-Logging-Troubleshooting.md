@@ -365,6 +365,8 @@ block types and tool-call count (see `replay` in [Commands](EN-Commands.md)); it
 not print tool arguments or response text. Do not use `auth`, restart the
 daemon or make a new Copilot call merely to replay a capture.
 
+Captures that relied on older alias/default routing may report `DIFF` with the strict allowlist. Use the recording relay version for historical offline replay; never bypass the live allowlist to reproduce an old route.
+
 | Verdict | Exit | Meaning |
 | --- | ---: | --- |
 | `MATCH` | `0` | Current transformations and ordered operations agree with the recording. Not proof of live upstream health, answer correctness or cache efficiency. |
@@ -762,7 +764,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 Check `requested_model` (what Claude Code sent) against `upstream_model` (what
-copilot-relay sent to Copilot). Check the exact catalog ID first, then the selected order. A recognized Claude family alias resolves to its first selected family member, otherwise the first model. See [Models](EN-Models.md).
+copilot-relay sent to Copilot). The exact ID must be in `models`; only case, surrounding whitespace and `[1m]` are normalized. Unselected or malformed models now return HTTP 400, not a different model. Responses uses `relay_model_not_allowed` (or `missing_model` for malformed input); Messages/count_tokens use `invalid_request_error`. Check background title/Explore/Haiku/subagent requests too: setup does not set `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, or `CLAUDE_CODE_SUBAGENT_MODEL`. Align client IDs or the allowlist. Denials make no upstream request and retain ordinary failure captures when enabled. See [Models](EN-Models.md).
 
 ## Wrong think effort used
 

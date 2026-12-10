@@ -154,7 +154,7 @@ test("search-shaped refusal emits preamble and later text exactly once", async (
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "opus",
+        model: "claude-opus-5.5",
         stream: true,
         max_tokens: 32,
         messages: [{ role: "user", content: "Search" }],
@@ -230,7 +230,7 @@ for (const stream of [false, true]) {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          model: "opus",
+          model: "claude-opus-5.5",
           stream,
           max_tokens: 32,
           messages: [{ role: "user", content: "Search" }],
@@ -314,7 +314,7 @@ for (const stream of [false, true]) {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          model: "opus",
+          model: "claude-opus-5.5",
           stream,
           max_tokens: 32,
           messages: [{ role: "user", content: "Search" }],

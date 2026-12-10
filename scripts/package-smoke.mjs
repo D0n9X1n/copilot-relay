@@ -491,7 +491,7 @@ try {
     assert.ok((await counted.json()).input_tokens > 1, "real dynamic tokenizer must not fall back to 1")
     assert.equal(requests.length, beforeTokens, "token counting must remain local")
 
-    for (const model of ["sonnet", "claude-opus-5.5"]) {
+    for (const model of ["gpt-6.2-astra", "claude-opus-5.5"]) {
       const response = await request("/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -505,11 +505,10 @@ try {
       assert.match(JSON.stringify(await response.json()), /offline smoke/)
     }
 
-    // The unmatched family alias uses the first model; the exact Claude ID takes the native
-    // Messages route the catalog advertises, under the shipped auto default.
+    // Exact selected IDs use their catalog endpoints under the shipped auto default.
     assert.deepEqual(inferenceModels, [
       "/responses gpt-6.2-astra", // Startup probe.
-      "/responses gpt-6.2-astra", // Unmatched alias.
+      "/responses gpt-6.2-astra", // Exact selected GPT ID.
       "/v1/messages claude-opus-5.5", // Exact selected ID.
     ])
     // The guard answers the GitHub user lookup only at the undici dispatcher, so this request

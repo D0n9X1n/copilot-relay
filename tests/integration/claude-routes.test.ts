@@ -612,7 +612,7 @@ const requestEffortCases: Array<{
   },
 ]
 
-for (const model of ["default", "opus"]) {
+for (const model of ["gpt-5.5", "claude-opus-4.8"]) {
   for (const stream of [false, true]) {
     for (const { name, fields, expected } of requestEffortCases) {
       test(`request effort ${name}: model=${model} stream=${stream}`, async () => {
@@ -647,7 +647,7 @@ for (const model of ["default", "opus"]) {
           // Opus goes upstream as Chat Completions (top-level effort), the default model as
           // Responses (effort nested under `reasoning`).
           assert.equal(
-            model === "opus" ? upstream.reasoning_effort : upstream.reasoning?.effort,
+            model === "claude-opus-4.8" ? upstream.reasoning_effort : upstream.reasoning?.effort,
             expected,
           )
           // A per-request effort never changes the configured default.
@@ -729,7 +729,7 @@ for (const model of ["default", "opus"]) {
           previousInput = input
 
           // Responses requests (the default model) also keep one prompt cache key throughout.
-          if (model !== "opus") {
+          if (model !== "claude-opus-4.8") {
             assert(sent.prompt_cache_key)
             if (cacheKey !== undefined) {
               assert.equal(sent.prompt_cache_key, cacheKey)
@@ -791,7 +791,7 @@ for (const model of ["default", "opus"]) {
 
           assert.deepEqual(
             mock.requests.map((request) => request.path),
-            model === "opus" ?
+            model === "claude-opus-4.8" ?
               ["/chat/completions", "/responses", "/chat/completions"]
             : ["/responses", "/responses", "/responses"],
           )
@@ -845,7 +845,7 @@ test("malformed inline controls still reject before SSE, counting or upstream ca
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
-              model: "opus",
+              model: "claude-opus-4.8",
               stream,
               max_tokens: 16,
               output_config: { effort: "low" },
@@ -888,7 +888,7 @@ test("upstream HTTP errors retain a generated relay correlation header", async (
           method: "POST",
           headers: { "content-type": "application/json", "x-copilot-relay-request-id": "forged" },
           body: JSON.stringify({
-            model: "opus",
+            model: "claude-opus-4.8",
             max_tokens: 16,
             messages: [{ role: "user", content: "Fixture" }],
           }),
@@ -917,7 +917,7 @@ test("relay-generated stream errors include their correlation ID without interna
       method: "POST",
       headers: { "content-type": "application/json", "x-copilot-relay-request-id": "client-forged-id" },
       body: JSON.stringify({
-        model: "default",
+        model: "gpt-5.5",
         stream: true,
         max_tokens: 16,
         messages: [{ role: "user", content: "Read fixture" }],
@@ -1012,7 +1012,7 @@ const overflowMessage = "prompt is too long: 131008 tokens > 128000 maximum"
 // Claude Code 2.1.288 reads the token count and the limit with this pattern.
 const claudeCodeCountPattern = /prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)/i
 
-for (const [model, route] of [["opus", "/chat/completions"], ["default", "/responses"]] as const) {
+for (const [model, route] of [["claude-opus-4.8", "/chat/completions"], ["gpt-5.5", "/responses"]] as const) {
   test(`a prompt over the model's limit on ${route} reaches Claude Code as Anthropic's overflow error`, async () => {
     const mock = await startFailingCopilot(400, copilotOverflowBody)
     try {
@@ -1067,11 +1067,11 @@ test("other upstream errors keep their JSON body and stay generic on a stream", 
     try {
       const app = createTestProxy(mock.baseUrl, overrides)
 
-      const response = await postFixtureTurn(app, "opus", false)
+      const response = await postFixtureTurn(app, "claude-opus-4.8", false)
       assert.equal(response.status, 400)
       assert.equal(await response.text(), body)
 
-      const streamed = await postFixtureTurn(app, "opus", true)
+      const streamed = await postFixtureTurn(app, "claude-opus-4.8", true)
       const requestId = streamed.headers.get("x-copilot-relay-request-id")
       assert.deepEqual(await readOnlyErrorEvent(streamed), {
         type: "error",
@@ -1110,14 +1110,14 @@ for (const [shape, body] of Object.entries(nativeOverflowBodies)) {
       const app = createTestProxy(mock.baseUrl, { claudeUpstreamApi: "messages" })
       const message = "prompt is too long: 208310 tokens > 200000 maximum"
 
-      const response = await postFixtureTurn(app, "opus", false)
+      const response = await postFixtureTurn(app, "claude-opus-4.8", false)
       assert.equal(response.status, 400)
       assert.deepEqual(await response.json(), {
         type: "error",
         error: { type: "invalid_request_error", message },
       })
 
-      const streamed = await postFixtureTurn(app, "opus", true)
+      const streamed = await postFixtureTurn(app, "claude-opus-4.8", true)
       const requestId = streamed.headers.get("x-copilot-relay-request-id")
       assert.deepEqual(await readOnlyErrorEvent(streamed), {
         type: "error",
@@ -1149,7 +1149,7 @@ test("rejects invalid request effort before SSE or upstream calls", async () => 
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
-              model: "opus",
+              model: "claude-opus-4.8",
               stream,
               max_tokens: 16,
               messages: [{ role: "user", content: "Reply OK only." }],
@@ -1170,7 +1170,7 @@ test("rejects invalid request effort before SSE or upstream calls", async () => 
   }
 })
 
-for (const model of ["gpt-6-astra[1m]", "opus"]) {
+for (const model of ["gpt-6-astra[1m]", "claude-opus-4.8"]) {
   for (const stream of [false, true]) {
     for (const webSearch of [false, true]) {
       test(`Artifact schema works with model=${model} stream=${stream} WebSearch=${webSearch}`, async () => {
@@ -1216,7 +1216,7 @@ for (const model of ["gpt-6-astra[1m]", "opus"]) {
           assert.ok(upstream)
           assert.equal(
             upstream.path,
-            model === "opus" ? "/chat/completions" : "/responses",
+            model === "claude-opus-4.8" ? "/chat/completions" : "/responses",
           )
           const payload = upstream.body as {
             tools: Array<{
@@ -1230,13 +1230,13 @@ for (const model of ["gpt-6-astra[1m]", "opus"]) {
             (candidate) => (candidate.name ?? candidate.function?.name) === "Artifact",
           )
           assert.ok(tool)
-          assert.equal(tool.strict, model === "opus" ? undefined : false)
+          assert.equal(tool.strict, model === "claude-opus-4.8" ? undefined : false)
           assert.equal(tool.function?.strict, undefined)
           // Only the Responses copy drops the patterns Copilot rejects; Chat Completions keeps the
           // client's schema.
           assert.deepEqual(
             tool.parameters ?? tool.function?.parameters,
-            model === "opus" ? artifactToolSchema : {
+            model === "claude-opus-4.8" ? artifactToolSchema : {
               ...artifactToolSchema,
               properties: {
                 ...artifactToolSchema.properties,
@@ -1279,7 +1279,7 @@ for (const stream of [false, true]) {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            model: "default",
+            model: "gpt-5.5",
             max_tokens: 128,
             stream,
             messages: [{ role: "user", content: "Call Agent." }],
@@ -1337,7 +1337,7 @@ for (const stream of [false, true]) {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            model: "opus",
+            model: "claude-opus-4.8",
             max_tokens: 4000,
             stream,
             messages: [{ role: "user", content: "Search the web for public docs." }],
@@ -1402,7 +1402,7 @@ for (const stream of [false, true]) {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            model: "opus",
+            model: "claude-opus-4.8",
             max_tokens: 128,
             stream,
             messages: [{ role: "user", content: "Search the web for public docs." }],
@@ -1478,12 +1478,12 @@ test("count_tokens counts with the routed model and calls no upstream", async ()
   try {
     const app = createTestProxy(mock.baseUrl)
     const sonnet = await countTokens(app, "claude-sonnet-5")
-    const haiku = await countTokens(app, "haiku")
+    const gpt = await countTokens(app, "gpt-5.5")
 
     assert.equal(sonnet.status, 200)
-    assert.equal(haiku.status, 200)
-    // Sonnet gets the Claude multiplier; no Haiku is selected, so haiku routes to gpt-5.5.
-    assert.ok(sonnet.tokens > haiku.tokens, `${sonnet.tokens} > ${haiku.tokens}`)
+    assert.equal(gpt.status, 200)
+    // The selected Claude ID gets the Claude multiplier; the selected GPT ID does not.
+    assert.ok(sonnet.tokens > gpt.tokens, `${sonnet.tokens} > ${gpt.tokens}`)
     assert.equal(mock.requests.length, 0)
   } finally {
     await mock.close()
@@ -1491,6 +1491,7 @@ test("count_tokens counts with the routed model and calls no upstream", async ()
 })
 
 test("count_tokens applies the Claude estimate regardless of the catalog ID casing", async () => {
+  runtimeState.modelRouting = { models: ["claude-sonnet-5"] }
   const mock = await startMockCopilot()
   try {
     const config = (id: string) => createTestProxy(mock.baseUrl, { modelCatalog: { baseUrl: mock.baseUrl, models: new Map([[id, {}]]) } })
@@ -1665,7 +1666,7 @@ test("POST /v1/messages routes opus requests to configured opus model", async ()
       body: JSON.stringify({
         max_tokens: 16,
         messages: [{ role: "user", content: "Reply OK only." }],
-        model: "opus",
+        model: "claude-opus-4.8",
       }),
       headers: { "content-type": "application/json" },
       method: "POST",
@@ -1698,7 +1699,7 @@ test("POST /v1/messages routes non-opus requests to configured gpt model", async
       body: JSON.stringify({
         max_tokens: 16,
         messages: [{ role: "user", content: "Reply OK only." }],
-        model: "default",
+        model: "gpt-5.5",
       }),
       headers: { "content-type": "application/json" },
       method: "POST",
@@ -1801,7 +1802,7 @@ test("POST /v1/messages forwards concurrent requests without waiting for earlier
               [{ role: "assistant" as const, content: "partial retry answer" }]
             : [],
           ],
-          model: "opus",
+          model: "claude-opus-4.8",
         }),
         headers: { "content-type": "application/json" },
         method: "POST",
@@ -1862,7 +1863,7 @@ test("POST /v1/messages handles Claude server-side WebSearch", async () => {
       body: JSON.stringify({
         max_tokens: 16,
         messages: [{ role: "user", content: "search the web for copilot docs" }],
-        model: "opus",
+        model: "claude-opus-4.8",
         tools: [
           {
             name: "web_search",
@@ -1956,7 +1957,7 @@ test("POST /v1/messages reports only a typed prompt to Copilot as the person's",
     const send = async (system: string, messages: Array<unknown>, tools: Array<unknown> = [readTool]) => {
       const before = mock.requests.length
       const response = await app.fetch(new Request("http://localhost/v1/messages", {
-        body: JSON.stringify({ max_tokens: 16, model: "opus", system, messages: [...messages, tokenReminder], tools }),
+        body: JSON.stringify({ max_tokens: 16, model: "claude-opus-4.8", system, messages: [...messages, tokenReminder], tools }),
         headers: { "content-type": "application/json" },
         method: "POST",
       }))
@@ -2004,7 +2005,7 @@ test("POST /v1/messages reports only a typed prompt to Copilot as the person's",
     // The model probe marks itself in-process, and the status --deep probe is known by its prompt.
     // The model probe's body sent by a client is the person's.
     const probeRequest = (content: string) => new Request("http://localhost/v1/messages", {
-      body: JSON.stringify({ max_tokens: 16, model: "opus", messages: [{ role: "user", content }] }),
+      body: JSON.stringify({ max_tokens: 16, model: "claude-opus-4.8", messages: [{ role: "user", content }] }),
       headers: { "content-type": "application/json" },
       method: "POST",
     })
@@ -2031,7 +2032,7 @@ test("POST /v1/messages streaming opens before delayed upstream without ping", a
         body: JSON.stringify({
           max_tokens: 16,
           messages: [{ role: "user", content: "Reply OK only." }],
-          model: "opus",
+          model: "claude-opus-4.8",
           stream: true,
         }),
         headers: { "content-type": "application/json" },
@@ -2095,7 +2096,7 @@ test("POST /v1/messages streams Claude WebSearch response events", async () => {
       body: JSON.stringify({
         max_tokens: 16,
         messages: [{ role: "user", content: "search the web for copilot docs" }],
-        model: "opus",
+        model: "claude-opus-4.8",
         stream: true,
         tools: [
           {
@@ -2130,7 +2131,7 @@ test("POST /v1/messages streams Claude WebSearch response events", async () => {
 test("unsupported Claude API routes return structured 500", async () => {
   const app = createTestProxy("http://127.0.0.1:1")
   const response = await app.fetch(new Request("http://localhost/v1/unknown_endpoint", {
-    body: JSON.stringify({ model: "opus", input: "capture this shape" }),
+    body: JSON.stringify({ model: "claude-opus-4.8", input: "capture this shape" }),
     headers: {
       "anthropic-version": "2023-06-01",
       "content-type": "application/json",
@@ -2161,7 +2162,7 @@ test("POST /v1/messages keeps client tools usable after a WebSearch turn", async
             content: "search the web for copilot docs then write a summary file",
           },
         ],
-        model: "opus",
+        model: "claude-opus-4.8",
         tools: [
           { name: "WebSearch", input_schema: { type: "object" } },
           { name: "Write", input_schema: { type: "object" } },
@@ -2265,7 +2266,7 @@ test("POST /v1/messages streams turns that advertise WebSearch but do not use it
         // WebSearch is advertised, as Claude Code does on every turn, but the
         // prompt carries no search intent so the model never selects it.
         messages: [{ role: "user", content: "say OK" }],
-        model: "opus",
+        model: "claude-opus-4.8",
         stream: true,
         tools: [
           { name: "WebSearch", input_schema: { type: "object" } },
@@ -2367,7 +2368,7 @@ const postNoopToolTurn = (app: ReturnType<typeof createTestProxy>, stream: boole
   app.fetch(new Request("http://localhost/v1/messages", {
     body: JSON.stringify({
       max_tokens: 256,
-      model: "opus",
+      model: "claude-opus-4.8",
       stream,
       messages: [{ role: "user", content: "Call the noop tool." }],
       tools: [{
@@ -2462,11 +2463,11 @@ test("warm requests repeat no model canonicalization on any route", async () => 
   try {
     const app = createTestProxy(mock.baseUrl, { modelCatalog: catalog, claudeUpstreamApi: "chat-completions" })
     const cases: Array<[string, { webSearch?: boolean, stream?: boolean }]> = [
-      ["sonnet", {}],
-      ["opus", {}],
-      ["opus", { stream: true }],
-      ["sonnet", { stream: true }],
-      ["sonnet", { webSearch: true }],
+      ["gpt-5.5", {}],
+      ["claude-opus-4.8", {}],
+      ["claude-opus-4.8", { stream: true }],
+      ["gpt-5.5", { stream: true }],
+      ["gpt-5.5", { webSearch: true }],
     ]
     for (const [model, options] of cases) {
       await (await post(app, model, options)).text()
@@ -2486,19 +2487,19 @@ test("warm requests repeat no model canonicalization on any route", async () => 
     }
 
     const beforeChurn = modelNormalizations()
-    const afterChurn = await post(app, "sonnet")
+    const afterChurn = await post(app, "gpt-5.5")
     assert.equal(afterChurn.status, 200)
     await afterChurn.text()
     assert.equal(modelNormalizations() - beforeChurn, 0, "after churn")
 
     // The known 1M model still reaches Claude Code as its [1m] version.
-    const reply = await (await post(app, "sonnet")).json() as { model: string }
+    const reply = await (await post(app, "gpt-5.5")).json() as { model: string }
     assert.equal(reply.model, "gpt-5.5[1m]")
 
-    await countTokens(app, "sonnet")
+    await countTokens(app, "gpt-5.5")
     const beforeCount = modelNormalizations()
     for (let index = 0; index < 100; index++) {
-      assert.equal((await countTokens(app, "sonnet")).status, 200)
+      assert.equal((await countTokens(app, "gpt-5.5")).status, 200)
     }
 
     assert.equal(modelNormalizations() - beforeCount, 0, "count_tokens")
@@ -2531,7 +2532,7 @@ test("POST /v1/messages accepts mid-conversation tool changes and sends a tool d
           "anthropic-beta": "mid-conversation-tool-changes-2026-07-01,inline-tools-2026-09-15",
         },
         body: JSON.stringify({
-          model: "opus",
+          model: "claude-opus-4.8",
           stream,
           max_tokens: 16,
           tools: [surfacedDefinition("Read"), surfacedDefinition("LSP", { defer_loading: true })],
@@ -2620,7 +2621,7 @@ test("a WebSearch defined by value is run by the relay and keeps its max_uses", 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "opus",
+        model: "claude-opus-4.8",
         max_tokens: 16,
         messages: [
           { role: "user", content: "Hi." },
@@ -2667,7 +2668,7 @@ test("other blocks in a system message still return 400 beside valid tool change
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            model: "opus",
+            model: "claude-opus-4.8",
             max_tokens: 16,
             messages: [
               { role: "user", content: "Hi." },
@@ -2697,7 +2698,7 @@ test("count_tokens counts a tool defined by value the same as one declared in to
       const response = await app.fetch(new Request("http://localhost/v1/messages/count_tokens", {
         method: "POST",
         headers: { "content-type": "application/json", ...(beta && { "claude-beta": beta }) },
-        body: JSON.stringify({ model: "opus", max_tokens: 16, ...payload }),
+        body: JSON.stringify({ model: "claude-opus-4.8", max_tokens: 16, ...payload }),
       }))
       assert.equal(response.status, 200)
       return (await response.json() as { input_tokens: number }).input_tokens
@@ -2720,7 +2721,7 @@ test("count_tokens counts a tool defined by value the same as one declared in to
   }
 })
 
-for (const [model, route] of [["opus", "/chat/completions"], ["default", "/responses"]] as const) {
+for (const [model, route] of [["claude-opus-4.8", "/chat/completions"], ["gpt-5.5", "/responses"]] as const) {
   test(`a long tool name defined by value keeps its own wire name and maps back on ${route}`, async () => {
     // The inline name is longer than any model allows. A top-level tool already uses the name it
     // would shorten to, so the mapper must give the inline tool a different wire name.
@@ -2844,7 +2845,7 @@ const startClientSearchCopilot = async () => {
   }
 }
 
-for (const [model, stream] of [["opus", false], ["opus", true], ["default", false]] as const) {
+for (const [model, stream] of [["claude-opus-4.8", false], ["claude-opus-4.8", true], ["gpt-5.5", false]] as const) {
   test(`a call to a client tool named web_search reaches the client, model=${model}, stream=${stream}`, async () => {
     const mock = await startClientSearchCopilot()
     try {
@@ -2872,7 +2873,7 @@ for (const [model, stream] of [["opus", false], ["opus", true], ["default", fals
 
       assert.equal(mock.retrievals.length, 0)
       // A streamed decision is forwarded as a stream, not buffered for a search decision.
-      assert.ok(mock.decisions.every((decision) => decision.stream === (model === "opus" ? stream : decision.stream)))
+      assert.ok(mock.decisions.every((decision) => decision.stream === (model === "claude-opus-4.8" ? stream : decision.stream)))
     } finally {
       await mock.close()
     }
@@ -2905,7 +2906,7 @@ test("a streamed call to a client tool named web_search is forwarded before the 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "opus",
+        model: "claude-opus-4.8",
         stream: true,
         max_tokens: 64,
         tools: [claudeWebSearch, clientNamedSearch],

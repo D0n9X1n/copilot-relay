@@ -21,7 +21,7 @@ flowchart LR
 ## Features
 
 - **Claude Code, unchanged** — Messages API with streaming and tool calls; Codex CLI and app too, with no ChatGPT sign-in ([Codex](wiki/EN-Codex.md) · [中文](wiki/ZH-Codex.md)).
-- **One ordered model list** — choose one or more compatible IDs under `models:`; the first is the default. Fresh installs select `gpt-6.2-astra`, then `claude-opus-5.5`. Context limits come from Copilot’s catalog ([Models](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
+- **One ordered model allowlist** — client requests must name an exact selected ID under `models:` or get HTTP 400; no alias or default fallback. The first is the setup/preflight default. Fresh installs select `gpt-6.2-astra`, then `claude-opus-5.5`. Context limits come from Copilot’s catalog ([Models](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
 - **See what each model costs** — `copilot-relay models` lists chat models with their reported prices, from green for the cheapest to red for the dearest.
 - **Full advertised capacity** — discovered context and output limits, with no silent trimming of your input.
 - **WebSearch that fits the conversation** — relay-managed search, then an answer that can still use your tools.

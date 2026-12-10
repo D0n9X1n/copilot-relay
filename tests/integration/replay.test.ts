@@ -150,6 +150,19 @@ const fixture = async (options: {
   return { directory, manifest, response, requests, save }
 }
 
+test("a historical capture cannot use catalog membership to bypass the current allowlist", async () => {
+  const capture = await fixture({ runtime: {
+    modelCatalog: { baseUrl, models: new Map([["claude-test", { supportedEndpoints: ["/chat/completions"] }]]) },
+  } })
+  assert.equal((await replayCapture(capture.directory)).verdict, "MATCH")
+  capture.manifest.runtime.selectedModelIds = ["gpt-test"]
+  await capture.save()
+
+  const replay = await replayCapture(capture.directory)
+  assert.equal(replay.verdict, "DIFF")
+  assert.ok(replay.differences.length > 0)
+})
+
 for (const current of [true, false]) {
   test(`reconstructs ${current ? "current" : "stale"} catalog and consumes recorded discovery only when needed`, async () => {
     // A catalog discovered from another base URL is stale, so the relay rediscovers /models first.

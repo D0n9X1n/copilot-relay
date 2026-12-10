@@ -108,7 +108,7 @@ const startRelay = async (
   assert(address && typeof address === "object")
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  // Only the model under test is selected, so the requested alias reaches it.
+  // Select the exact model the fixture requests.
   runtimeState.modelRouting = { models: [model] }
   const app = createServer({
     copilotBaseUrl: baseUrl,
@@ -138,7 +138,7 @@ const relayOnce = async (
   claudeUpstreamApi?: "messages",
 ): Promise<UpstreamRequest> => {
   const { requests, post } = await startRelay(t, model, endpoints, claudeUpstreamApi)
-  const response = await post("/v1/messages", claudeRequest)
+  const response = await post("/v1/messages", { ...claudeRequest, model })
 
   assert.equal(response.status, 200, await response.clone().text())
   assert.equal((await response.json() as { content: Array<{ text?: string }> }).content[0]?.text, answer)
@@ -179,7 +179,7 @@ test("the native route forwards the other system blocks with their cache marks",
 test("count_tokens counts the system prompt without the billing line", async (t) => {
   const { requests, post } = await startRelay(t, "claude-opus-5.5", ["/chat/completions"])
   const count = async (body: unknown): Promise<number> => {
-    const response = await post("/v1/messages/count_tokens", body)
+    const response = await post("/v1/messages/count_tokens", { ...(body as object), model: "claude-opus-5.5" })
     assert.equal(response.status, 200, await response.clone().text())
     return (await response.json() as { input_tokens: number }).input_tokens
   }

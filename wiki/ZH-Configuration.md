@@ -83,7 +83,7 @@ models:
 | `youngGenerationMiB` | V8 新生代两个 semi-space 各自的大小（MiB），`0` 到 `64`。默认 `4`：降低常驻内存，代价是大请求多几毫秒垃圾回收。`0` 保留 Node 自己的设置。需要重启；在 macOS 和 Linux 的 Node 26.1 及以上生效。见[内存：新生代大小](#内存新生代大小)。 |
 | `webSearchBackend` | bridge-managed WebSearch 使用的 Copilot Responses 模型；显式设置优先；留空时使用所选列表中第一个兼容 Responses 的模型。 |
 | `claudeUpstreamApi` | Claude 上游协议：`auto`（默认）、`messages` 或 `chat-completions`。不改变非 Claude 模型的路由。 |
-| `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），第一项为默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
+| `models` | 非空有序 Copilot ID 块列表，ID 不得重复（大小写和 `[1m]` 不构成区别），该列表是客户端允许列表；请求 ID 未选中或缺失时返回 HTTP 400，不使用默认模型。第一项为 setup/启动探测默认值；`GET /v1/models` 按配置顺序公布。见[选择模型](ZH-Models.md)。 |
 
 仅保留失败的模式会先把**每个通过接入检查的 `/v1/*` POST** 流式写入私有磁盘，
 等请求及记录工作结束后删除无异常且完整的请求，不是等出现错误后才开始录制。
@@ -138,6 +138,8 @@ native 从缓存读取了 94.78% 的提示 token，chat 为 94.11%；在结果�
 切换后开始新会话。协议边界而不只是模型可用性，详见[内部实现](ZH-Internals.md)。
 
 ## 选择模型和 thinking effort
+
+客户端请求必须使用 `models` 中的准确 ID。大小写、首尾空白和 `[1m]` 仅用于规范拼写；系列名称、其他版本及仅在目录中的 ID 都不能准入。即使没有缓存目录，也没有默认模型或 `codex-auto-review` 回退。拒绝会在上游 I/O 或流式响应开始前返回 HTTP 400。这次有意的兼容性变化、Claude Code 后台标题/Explore/Haiku/子代理请求，以及 setup 不设置的客户端环境项，见[选择模型](ZH-Models.md)。显式 `webSearchBackend` 是独立的内部选择，不赋予客户端访问权限。
 
 ### 列出可用模型
 

@@ -195,12 +195,11 @@ for all passes, even if the target was absent from discovery. Output bounding
 cannot rediscover and change capabilities after SSE starts; token counting remains
 local and never pins or refreshes the inference catalog.
 
-A model the catalog does not list triggers discovery, so a model Copilot added
+A selected model the catalog does not list can trigger discovery, so a model Copilot added
 since startup is found. `ensureCopilotModelCatalog` does not repeat that for a
 catalog the relay fetched less than 60 seconds ago: such a catalog that still
-omits the model is taken as current. Codex sends its internal `codex-auto-review`,
-which Copilot never lists, so without this every such request would wait for a
-`/models` round trip before it is routed to the default. A catalog for another
+omits the model is taken as current. Unselected models, including `codex-auto-review`,
+are rejected before this helper or any upstream request. A catalog for another
 base URL is rediscovered at once. Freshness is judged at the request's
 `admittedAt`, set by `snapshotProxyConfig`, so every pass of one request decides
 it the same way. Failure and debug captures record the catalog's age at admission as
@@ -420,7 +419,9 @@ maintenance cost with no test covering it.
 
 `src/lib/models.ts` prepares the ordered selection once per routing generation and catalog. `snapshotRuntimeState` keeps an admitted request on that generation during reloads. `getSelectedModelIds()` returns the Claude-facing IDs used by `GET /v1/models`; `getUpstreamModelIds()` returns the ordered wire IDs used by preflight and tokenizer preload.
 
-- `matchModelId` compares exact selected and catalog IDs before matching a Claude family. `routeModelId` falls back to the first selection for Messages and rejects retired synthetic desktop IDs. Responses uses `resolveCodexModel` to check its own endpoint constraints.
+- `matchModelId` accepts unknown input safely and checks only the selected `byKey` index after trim/lowercase/every-`[1m]` removal. Catalog data supplies wire casing, never client permission. `routeModelId` rejects unmatched models with a static Anthropic HTTP 400 `{type:"error",error:{type:"invalid_request_error",message}}`; retired synthetic desktop IDs retain their setup error. No family index or default fallback is used.
+- `resolveCodexModel` checks the same membership before discovery, pins capabilities, then rematches only the selected ID for wire casing. Its HTTP 400 uses `{error:{message,type:"invalid_request_error",code:"relay_model_not_allowed"}}`; malformed parsed models keep `missing_model`. Endpoint/capability failures remain separate. Messages and count_tokens validate before inference/SSE or tokenization; an admitted `upstreamModel` is not rerouted by translation.
+- The immutable per-request `routingGeneration` survives reload: in-flight requests keep the old selection; new requests reject removed IDs. Internal deep probes temporarily set `modelRouting={models:[id]}` and restore it. An explicit `webSearchBackend` uses canonicalization independently, not client admission. Neither is a client-controlled bypass. Claude Code background title/Explore/Haiku/subagent IDs must also be selected; setup does not set `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, or `CLAUDE_CODE_SUBAGENT_MODEL`.
 - `canonicalModelId` strips `[1m]` and uses catalog spelling when available, otherwise lowercase. A weakly keyed index over the immutable catalog avoids rescanning it or retaining arbitrary client-supplied names. `routingPreparations()` and `modelNormalizations()` expose the optimization to tests.
 - `normalizeClaudeModelId(model, contextWindowTokens?)` gives the ID Claude Code sees:
   any ID, Claude or not, whose own catalog window is at least 1,000,000 gets `[1m]`
@@ -822,19 +823,7 @@ reuse `buildResponsesRequestPayload`: that builds a body from chat messages, so 
 would turn Codex's `custom` grammar tool (`apply_patch`) into a function tool, drop
 `include`, and lose encrypted reasoning. Setup is on [Codex](EN-Codex.md).
 
-**Model.** `resolveCodexModel` refreshes the catalog once when it does not list the
-requested ID (`ensureCopilotModelCatalog`), pins it, and then:
-
-- a `claude-*` ID Copilot lists with `/v1/messages` is translated to Messages (see
-  **Claude models** below); an unlisted one, or one without `/v1/messages`, is refused;
-- a listed ID is sent as named, so Codex's own IDs, which match Copilot's, keep
-  Codex's bundled metadata (its `apply_patch` tool and reasoning levels; the context
-  window comes from Copilot's catalog, see [Codex](EN-Codex.md));
-- an unlisted ID, such as Codex's internal `codex-auto-review`, goes to the default;
-- a model whose entry is not `chat`, or lacks `/responses`, is refused before any
-  upstream call.
-
-Without a catalog the ID is forwarded unchanged.
+**Model.** `resolveCodexModel` rejects IDs outside the selected list before discovery, with no family or default remapping, including without a catalog. A selected ID may refresh missing capabilities (`ensureCopilotModelCatalog`); the pinned catalog then supplies canonical wire casing. Selected Claude IDs require a discovered chat-capable `/v1/messages` route. Selected non-Claude IDs use `/responses`, and incompatible advertised endpoints or non-chat types are rejected before inference. Missing metadata keeps the existing capability policy; it never admits an unselected ID. Codex's own payload metadata remains intact; see [Codex](EN-Codex.md).
 
 **Rewrites.** `prepareCodexPayload` changes only what Copilot answered with HTTP 400
 when probed with Codex-shaped bodies on 2026-10-23 (`gpt-5.4-nano`, `gpt-6-astra`,

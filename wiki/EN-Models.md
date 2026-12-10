@@ -16,11 +16,15 @@ models:
 
 **Which clients did I choose?** Open **Choose clients** in the full picker to review your last confirmed setup choices. **Save and apply** remembers those choices. A named command such as `copilot-relay setup codex-cli` affects only its named scope; it does not deselect your other clients. Cancelling or choosing **Save only** leaves the remembered client choices alone. Run `copilot-relay status` to check the picked clients’ files; the remaining clients are listed separately.
 
-`start` checks every selection against the catalog and probes **only the default** before listening. It does not configure clients. Use `models --deep --model <id>` to test another model (consumes Copilot usage). `GET /v1/models` advertises the selection in order; it is not a health probe or an access-control list.
+`start` checks every selection against the catalog and probes **only the default** before listening. It does not configure clients. Use `models --deep --model <id>` to test another model (consumes Copilot usage). `GET /v1/models` advertises the selection in order; it reflects the client allowlist, but is not a health probe.
 
 ## Which model answers?
 
-On the Messages routes an exact ID wins, ignoring case and `[1m]`. A Claude family alias such as `opus` uses the first selected member of that family, or the default if none matches. An unrelated name containing `opus` does not count as a family alias. Endpoint and effort constraints still apply. The Responses route has its own admission rules; see [Codex](EN-Codex.md).
+`models` is the client model allowlist for Messages, token counting, and Responses. Requests must name an exact selected ID after trimming surrounding whitespace, ignoring case, and removing every `[1m]`. These are spelling normalizations only; the upstream receives the catalog's canonical casing. Missing, null, non-string, empty, and unselected models return HTTP 400 before request-triggered discovery, inference, tokenization, or SSE starts. There is no family alias, unselected-version match, catalog-only admission, default fallback, or implicit `codex-auto-review` exception. A bare name is accepted only if it is literally selected; normal configuration uses actual catalog IDs. Endpoint and effort constraints still apply. See [Codex](EN-Codex.md) for Responses errors.
+
+This intentionally breaks clients that relied on remapping. The first selection remains the setup/preflight default, not a substitute for an invalid request. Claude Code background title, Explore, Haiku, and subagent requests must also use explicitly selected IDs or receive HTTP 400. Setup does not set `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, or `CLAUDE_CODE_SUBAGENT_MODEL`. Align the client's requested IDs or the relay's `models` list yourself; the relay does not silently change setup or environment settings.
+
+An explicit operator-configured `webSearchBackend` is independent of the client allowlist. Internal deep probes temporarily select their target ID and restore the previous selection; clients cannot use that as a bypass.
 
 ## 1M context
 

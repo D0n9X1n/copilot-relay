@@ -68,15 +68,16 @@ supports_websockets = false
 这两者都来自从 `openai/codex` 的 `rust-v0.164.0` 复制的文件，遵循其 Apache-2.0 许可证，
 位于包中的 `vendor/codex/`。
 
-中继处理每种模型的方式：
+中继处理每种模型的方式（只接受准确的已选 ID；大小写、首尾空白和 `[1m]` 只规范拼写，不改变身份）。这会有意移除隐式别名与默认重映射。请修改客户端请求或所选列表；setup 不会悄悄修正后台模型请求。Responses 错误格式为 `{error:{message,type:"invalid_request_error",code}}`，在 SSE 开始前也一样。
 
 | 请求的模型 | 发往 Copilot |
 | --- | --- |
-| Copilot 列出且带 `/responses` 的 GPT ID | `/responses`，直接转发 |
-| Copilot 列出且带 `/v1/messages` 的 `claude-*` ID | `/v1/messages`，经过翻译；见“Claude 模型” |
-| 目录中没有的 ID，例如 Codex 内部的 `codex-auto-review` | `models` 中的默认模型 |
-| 没有匹配到已识别系列的未知 `claude-*` ID | 返回 HTTP 400 `relay_unsupported_model` |
-| 目录中有但没有可用端点的 ID | 返回 HTTP 400 `relay_unsupported_endpoint` |
+| 已选且 Copilot 列出带 `/responses` 的 GPT ID | `/responses`，直接转发 |
+| 已选且 Copilot 列出带 `/v1/messages` 的 `claude-*` ID | `/v1/messages`，经过翻译；见“Claude 模型” |
+| 未选中的 ID，包括仅在目录中的 ID、系列别名及 `codex-auto-review` | 在目录发现前返回 HTTP 400 `relay_model_not_allowed`，不回退 |
+| 模型缺失、为 null、非字符串或空字符串 | 返回 HTTP 400 `missing_model` |
+| 已选但发现目录中没有的 Claude ID，或旧桌面路由 | 返回 HTTP 400 `relay_unsupported_model` |
+| 已选但没有可用端点的 ID | 返回 HTTP 400 `relay_unsupported_endpoint` |
 
 ## GPT 模型：中继做了哪些改动
 
@@ -155,7 +156,9 @@ GPT 请求常被记录为 `body=cancelled`，同时带有 `response_status=compl
 | Codex 显示自带模型或要求登录 | 检查 `copilot-relay setup codex-cli` 的结果、`$CODEX_HOME` 及 Codex 是否已重新打开。 |
 | setup 拒绝修改 | `config.toml` 用点分键或内联表定义了 `copilot-relay` 或 `model_providers`、不是合法 TOML，或含有会被这次修改改变的内容；日志行会说明是哪一种。请修正，或手动配置 Codex。 |
 | HTTP 401 | 中继设置了 `apiKey` 而请求没有携带；重新应用 Codex 配置并重开客户端。 |
-| HTTP 400 `relay_unsupported_model` | 没有匹配系列的未知 Claude 身份，或旧的虚构桌面路由。 |
+| HTTP 400 `relay_model_not_allowed` | 请求的准确 ID 不在 `models` 中；内部/后台名称没有例外。 |
+| HTTP 400 `missing_model` | 请提供非空字符串模型。 |
+| HTTP 400 `relay_unsupported_model` | 已选但发现目录中没有的 Claude ID，或旧的虚构桌面路由。 |
 | HTTP 400 `relay_unsupported_endpoint` | 该模型在 Copilot 上没有可用端点；请查看 `copilot-relay models`。 |
 | Copilot 返回 HTTP 400 `unsupported_value` | Codex 发送了一个 Copilot 拒绝、而中继尚未改写的字段。它前面的日志行标出了该请求。 |
 | HTTP 415 | 请求没有以 `application/json` 发送。 |

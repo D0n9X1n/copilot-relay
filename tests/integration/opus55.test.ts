@@ -131,7 +131,7 @@ async function fixture(t: import("node:test").TestContext) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      model: "opus",
+      model: "claude-opus-5.5",
       max_tokens: 4096,
       messages: [{ role: "user", content: "Reply OK" }],
       ...fields,

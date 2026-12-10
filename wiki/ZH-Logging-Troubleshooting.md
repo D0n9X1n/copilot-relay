@@ -304,6 +304,8 @@ handler**，不创建 socket、不做真实认证、不写 token/config 或新�
 状态、已知完成原因和 token/缓存数字，以及客户端 block 类型和工具调用数（见 [命令](ZH-Commands.md)中的
 `replay`）；不会打印工具参数或响应正文。不要只为重放就运行 `auth`、重启守护进程或重新调用 Copilot。
 
+依赖旧别名/默认路由的捕获，在严格允许列表下可能报告 `DIFF`。历史离线重放请使用录制时的 relay 版本；绝不要为复现旧路由而绕过线上允许列表。
+
 | 结果 | 退出码 | 含义 |
 | --- | ---: | --- |
 | `MATCH` | `0` | 当前转换和有序操作与记录一致，不证明实时上游健康、答案正确或缓存效率。 |
@@ -660,7 +662,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 对比 `requested_model`（Claude Code 发来的）和 `upstream_model`（copilot-relay 发给
-Copilot 的）。先核对准确的目录 ID，再看选择顺序。可识别的 Claude 系列别名路由到列表中该系列的第一项；没有匹配项时使用默认模型。见[选择模型](ZH-Models.md)。
+Copilot 的）。准确 ID 必须在 `models` 中；只规范大小写、首尾空白和 `[1m]`。未选中或格式错误的模型现在返回 HTTP 400，不会换用其他模型。Responses 使用 `relay_model_not_allowed`（格式错误时为 `missing_model`），Messages/count_tokens 使用 `invalid_request_error`。也要检查后台标题/Explore/Haiku/子代理请求：setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请对齐客户端 ID 或允许列表。拒绝不会调用上游，启用失败捕获时仍按普通规则保留。见[选择模型](ZH-Models.md)。
 
 ## think effort 不对
 

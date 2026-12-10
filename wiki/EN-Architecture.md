@@ -133,7 +133,7 @@ restarted.
 
 ## Model routing
 
-`models` is an ordered, nonempty list; the first ID is the default. Messages routes prefer an exact selected or catalog ID (case-insensitive, ignoring `[1m]`), then the first selected member of a recognized Claude family, then the default. A retired synthetic desktop route is rejected, not silently redirected. `GET /v1/models` advertises only the selection. See [Models](EN-Models.md). `src/lib/models.ts` owns this mapping and the allowed `thinkEffort` defaults: `low`, `medium`, `high`, `xhigh`, `max`.
+`models` is an ordered, nonempty client allowlist; the first ID is the setup/preflight default. Messages, token counting and Responses require an exact selected ID after whitespace, case and `[1m]` normalization. Missing, malformed and unselected IDs return HTTP 400 before request-triggered discovery or streaming, with no family alias or model fallback. Catalog membership alone grants no permission. A retired synthetic desktop route is also rejected. Background title/Explore/Haiku/subagent requests follow the same rule. `GET /v1/models` advertises the selection. Explicit internal search backends and temporary deep-probe selections remain separate. See [Models](EN-Models.md). `src/lib/models.ts` owns this mapping and the allowed `thinkEffort` defaults: `low`, `medium`, `high`, `xhigh`, `max`.
 
 Which upstream *API* a model uses is a separate question from which model runs.
 `src/copilot/endpoint.ts` selects an advertised Chat or Responses endpoint from

@@ -26,7 +26,7 @@ test("native and legacy request efforts are honored without mutating the default
       assert.equal(getRequestReasoningEffort(fields), effort)
 
       const translated = translateToOpenAI({
-        model: "opus", max_tokens: 16, messages: [{ role: "user", content: "hello" }],
+        model: "claude-opus-5.5", max_tokens: 16, messages: [{ role: "user", content: "hello" }],
         ...fields,
       })
       assert.equal(translated.reasoning_effort, effort)
@@ -81,7 +81,7 @@ test("inline effort changes activate at the next user turn without mutating hist
   ]
 
   for (const { messages, expected } of cases) {
-    const payload = { model: "opus", max_tokens: 16, output_config: { effort: "medium" as const }, messages }
+    const payload = { model: "claude-opus-5.5", max_tokens: 16, output_config: { effort: "medium" as const }, messages }
     const original = structuredClone(payload)
 
     assert.equal(translateToOpenAI(payload).reasoning_effort, expected)
@@ -100,7 +100,7 @@ test("an active inline effort overrides initial request fields and defaults", ()
   ]) {
     for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
       const payload = {
-        model: "opus", max_tokens: 16, ...fields,
+        model: "claude-opus-5.5", max_tokens: 16, ...fields,
         messages: [
           { role: "user" as const, content: "First turn." },
           { role: "assistant" as const, content: "OK" },
@@ -117,7 +117,7 @@ test("an active inline effort overrides initial request fields and defaults", ()
 
 test("a valid inline switch does not conceal malformed initial effort", () => {
   assert.throws(() => translateToOpenAI({
-    model: "opus", max_tokens: 16, output_config: { effort: "invalid" },
+    model: "claude-opus-5.5", max_tokens: 16, output_config: { effort: "invalid" },
     messages: [
       { role: "system", content: [], output_config: { effort: "high" } },
       { role: "user", content: "Continue." },

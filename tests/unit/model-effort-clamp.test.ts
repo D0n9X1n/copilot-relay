@@ -117,7 +117,7 @@ test("grok-4.7 reaches /responses as grok-4.7 with its effort clamped", async ()
 
 test("native forwards a clamped effort for the turn and each system message", async () => {
   const { status, sent } = await send(advertised, {
-    model: "opus",
+    model: "claude-opus-5.5",
     output_config: { effort: "max" },
     messages: [{ role: "user", content: "Hi" }, { role: "system", content: "Note.", output_config: { effort: "max" } }],
   })
@@ -162,7 +162,7 @@ test("a model advertising only minimal receives minimal on /responses", async ()
 
 test("a native model advertising only minimal receives minimal", async () => {
   const { status, sent } = await send(catalogWith(["low"], ["minimal"]), {
-    model: "opus",
+    model: "claude-opus-5.5",
     output_config: { effort: "max" },
     messages: [{ role: "user", content: "Hi" }],
   })
@@ -177,7 +177,7 @@ test("native logs the clamped effort of the system control that governs the turn
   await flushLogs()
   const logLengthBefore = (await readLogs()).length
   const { status, sent } = await send(catalogWith(["low"], ["low", "high"]), {
-    model: "opus",
+    model: "claude-opus-5.5",
     output_config: { effort: "low" },
     messages: [
       { role: "user", content: "Hi" },

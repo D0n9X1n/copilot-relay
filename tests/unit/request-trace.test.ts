@@ -460,7 +460,7 @@ for (const native of [false, true]) {
     }).fetch(new Request("http://localhost/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "opus", max_tokens: 16, messages: [{ role: "user", content: "Hi" }] }),
+      body: JSON.stringify({ model: "claude-opus-5.5", max_tokens: 16, messages: [{ role: "user", content: "Hi" }] }),
     })))
     assert.equal(response.status, 400)
     await response.text()

@@ -227,7 +227,7 @@ for (const captureFailures of [false, undefined]) {
           body: JSON.stringify({
             max_tokens: 16,
             messages: [{ role: "user", content: "search the web for copilot docs" }],
-            model: "opus",
+            model: "claude-opus-4.8",
             tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }],
           }),
           headers: { "content-type": "application/json" },
@@ -286,7 +286,7 @@ test("a swallowed WebSearch failure retains the full successful client turn", as
       upstreamTimeoutMs: 3000, vsCodeVersion: "test",
     }).fetch(new Request("http://localhost/v1/messages", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "opus", max_tokens: 16, messages: [{ role: "user", content: "Search" }], tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }] }),
+      body: JSON.stringify({ model: "claude-opus-4.8", max_tokens: 16, messages: [{ role: "user", content: "Search" }], tools: [{ name: "web_search", type: "web_search_20250305", max_uses: 1 }] }),
     })))
     assert.equal(response.status, 200)
     const body = await response.text()

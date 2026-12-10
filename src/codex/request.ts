@@ -2,7 +2,7 @@
 // rejects. Everything else in the body is forwarded as Codex sent it.
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
-import { canonicalModelId, getUpstreamModelIds, isClaudeModelId, isRetiredDesktopRoute, matchModelId, staleDesktopMessage } from "~/lib/models"
+import { isClaudeModelId, isRetiredDesktopRoute, matchModelId, modelNotAllowedMessage, staleDesktopMessage } from "~/lib/models"
 import {
   cachedCatalogModels,
   clampReasoningEffort,
@@ -59,31 +59,28 @@ export interface CodexRoute {
   api: "responses" | "messages"
 }
 
-// A known ID or picker family resolves before choosing a protocol. Other non-Claude names use
-// the first selection with a catalog and pass through without one (including Codex internal IDs).
+// Check selection before discovery, then rematch only that selection for catalog wire casing.
 export const resolveCodexModel = async (
   config: ProxyConfig,
-  requested: string,
+  requested: unknown,
   signal?: AbortSignal,
 ): Promise<CodexRoute> => {
-  const normalized = canonicalModelId(requested.trim(), cachedCatalogModels(config))
-  if (isRetiredDesktopRoute(normalized)) {
+  if (typeof requested === "string" && isRetiredDesktopRoute(requested.trim().replace(/\[1m\]/gi, ""))) {
     throw codexRequestError(staleDesktopMessage, "relay_unsupported_model")
   }
 
-  // Refreshes the catalog once when it does not list the model, so a newly added model is found,
-  // then pins it: the effort clamp later reads the same capabilities that admitted the request.
-  await ensureCopilotModelCatalog(config, normalized, signal)
+  const selected = matchModelId(requested, cachedCatalogModels(config))
+  if (selected === undefined) {
+    throw codexRequestError(modelNotAllowedMessage, "relay_model_not_allowed")
+  }
+
+  // A selected new ID may discover capabilities. Pin them for every later pass.
+  await ensureCopilotModelCatalog(config, selected, signal)
   pinCopilotModelCatalog(config)
 
-  const catalog = cachedCatalogModels(config)
-  // Preserve passthrough without discovery. With a catalog, an unlisted explicit Claude name
-  // needs a selected family match; it must not silently become the default non-Claude model.
-  const exact = canonicalModelId(requested.trim(), catalog)
-  let model = exact
-  if (catalog) {
-    const matched = matchModelId(exact, catalog)
-    model = matched ?? (isClaudeModelId(exact) ? exact : canonicalModelId(getUpstreamModelIds()[0], catalog))
+  const model = matchModelId(selected, cachedCatalogModels(config))
+  if (model === undefined) {
+    throw codexRequestError(modelNotAllowedMessage, "relay_model_not_allowed")
   }
 
   const capabilities = getCachedCopilotModel(config, model)

@@ -255,22 +255,21 @@ test("a tool output or a Codex subagent is sent as the agent, and an image turns
   assert.equal(compaction?.headers["x-initiator"], "agent")
 })
 
-test("a model the catalog does not list goes to the first selected model", async (t) => {
+test("an unselected internal model is rejected without discovery or inference", async (t) => {
   const listed = (id: string) => ({
     id,
     supported_endpoints: ["/responses"],
     capabilities: { type: "chat", supports: { reasoning_effort: ["low", "medium", "high"] } },
   })
-  // The first selection is not the shipped default, so a hardcoded fallback would fail here.
+  // No internal model name may implicitly use the first selection.
   const relay = await startRelay(t, replySse, {
     catalog: { data: [listed("gpt-6-astra"), listed("gpt-6-sol")] },
     selectedModels: ["gpt-6-sol"],
   })
-  await (await relay.send(codexBody({ model: "codex-auto-review" }))).text()
-
-  // The relay refreshes the catalog once for the unknown name before falling back.
-  assert.deepEqual(relay.requests.map((request) => request.path), ["/models", "/responses"])
-  assert.equal(responsesCalls(relay)[0]?.body.model, "gpt-6-sol")
+  const response = await relay.send(codexBody({ model: "codex-auto-review" }))
+  assert.equal(response.status, 400)
+  assert.equal((await response.json() as { error: { code: string } }).error.code, "relay_model_not_allowed")
+  assert.deepEqual(relay.requests, [])
 })
 
 const firstEvent = `event: ${sseEvents[0]!.type}\ndata: ${JSON.stringify(sseEvents[0])}\n\n`
@@ -350,6 +349,7 @@ test("a rejected model name is logged without terminal control characters", asyn
 
 test("a Claude model without Messages or a model without /responses is refused before any upstream call", async (t) => {
   const relay = await startRelay(t, replySse, {
+    selectedModels: ["gpt-6-astra", "claude-haiku-4.5", "gpt-4o"],
     models: [
       ["gpt-6-astra", astra],
       ["claude-haiku-4.5", { supportedEndpoints: ["/chat/completions"], type: "chat" }],

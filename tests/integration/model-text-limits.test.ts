@@ -63,7 +63,7 @@ test("unknown tokenizer names retain the conservative fallback without errors", 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "opus", max_tokens: 16, messages: [{ role: "user", content: "hello" }],
+        model: "claude-opus-5.5", max_tokens: 16, messages: [{ role: "user", content: "hello" }],
       }),
     }))
 
@@ -111,7 +111,7 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
     }
 
     const payload: ClaudeMessagesPayload = {
-      model: "opus", max_tokens: 16, system: "Global instruction.", output_config: { effort: "low" },
+      model: "claude-opus-5.5", max_tokens: 16, system: "Global instruction.", output_config: { effort: "low" },
       messages: [
         { role: "user", content: "first question" },
         { role: "system", content: "Think carefully.", output_config: { effort: "high" } },
