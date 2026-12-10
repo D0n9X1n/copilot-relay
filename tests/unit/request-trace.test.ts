@@ -562,17 +562,17 @@ test("a capturing trace writes the model catalog it started with to its metadata
 })
 
 let failureSequence = 0
-const failureTrace = async (route = "/v1/messages") => {
+const failureTrace = async (route = "/v1/messages", body: string | null = '{"prompt":"PRIVATE_BODY"}') => {
   const request = new Request(`http://localhost${route}`, {
     method: "POST",
     headers: { authorization: "Bearer PRIVATE_CLIENT", "content-type": "application/json" },
-    body: '{"prompt":"PRIVATE_BODY"}',
+    body,
   })
   const trace = await RequestTrace.create(
     `30000000-0000-4000-8000-${String(++failureSequence).padStart(12, "0")}`,
     request, config, {}, "failures",
   )
-  assert.equal(await trace.captureRequest(request).text(), '{"prompt":"PRIVATE_BODY"}')
+  assert.equal(await trace.captureRequest(request).text(), body ?? "")
   return trace
 }
 
@@ -695,8 +695,18 @@ test("failure-only capture retains client cancellation as incomplete", async () 
 })
 
 for (const change of ["unexpected", "replaced", "symlink", "directory"] as const) {
-  test(`failure-only success deletion preserves ${change} capture data`, { skip: change === "symlink" && process.platform === "win32" }, async () => {
-    const trace = await failureTrace()
+  test(`failure-only success deletion preserves ${change} capture data`, { skip: change === "symlink" && process.platform === "win32" }, async (t) => {
+    // Windows refuses a directory rename while it holds an open body file. A bodyless request
+    // leaves only the closed metadata file, so the replacement tests the same identity guard.
+    const trace = await failureTrace("/v1/messages", change === "directory" ? null : undefined)
+    t.after(async () => {
+      trace.handlerSettled()
+      if (!trace.manifest.response) {
+        await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+      }
+
+      await trace.finished
+    })
     const directory = trace.captureDirectory!
     const metaFile = path.join(directory, "meta.json")
     const saved = `${directory}-saved`
