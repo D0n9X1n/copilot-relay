@@ -11,6 +11,72 @@ const catalog = [
   { id: "gamma", name: "Friendly Gamma" },
 ]
 
+test("selected rows show their saved order even when catalog and filter orders differ", () => {
+  const picker = new ModelPicker(catalog, ["gamma", "alpha", "beta"])
+  const lines = picker.lines(80, 24, true).join("\n")
+  assert.match(lines, /\[x\] #1 \[default\] Friendly Gamma/)
+  assert.match(lines, /\[x\] #2 Twins \(alpha\)/)
+  assert.match(lines, /\[x\] #3 Twins \(beta\)/)
+  picker.key("/", "/")
+  for (const char of "Twins") {
+    picker.key(char, char)
+  }
+
+  const filtered = picker.lines(80, 24, true).join("\n")
+  assert.match(filtered, /\[x\] #2 Twins \(alpha\)/)
+  assert.match(filtered, /\[x\] #3 Twins \(beta\)/)
+  assert.doesNotMatch(filtered, /#1/)
+})
+
+test("toggling and promoting renumber selections without numbering unchecked rows", () => {
+  const picker = new ModelPicker(catalog, ["alpha", "beta", "gamma"])
+  picker.key("down")
+  picker.key("space")
+  let lines = picker.lines(80, 24, false).join("\n")
+  assert.match(lines, /> \[ \] Twins \(beta\)/)
+  assert.match(lines, /\[x\] #2 Friendly Gamma/)
+  picker.key("space")
+  assert.match(picker.lines(80, 24, false).join("\n"), /\[x\] #3 Twins \(beta\)/)
+  picker.key("d", "d")
+  lines = picker.lines(80, 24, false).join("\n")
+  assert.match(lines, /> \[x\] #1 \[default\] Twins \(beta\)/)
+  assert.match(lines, /\[x\] #2 Twins \(alpha\)/)
+  assert.match(lines, /\[x\] #3 Friendly Gamma/)
+  assert.deepEqual(picker.key("return"), ["beta", "alpha", "gamma"])
+})
+
+test("removing the default leaves numbered choices without a default badge", () => {
+  const picker = new ModelPicker(catalog, ["alpha", "beta", "gamma"])
+  picker.key("space")
+  const lines = picker.lines(80, 24, true).join("\n")
+  assert.match(lines, /\[x\] #1 Twins \(beta\)/)
+  assert.match(lines, /\[x\] #2 Friendly Gamma/)
+  assert.doesNotMatch(lines, /\[default\]/)
+  picker.key("return")
+  const choices = picker.lines(80, 24, true).join("\n")
+  assert.match(choices, /Choose the default/)
+  assert.match(choices, /\[x\] #2 Friendly Gamma/)
+  picker.key("down")
+  assert.deepEqual(picker.key("return"), ["gamma", "beta"])
+})
+
+test("two-digit order markers preserve clipping and color-independent focus", () => {
+  const rows = Array.from({ length: 11 }, (_, i) => ({ id: `model-${i}`, name: `界😀 long model ${i}` }))
+  const picker = new ModelPicker(rows, rows.slice(0, 10).map((row) => row.id))
+  const all = picker.lines(120, 40, true).join("\n")
+  assert.match(all, /\[x\] #10 界😀 long model 9/)
+  assert.match(all, /\[ \] 界😀 long model 10/)
+  for (const width of [18, 24, 36, 40, 80, 120]) {
+    for (const unicode of [false, true]) {
+      const plain = picker.lines(width, 40, unicode, false)
+      const color = picker.lines(width, 40, unicode, true)
+      assert.deepEqual(color.map(stripVTControlCharacters), plain)
+      assert.ok(plain.every((line) => displayWidth(line) <= width))
+      assert.match(color[2], /^> \u001b\[32m\[x\] #1/)
+    }
+  }
+})
+
 test("picks survive filtering and back; removing the default asks for its ordered replacement", () => {
   const picker = new ModelPicker(catalog, ["alpha", "beta"])
   const initial = picker.lines(36, 12, false)
@@ -78,7 +144,7 @@ test("checked rows are green after clipping; focus alone is not a selection", ()
     assert.ok(plain.every((line) => displayWidth(line) <= 40 && !line.includes("\u001b")))
     assert.ok(plain.length < 14)
     assert.equal(colored[0], "\u001b[1mSelect models\u001b[22m")
-    assert.ok(colored.includes(`  \u001b[32m[x] [default] ${"界😀".repeat(5)}界${unicode ? "…" : ">"}\u001b[0m`), colored[2])
+    assert.ok(colored.includes(`  \u001b[32m[x] #${1} [default] ${"界😀".repeat(5)}${unicode ? "…" : ">"}\u001b[0m`), colored[2])
     assert.ok(colored.includes("> [ ] beta"))
     assert.ok(colored.includes("\u001b[3m/: filter  Enter: review\u001b[23m"))
     assert.doesNotMatch(colored.join(""), /\u001b\[31m/)

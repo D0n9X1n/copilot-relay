@@ -132,9 +132,10 @@ export class ModelPicker {
     const hint = (text: string) => italicText(cut(text), color)
     const lines = [boldText(cut(this.choosingDefault ? "Choose the default" : "Select models"), color), cut(`Filter: ${this.query || "(all)"}`)]
     for (const [index, id] of rows.slice(start, start + count).entries()) {
-      const checked = this.picks.includes(id)
+      const position = this.picks.indexOf(id) + 1
+      const checked = position > 0
       const badge = id === this.defaultId ? " [default]" : ""
-      lines.push(choiceLine(`${checked ? "[x]" : "[ ]"}${badge} ${this.label(id)}`, start + index === cursor, checked, width, marker, color))
+      lines.push(choiceLine(`${checked ? `[x] #${position}` : "[ ]"}${badge} ${this.label(id)}`, start + index === cursor, checked, width, marker, color))
     }
 
     if (focused) {

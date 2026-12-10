@@ -12,7 +12,7 @@ models:
 
 ## 选择一次，按需应用
 
-`copilot-relay models` 列出上游目录；加上搜索词可按 ID 或显示名称查找。两种操作都不会改变选择。运行 `copilot-relay models select` 用键盘选择并排列模型，或运行 `copilot-relay models select gpt-6.2-astra claude-opus-5.5` 从指定的准确 ID 开始。空格切换选中状态。要把 `[default]` 移到另一个已勾选的模型，将光标移到该行并按 `d`，无需取消原默认项的勾选。在核对界面用 `PgUp` 和 `PgDn` 翻阅客户端详情。确认顺序和默认项后，可以只保存中继配置，也可以将所选列表应用到指定客户端。以后还可用 `copilot-relay setup` 应用已保存的列表；非交互调用请明确指定目标。见[命令](ZH-Commands.md)。
+`copilot-relay models` 列出上游目录；加上搜索词可按 ID 或显示名称查找。两种操作都不会改变选择。运行 `copilot-relay models select` 用键盘选择并排列模型，或运行 `copilot-relay models select gpt-6.2-astra claude-opus-5.5` 从指定的准确 ID 开始。空格切换选中状态。已勾选行显示选择顺序：`#1 [default]`、`#2`、`#3`，依此类推。筛选时保留全局编号；切换选择或提升默认项时立即更新。未勾选行没有编号。移除默认项后，其余行继续编号，但在选定新默认项前不显示 `[default]`。要把 `[default]` 移到另一个已勾选的模型，将光标移到该行并按 `d`，无需取消原默认项的勾选。在核对界面用 `PgUp` 和 `PgDn` 翻阅客户端详情。确认顺序和默认项后，可以只保存中继配置，也可以将所选列表应用到指定客户端。以后还可用 `copilot-relay setup` 应用已保存的列表；非交互调用请明确指定目标。见[命令](ZH-Commands.md)。
 
 **我选了哪些客户端？** 打开完整选择器中的 **Choose clients**，即可核对上次确认的客户端。选择 **Save and apply** 会记住这些选择。`copilot-relay setup codex-cli` 之类的命令只影响点名的目标，不会取消其他客户端的选择。取消操作或选择 **Save only** 都不会改变记住的客户端。运行 `copilot-relay status` 可检查所选客户端的文件，其他客户端会单独列出。
 
