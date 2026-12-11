@@ -139,11 +139,20 @@ function isStrictCompatibleNode(schema: unknown): boolean {
   }
 
   const node = schema as Record<string, unknown>
-  const properties = node.properties
-  if (typeof properties === "object" && properties !== null && !Array.isArray(properties)) {
+  const isObjectNode = node.type === "object"
+    || (Array.isArray(node.type) && node.type.includes("object"))
+    || node.properties !== undefined
+  if (isObjectNode) {
+    const properties = node.properties === undefined ? {} : node.properties
+    if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
+      return false
+    }
+
     const keys = Object.keys(properties)
-    const required = Array.isArray(node.required) ? node.required : []
-    const exactlyRequired = required.length === keys.length && keys.every((key) => required.includes(key))
+    const required = node.required
+    const exactlyRequired = Array.isArray(required)
+      && required.length === keys.length
+      && keys.every((key) => required.includes(key))
     if (node.additionalProperties !== false || !exactlyRequired) {
       return false
     }

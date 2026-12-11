@@ -86,6 +86,8 @@ test("strict is kept only when every object already meets strict mode's rules", 
     object({ ref: { $ref: "#/definitions/node" } }, { definitions: { node: object({ id: { type: "string" } }) } }),
     object({ nullable: { type: ["string", "null"] } }),
     object({ maybe: { type: ["object", "null"], properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false } }),
+    { type: "object", properties: {}, required: [], additionalProperties: false },
+    object({ empty: { type: "object", required: [], additionalProperties: false } }),
   ]
   const looseSchemas = [
     optionalSchema,
@@ -107,6 +109,14 @@ test("strict is kept only when every object already meets strict mode's rules", 
     { ...object({ ok: { type: "boolean" } }), required: "ok" },
     // A nullable object is still an object node.
     object({ maybe: { type: ["object", "null"], properties: { id: { type: "string" } }, additionalProperties: false } }),
+    // An object without a properties map still needs `additionalProperties: false` and a `required` array.
+    { type: "object" },
+    { type: "object", properties: {}, additionalProperties: false },
+    { type: "object", properties: {}, additionalProperties: false, required: "invalid" },
+    object({ nested: { type: "object" } }),
+    object({ nested: { type: ["object", "null"] } }),
+    { type: "object", properties: [], required: [], additionalProperties: false },
+    { type: "object", properties: null, required: [], additionalProperties: false },
   ]
 
   for (const endpoint of ["/chat/completions", "/responses"] as const) {

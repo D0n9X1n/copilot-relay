@@ -512,8 +512,10 @@ budget ended with `max_tokens` and no text, while 2,000 tokens returned valid JS
 The schema field is `strict` only when the schema already meets OpenAI strict mode:
 `isStrictCompatibleSchema` checks for an object root without a root-level `anyOf`,
 and that every object, through `properties`, `items`, `prefixItems`, `anyOf`,
-`$defs` and `definitions`, lists exactly its properties in `required` and sets
-`additionalProperties: false`. It does not check other keywords strict mode rejects.
+`$defs` and `definitions`, sets `additionalProperties: false` and has a `required`
+array that lists exactly its properties, empty when it has none. A node counts as an
+object when its `type` is or includes `object`, or it has `properties`. It does not
+check other keywords strict mode rejects.
 Copilot enforces these rules on
 `/responses` and rejects other schemas with HTTP 400. Anthropic allows optional
 properties, and Claude Code's prompt-hook evaluator leaves `impossible` optional, so
