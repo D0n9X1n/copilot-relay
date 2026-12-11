@@ -115,14 +115,16 @@ deadline.dispose()
 await exchangeStarted.promise
 
 // Copilot's keep-alive sockets were opened inside the request; the GitHub response stays open. A
-// socket's close reaches the client later on Windows, so wait for it and give each round a timer turn.
+// socket's close reaches the client later on Windows, so wait for it, then collect until the trace
+// is gone or five seconds pass; a held trace stays reachable.
 copilot.closeAllConnections()
 await waitForNoConnections(copilot)
 await flushLogs()
-for (let round = 0; round < 20; round++) {
+const collectDeadline = Date.now() + 5_000
+do {
   await new Promise((resolve) => setTimeout(resolve, 10))
   gc()
-}
+} while (reference.deref() !== undefined && Date.now() < collectDeadline)
 
 process.stdout.write(`${JSON.stringify({
   status,
