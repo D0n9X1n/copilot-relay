@@ -436,7 +436,9 @@ Claude Code 用顶层 `output_config.format`（类型 `json_schema`）请求结�
 `isStrictCompatibleSchema` 检查根是对象且根上没有 `anyOf`，并检查每个对象（经由
 `properties`、`items`、`prefixItems`、`anyOf`、`$defs` 和 `definitions`）都设置
 `additionalProperties: false`，并有一个恰好列出全部属性的 `required` 数组，没有属性时为空数组。
-`type` 为或包含 `object`，或带有 `properties` 的节点算作对象。它不检查 strict 模式拒绝的其他关键字。
+`type` 为或包含 `object`，或带有 `properties` 的节点算作对象。使用 strict 模式拒绝的关键字
+（`allOf`、`oneOf`、`not`、`if`、`then`、`else`、`dependentRequired`、`dependentSchemas`）的
+schema 永远不设 strict。嵌套深度等其他 strict 模式限制不做检查。
 Copilot 在 `/responses` 上执行这些规则，其他 schema 会以
 HTTP 400 拒绝。Anthropic 允许可选属性，Claude Code 的 prompt hook 评估器让 `impossible`
 保持可选，所以这样的 schema 原样发送，并设 `strict: false`。把属性改成必填会改变客户端

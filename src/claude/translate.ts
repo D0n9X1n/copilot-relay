@@ -120,6 +120,9 @@ export function requestedOutputSchema(payload: Pick<ClaudeMessagesPayload, "outp
 
 const strictSubschemaKeys = ["items", "prefixItems", "anyOf", "$defs", "definitions"] as const
 
+// Strict mode rejects these, and objects inside them would escape the checks below.
+const strictUnsupportedKeys = ["allOf", "oneOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas"]
+
 // OpenAI strict mode, which Copilot enforces on /responses, takes an object root without a
 // root-level anyOf, and objects that list exactly their properties in `required` and set
 // `additionalProperties: false`. Anthropic accepts optional properties, so any other schema is sent
@@ -139,6 +142,10 @@ function isStrictCompatibleNode(schema: unknown): boolean {
   }
 
   const node = schema as Record<string, unknown>
+  if (strictUnsupportedKeys.some((key) => node[key] !== undefined)) {
+    return false
+  }
+
   const isObjectNode = node.type === "object"
     || (Array.isArray(node.type) && node.type.includes("object"))
     || node.properties !== undefined

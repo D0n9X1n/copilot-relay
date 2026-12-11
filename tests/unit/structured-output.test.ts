@@ -117,6 +117,14 @@ test("strict is kept only when every object already meets strict mode's rules", 
     object({ nested: { type: ["object", "null"] } }),
     { type: "object", properties: [], required: [], additionalProperties: false },
     { type: "object", properties: null, required: [], additionalProperties: false },
+    // Keywords strict mode rejects turn it off, even when the objects inside them are closed.
+    object({ result: { allOf: [{ ...object({ ok: { type: "boolean" }, reason: { type: "string" } }), required: ["ok"] }] } }),
+    object({ result: { allOf: [object({ ok: { type: "boolean" } })] } }),
+    object({ result: { oneOf: [object({ ok: { type: "boolean" } }), { type: "null" }] } }),
+    object({ result: { type: "string", not: { const: "" } } }),
+    object({ result: { type: "string", if: { const: "a" }, then: { const: "a" }, else: { const: "b" } } }),
+    { ...object({ a: { type: "string" } }), dependentRequired: { a: [] } },
+    { ...object({ a: { type: "string" } }), dependentSchemas: { a: object({}) } },
   ]
 
   for (const endpoint of ["/chat/completions", "/responses"] as const) {

@@ -514,8 +514,10 @@ The schema field is `strict` only when the schema already meets OpenAI strict mo
 and that every object, through `properties`, `items`, `prefixItems`, `anyOf`,
 `$defs` and `definitions`, sets `additionalProperties: false` and has a `required`
 array that lists exactly its properties, empty when it has none. A node counts as an
-object when its `type` is or includes `object`, or it has `properties`. It does not
-check other keywords strict mode rejects.
+object when its `type` is or includes `object`, or it has `properties`. A schema that
+uses a keyword strict mode rejects (`allOf`, `oneOf`, `not`, `if`, `then`, `else`,
+`dependentRequired`, `dependentSchemas`) is never strict. Other strict-mode limits,
+such as nesting depth, are not checked.
 Copilot enforces these rules on
 `/responses` and rejects other schemas with HTTP 400. Anthropic allows optional
 properties, and Claude Code's prompt-hook evaluator leaves `impossible` optional, so
