@@ -121,11 +121,35 @@ test("the overflow body Copilot sent on /v1/messages in a live run is rebuilt wi
   assert.doesNotMatch(rebuilt, /request_id|req_placeholder/)
 })
 
+test("Copilot's oversized-body rejection is reported as a prompt too long in every form", async () => {
+  // Copilot answers a request body over about 5 MiB with a plain-text 413 before any model sees it.
+  for (const body of ["Request Entity Too Large\n", "", copilotOverflow(copilotMessage), "<html>413</html>"]) {
+    const error = toPromptTooLongError(413, body)
+
+    assert.ok(error instanceof PromptTooLongError, JSON.stringify(body))
+    assert.equal(error.message, "prompt is too long")
+    assert.equal(error.response.status, 400)
+    assert.deepEqual(await error.response.json(), {
+      type: "error",
+      error: { type: "invalid_request_error", message: "prompt is too long" },
+    })
+
+    const event = translateErrorToClaudeErrorEvent(error)
+    assert.deepEqual(event, { type: "error", error: { type: "invalid_request_error", message: "prompt is too long" } })
+    assert.ok(isClaudeCodeOverflow(JSON.stringify(event)))
+  }
+
+  // The upstream wording stays in the log detail; a caller's own detail wins over it.
+  assert.equal(toPromptTooLongError(413, "Request Entity Too Large\n")?.detail, "Request Entity Too Large")
+  assert.equal(toPromptTooLongError(413, "Request Entity Too Large\n", "caller detail")?.detail, "caller detail")
+})
+
 test("other upstream errors are not mistaken for a prompt overflow", () => {
   const cases: Array<[number, string]> = [
-    // Only HTTP 400 is an overflow.
-    [413, copilotOverflow(copilotMessage)],
+    // Only HTTP 400 with an overflow body, or HTTP 413, is an overflow.
+    [429, copilotOverflow(copilotMessage)],
     [500, copilotOverflow(copilotMessage)],
+    [502, "Request Entity Too Large\n"],
     // Copilot's wording without its code, and another Copilot rejection.
     [400, JSON.stringify({ error: { message: copilotMessage, code: "invalid_request_body" } })],
     [400, JSON.stringify({ error: { message: "Invalid schema for function 'Read'.", code: "invalid_request_body" } })],

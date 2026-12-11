@@ -649,6 +649,15 @@ grep -n "prompt is too long\|prompt token count of" ~/.copilot-relay/logs/copilo
 在 `/chat/completions` 和 `/responses` 上，`Failed to create ...` 条目保留 Copilot 的响应
 body。流式请求还会记录带有映射后错误的 `Error during Claude stream request:`。
 
+请求 body 超过约 5 MiB 时，Copilot 也会在任何模型读取之前拒绝它，返回 HTTP 413 和纯文本
+`Request Entity Too Large`。Relay 把这种拒绝报告为同样但不带计数的错误
+`prompt is too long`，因此 Claude Code 会压缩对话，而不是显示原始文本。日志 detail 保留
+Copilot 的措辞：
+
+```sh
+grep -n "status=413" ~/.copilot-relay/logs/copilot-relay.*.log
+```
+
 Relay 从不缩短 prompt。压缩对话（Claude Code 中的 `/compact`）、开始新对话，或选择上限
 更高的模型。缓存的 Copilot 模型目录报告上限时，`GET /v1/models` 会列出每个配置模型的
 `max_input_tokens`。

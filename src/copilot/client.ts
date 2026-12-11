@@ -210,11 +210,17 @@ const parseTokenCount = (digits: string | undefined): number | undefined => {
 
 // Recognizes an upstream rejection of a prompt over the model's input limit, in either shape.
 // Only the two counts are read from the upstream message; no other upstream text reaches the client.
+// Copilot also refuses a request body over about 5 MiB with a plain-text 413. Claude Code compacts
+// only on "prompt is too long", so that refusal is reported the same way, without counts.
 export const toPromptTooLongError = (
   status: number,
   body: string,
   detail?: string,
 ): PromptTooLongError | undefined => {
+  if (status === 413) {
+    return new PromptTooLongError(undefined, undefined, detail ?? (body.trim() || undefined))
+  }
+
   if (status !== 400) {
     return undefined
   }
