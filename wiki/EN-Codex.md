@@ -123,7 +123,10 @@ request, and Claude's stream back into Responses events:
 
 A prompt over the model's input limit, which Copilot reports as HTTP 400, reaches a
 streaming Codex request as `response.failed` with code `context_length_exceeded`,
-the event Codex answers by compacting the conversation.
+the event Codex answers by compacting the conversation. So does a request body over
+about 5 MiB, which Copilot refuses with a plain-text HTTP 413. Without a stream, a
+model on `/responses` gets either answer from Copilot unchanged, and a Claude model
+gets HTTP 400 `invalid_request_error` `prompt is too long`.
 
 `x-initiator` is `user` when the last input item is a user message and `agent`
 otherwise, such as after a tool call. Codex's subagents (review, compaction,

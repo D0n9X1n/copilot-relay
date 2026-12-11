@@ -750,6 +750,15 @@ On `/chat/completions` and `/responses`, the `Failed to create ...` entry keeps
 Copilot's response body. A streaming request also logs
 `Error during Claude stream request:` with the mapped error.
 
+Copilot also refuses a request body over about 5 MiB with HTTP 413 and the plain
+text `Request Entity Too Large`, before any model reads it. The relay reports that
+refusal as the same error without counts, `prompt is too long`, so Claude Code
+compacts instead of showing raw text. The log detail keeps Copilot's wording:
+
+```sh
+grep -n "status=413" ~/.copilot-relay/logs/copilot-relay.*.log
+```
+
 The relay never shortens a prompt. Compact the conversation (`/compact` in Claude
 Code), start a new one, or choose a model with a higher limit. `GET /v1/models`
 lists each configured model's `max_input_tokens` when the cached Copilot catalog

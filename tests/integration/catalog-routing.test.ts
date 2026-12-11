@@ -1334,6 +1334,91 @@ for (const endpoint of ["/chat/completions", "/responses"] as const) {
   })
 }
 
+for (const endpoint of ["/chat/completions", "/responses"] as const) {
+  test(`a schema with an optional property reaches ${endpoint} unchanged and not strict`, async () => {
+    const id = endpoint === "/responses" ? "grok-4.7" : "plain-chat"
+    const config = configFor(id, { supportedEndpoints: [endpoint] })
+    const sent: Array<Record<string, any>> = []
+    const optionalSchema = {
+      type: "object",
+      properties: { ok: { type: "boolean" }, reason: { type: "string" }, impossible: { type: "boolean" } },
+      required: ["ok", "reason"],
+      additionalProperties: false,
+    }
+
+    runtimeState.modelRouting = { models: [id] }
+
+    await withRecordedTransport(
+      {
+        fetch: async (request) => {
+          sent.push(JSON.parse(request.body!))
+          return reply(request)
+        },
+        refresh: async () => {},
+      },
+      async () => {
+        const response = await post(config, { output_config: { format: { type: "json_schema", schema: optionalSchema } } } as never)
+
+        assert.equal(response.status, 200, await response.clone().text())
+      },
+    )
+
+    assert.equal(sent.length, 1)
+    if (endpoint === "/responses") {
+      assert.deepEqual(sent[0].text, { format: { type: "json_schema", name: "output", strict: false, schema: optionalSchema } })
+    } else {
+      assert.deepEqual(sent[0].response_format, { type: "json_schema", json_schema: { name: "output", strict: false, schema: optionalSchema } })
+    }
+  })
+}
+
+for (const endpoint of ["/chat/completions", "/responses", "/v1/messages"] as const) {
+  for (const stream of [false, true]) {
+    test(`Copilot's 413 on ${endpoint} reaches a ${stream ? "SSE" : "JSON"} client as a prompt too long`, async () => {
+      const ids = { "/chat/completions": "plain-chat", "/responses": "grok-4.7", "/v1/messages": "claude-plain" }
+      const id = ids[endpoint]
+      const config = { ...configFor(id, { supportedEndpoints: [endpoint] }), claudeUpstreamApi: "auto" as const }
+      const paths: Array<string> = []
+
+      runtimeState.modelRouting = { models: [id] }
+
+      await withRecordedTransport(
+        {
+          fetch: async (request) => {
+            paths.push(request.path)
+            return new Response("Request Entity Too Large\n", {
+              status: 413,
+              headers: { "content-type": "text/plain; charset=utf-8" },
+            })
+          },
+          refresh: async () => {},
+        },
+        async () => {
+          const response = await post(config, { stream })
+          const body = await response.text()
+
+          if (stream) {
+            assert.match(body, /event: error/)
+            assert.match(body, /"type":"invalid_request_error"/)
+            assert.match(body, /prompt is too long/)
+          } else {
+            assert.equal(response.status, 400)
+            assert.match(response.headers.get("content-type") ?? "", /application\/json/)
+            assert.deepEqual(JSON.parse(body), {
+              type: "error",
+              error: { type: "invalid_request_error", message: "prompt is too long" },
+            })
+          }
+
+          assert.doesNotMatch(body, /Request Entity Too Large/)
+        },
+      )
+
+      assert.equal(paths[0], endpoint)
+    })
+  }
+}
+
 test("a Chat request that retries on Responses keeps the closing schema instruction", async () => {
   const id = "future-chat-model"
   const config = configFor(id, { supportedEndpoints: ["/chat/completions", "/responses"] })

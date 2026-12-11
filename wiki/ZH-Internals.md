@@ -432,6 +432,18 @@ Claude Code 用顶层 `output_config.format`（类型 `json_schema`）请求结�
 `gemini-4-neon` 回答前会推理更久：300 token 的预算以 `max_tokens` 结束且没有文本，
 2,000 token 则返回了有效 JSON。
 
+只有 schema 已经符合 OpenAI strict 模式时，schema 字段才设 `strict`：
+`isStrictCompatibleSchema` 检查根是对象且根上没有 `anyOf`，并检查每个对象（经由
+`properties`、`items`、`prefixItems`、`anyOf`、`$defs` 和 `definitions`）都设置
+`additionalProperties: false`，并有一个恰好列出全部属性的 `required` 数组，没有属性时为空数组。
+`type` 为或包含 `object`，或带有 `properties` 的节点算作对象。使用 strict 模式拒绝的关键字
+（`allOf`、`oneOf`、`not`、`if`、`then`、`else`、`dependentRequired`、`dependentSchemas`）的
+schema 永远不设 strict。嵌套深度等其他 strict 模式限制不做检查。
+Copilot 在 `/responses` 上执行这些规则，其他 schema 会以
+HTTP 400 拒绝。Anthropic 允许可选属性，Claude Code 的 prompt hook 评估器让 `impossible`
+保持可选，所以这样的 schema 原样发送，并设 `strict: false`。把属性改成必填会改变客户端
+要求的回复。
+
 ### 原生 Claude 边界
 
 `src/copilot/native.ts` 的 `shouldUseNativeMessages` 仅作用于路由后以 `claude-` 开头
@@ -588,7 +600,9 @@ Claude Code 2.1.288 按文本 `prompt is too long` 或 `input is too long for re
 拒绝：`/chat/completions` 与 `/responses` 在 `src/copilot/chat.ts` 的 `logUpstreamError`，
 `/v1/messages` 在 `src/copilot/native.ts` 的 `createNativeMessages`。它要求 HTTP 400，且
 JSON body 的 `error.code` 为 `model_max_prompt_tokens_exceeded`；或者是 Anthropic 自己的
-`invalid_request_error` 信封，其消息以 `prompt is too long` 开头。它只用锚定的模式读取
+`invalid_request_error` 信封，其消息以 `prompt is too long` 开头。它也接受 body 任意的
+HTTP 413：请求 body 超过约 5 MiB 时，Copilot 在任何模型读取之前就以纯文本 413 拒绝，这会
+变成不带计数的 `prompt is too long`。它只用锚定的模式读取
 两个数字，并返回 `src/lib/error.ts` 中的 `PromptTooLongError`：一个 body 与 Anthropic API
 所发内容相同的 `HTTPError`。
 

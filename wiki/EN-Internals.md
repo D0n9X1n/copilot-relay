@@ -509,6 +509,21 @@ than answered without a shape. The relay does not validate the reply against the
 schema. With a schema, `gemini-4-neon` reasons longer before answering: a 300-token
 budget ended with `max_tokens` and no text, while 2,000 tokens returned valid JSON.
 
+The schema field is `strict` only when the schema already meets OpenAI strict mode:
+`isStrictCompatibleSchema` checks for an object root without a root-level `anyOf`,
+and that every object, through `properties`, `items`, `prefixItems`, `anyOf`,
+`$defs` and `definitions`, sets `additionalProperties: false` and has a `required`
+array that lists exactly its properties, empty when it has none. A node counts as an
+object when its `type` is or includes `object`, or it has `properties`. A schema that
+uses a keyword strict mode rejects (`allOf`, `oneOf`, `not`, `if`, `then`, `else`,
+`dependentRequired`, `dependentSchemas`) is never strict. Other strict-mode limits,
+such as nesting depth, are not checked.
+Copilot enforces these rules on
+`/responses` and rejects other schemas with HTTP 400. Anthropic allows optional
+properties, and Claude Code's prompt-hook evaluator leaves `impossible` optional, so
+such a schema is sent unchanged with `strict: false`. Making a property required
+would change the reply the client asked for.
+
 ### Native Claude boundary
 
 `shouldUseNativeMessages` in `src/copilot/native.ts` applies only to routed IDs
@@ -697,7 +712,9 @@ failed upstream response becomes an error: `logUpstreamError` in
 `createNativeMessages` in `src/copilot/native.ts` for `/v1/messages`. It requires
 HTTP 400 and a JSON body whose `error.code` is `model_max_prompt_tokens_exceeded`,
 or Anthropic's own `invalid_request_error` envelope whose message starts with
-`prompt is too long`. It reads only the two counts, with anchored patterns, and
+`prompt is too long`. It also takes HTTP 413 with any body: Copilot refuses a request
+body over about 5 MiB with a plain-text 413 before any model reads it, and that
+becomes `prompt is too long` without counts. It reads only the two counts, with anchored patterns, and
 returns `PromptTooLongError` from `src/lib/error.ts`: an `HTTPError` whose body is
 what Anthropic's API sends.
 

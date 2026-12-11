@@ -108,7 +108,10 @@ Responses 请求翻译成原生 Claude Messages 请求，再把 Claude 的流翻
 ## 共同行为
 
 prompt 超过模型输入上限时，Copilot 返回 HTTP 400；对流式的 Codex 请求，中继改为发送 code 为
-`context_length_exceeded` 的 `response.failed`，Codex 收到这个事件后会压缩对话。
+`context_length_exceeded` 的 `response.failed`，Codex 收到这个事件后会压缩对话。请求 body
+超过约 5 MiB 时，Copilot 以纯文本 HTTP 413 拒绝，流式请求同样收到这个事件。非流式时，
+`/responses` 上的模型会原样收到 Copilot 的这两种回答，Claude 模型则收到 HTTP 400
+`invalid_request_error` `prompt is too long`。
 
 最后一个输入项是用户消息时，`x-initiator` 为 `user`，否则为 `agent`，例如工具调用之后。
 Codex 的 subagent（review、压缩、记忆整理、派生的 agent）始终为 `agent`。

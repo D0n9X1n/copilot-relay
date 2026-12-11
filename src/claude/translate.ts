@@ -81,7 +81,10 @@ export function translateToOpenAI(
     // createChatCompletions also states the schema in a closing user turn, after every other pass
     // has added its messages.
     response_format: outputSchema ?
-      { type: "json_schema", json_schema: { name: "output", strict: true, schema: outputSchema } }
+      {
+        type: "json_schema",
+        json_schema: { name: "output", strict: isStrictCompatibleSchema(outputSchema), schema: outputSchema },
+      }
     : undefined,
     max_tokens: payload.max_tokens,
     stop: payload.stop_sequences,
@@ -113,6 +116,67 @@ export function requestedOutputSchema(payload: Pick<ClaudeMessagesPayload, "outp
   }
 
   return schema as Record<string, unknown>
+}
+
+const strictSubschemaKeys = ["items", "prefixItems", "anyOf", "$defs", "definitions"] as const
+
+// Strict mode rejects these, and objects inside them would escape the checks below.
+const strictUnsupportedKeys = ["allOf", "oneOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas"]
+
+// OpenAI strict mode, which Copilot enforces on /responses, takes an object root without a
+// root-level anyOf, and objects that list exactly their properties in `required` and set
+// `additionalProperties: false`. Anthropic accepts optional properties, so any other schema is sent
+// with strict off and left unchanged: making a property required would change the reply the
+// client asked for.
+export function isStrictCompatibleSchema(schema: Record<string, unknown>): boolean {
+  return schema.type === "object" && schema.anyOf === undefined && isStrictCompatibleNode(schema)
+}
+
+function isStrictCompatibleNode(schema: unknown): boolean {
+  if (Array.isArray(schema)) {
+    return schema.every(isStrictCompatibleNode)
+  }
+
+  if (typeof schema !== "object" || schema === null) {
+    return true
+  }
+
+  const node = schema as Record<string, unknown>
+  if (strictUnsupportedKeys.some((key) => node[key] !== undefined)) {
+    return false
+  }
+
+  const isObjectNode = node.type === "object"
+    || (Array.isArray(node.type) && node.type.includes("object"))
+    || node.properties !== undefined
+  if (isObjectNode) {
+    const properties = node.properties === undefined ? {} : node.properties
+    if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
+      return false
+    }
+
+    const keys = Object.keys(properties)
+    const required = node.required
+    const exactlyRequired = Array.isArray(required)
+      && required.length === keys.length
+      && keys.every((key) => required.includes(key))
+    if (node.additionalProperties !== false || !exactlyRequired) {
+      return false
+    }
+
+    if (!Object.values(properties).every(isStrictCompatibleNode)) {
+      return false
+    }
+  }
+
+  return strictSubschemaKeys.every((key) => {
+    const value = node[key]
+    if (key === "$defs" || key === "definitions") {
+      return typeof value !== "object" || value === null || Object.values(value).every(isStrictCompatibleNode)
+    }
+
+    return isStrictCompatibleNode(value)
+  })
 }
 
 export function validateClaudeMessages(messages: ClaudeMessage[], native = false): void {

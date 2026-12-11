@@ -401,6 +401,25 @@ test("a streamed prompt over the input limit becomes response.failed with contex
   assert.deepEqual(await json.json(), overflow)
 })
 
+test("Copilot's 413 for an oversized body is a context overflow on a stream and kept as is otherwise", async (t) => {
+  const relay = await startRelay(t, (response) => {
+    response.writeHead(413, { "content-type": "text/plain; charset=utf-8" })
+    response.end("Request Entity Too Large\n")
+  })
+
+  const streamed = await relay.send(codexBody())
+  assert.equal(streamed.status, 200)
+  const event = JSON.parse((await streamed.text()).split("\n")[1]!.slice("data: ".length))
+  assert.equal(event.type, "response.failed")
+  assert.equal(event.response.error.code, "context_length_exceeded")
+  assert.equal(event.response.error.message, "prompt is too long")
+
+  // Without a stream Codex gets Copilot's answer unchanged, as for an over-limit HTTP 400.
+  const json = await relay.send(codexBody({ stream: false }))
+  assert.equal(json.status, 413)
+  assert.equal(await json.text(), "Request Entity Too Large\n")
+})
+
 test("a body that is not JSON, or not declared as JSON, is refused", async (t) => {
   const relay = await startRelay(t, replySse)
 
@@ -533,6 +552,24 @@ test("a Claude model's upstream error keeps its status and retry-after", async (
 
   assert.equal(response.status, 429)
   assert.equal(response.headers.get("retry-after"), "37")
+})
+
+test("Copilot's 413 for a Claude model is a context overflow, as the native route reports any overflow", async (t) => {
+  const relay = await startRelay(t, (response) => {
+    response.writeHead(413, { "content-type": "text/plain; charset=utf-8" })
+    response.end("Request Entity Too Large\n")
+  }, { models: [["gpt-6-astra", astra], opusEntry] })
+
+  const streamed = await relay.send(codexBody({ model: "claude-opus-5.5" }))
+  assert.equal(streamed.status, 200)
+  const event = JSON.parse((await streamed.text()).split("\n")[1]!.slice("data: ".length))
+  assert.equal(event.type, "response.failed")
+  assert.equal(event.response.error.code, "context_length_exceeded")
+
+  // The native route turns the refusal into Anthropic's overflow error before the Codex route sees it.
+  const json = await relay.send(codexBody({ model: "claude-opus-5.5", stream: false }))
+  assert.equal(json.status, 400)
+  assert.deepEqual(await json.json(), { type: "error", error: { type: "invalid_request_error", message: "prompt is too long" } })
 })
 
 test("a streamed reply reaches Codex with one id per output item", async (t) => {
