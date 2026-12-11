@@ -879,7 +879,18 @@ test("deep CLI probes the lowest advertised tier above none, and none only when 
       },
     ],
   }
-  const sent = new Map<string, unknown>()
+  // Each probe takes its place in arrival order before its body is read, so a run's requests are
+  // the entries it added, however late an async handler records the effort.
+  const sent: Array<{ model?: string; effort?: string }> = []
+  const effortsOf = (requests: typeof sent, model: string) =>
+    requests.filter((request) => request.model === model).map((request) => request.effort)
+  // A reset makes the relay resend the request, while the reset request's handler may still finish
+  // later. Its write is held until after the explicit run, so a late write is always exercised.
+  let releaseStaleWrite: () => void = () => {}
+  const staleWriteReleased = new Promise<void>((resolve) => {
+    releaseStaleWrite = resolve
+  })
+  let staleWrite: Promise<void> | undefined
 
   const harness = await fixture(
     t,
@@ -888,8 +899,21 @@ test("deep CLI probes the lowest advertised tier above none, and none only when 
         return respond(res, catalog)
       }
 
+      const entry: { model?: string; effort?: string } = {}
+      sent.push(entry)
       const body = await requestBody(req)
-      sent.set(body.model, body.reasoning?.effort)
+      const record = () => {
+        entry.model = body.model
+        entry.effort = body.reasoning?.effort
+      }
+
+      if (body.model === "none-and-low" && body.reasoning?.effort === "low" && !staleWrite) {
+        req.socket.destroy()
+        staleWrite = staleWriteReleased.then(record)
+        return
+      }
+
+      record()
 
       if (body.model === "none-and-low" && body.reasoning?.effort === "none") {
         return respond(res, { error: { code: "invalid_request_body", message: "none is not supported" } }, 400)
@@ -901,17 +925,25 @@ test("deep CLI probes the lowest advertised tier above none, and none only when 
   )
 
   const result = await harness.run(["models", "--deep", "--details"])
-
-  assert.equal(result.code, 0, result.output)
-  assert.match(result.stdout, /Summary: 2 passed/)
-  assert.equal(sent.get("none-and-low"), "low")
-  assert.equal(sent.get("none-only"), "none")
+  const firstRunCount = sent.length
 
   // An explicit none is still the user's request and is sent as asked.
   const explicit = await harness.run(["models", "--deep", "--model", "none-and-low", "--effort", "none"])
+  releaseStaleWrite()
+  await staleWrite
+
+  const firstRun = sent.slice(0, firstRunCount)
+  const explicitRun = sent.slice(firstRunCount)
+
+  assert.equal(result.code, 0, result.output)
+  assert.match(result.stdout, /Summary: 2 passed/)
+  // The reset request and the relay's resend of it both asked for low.
+  assert.deepEqual(effortsOf(firstRun, "none-and-low"), ["low", "low"])
+  assert.deepEqual(effortsOf(firstRun, "none-only"), ["none"])
 
   assert.equal(explicit.code, 2)
-  assert.equal(sent.get("none-and-low"), "none")
+  assert.deepEqual(effortsOf(explicitRun, "none-and-low"), ["none"])
+  assert.deepEqual(effortsOf(explicitRun, "none-only"), [])
 })
 
 // The catalog's gpt-5.6-sol-fast is the priority service tier of gpt-5.6-sol: its /responses
