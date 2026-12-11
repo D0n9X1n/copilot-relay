@@ -129,15 +129,17 @@ const after = upstreamDeadlineCounts()
 
 // Keep-alive sockets were opened inside a request; closing them leaves only what the relay holds.
 // A socket's close reaches the client a poll phase later, and later still on Windows, so wait until
-// the mock has no connection left, and give each collection round a timer turn.
+// the mock has no connection left. A slow runner can still release the last socket after a few
+// rounds, so collect until both traces are gone or five seconds pass; a held trace stays reachable.
 await getUpstreamDispatcher().close()
 copilot.closeAllConnections()
 await waitForNoConnections(copilot)
 await flushLogs()
-for (let round = 0; round < 20; round++) {
+const collectDeadline = Date.now() + 5_000
+do {
   await new Promise((resolve) => setTimeout(resolve, 10))
   gc()
-}
+} while ((ordinary.deref() !== undefined || refreshed.deref() !== undefined) && Date.now() < collectDeadline)
 
 process.stdout.write(`${JSON.stringify({
   exchanges,
