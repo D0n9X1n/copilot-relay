@@ -173,8 +173,10 @@ nothing, and attaching them misrepresents the release.
 `v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm
 cannot be meaningfully unpublished. There is no dry run.
 
-Tag only `vX.Y.Z`: one annotated tag on the verified merge commit. Do not create
-codename or prefixed tags such as `apollo-…`, or a second tag beside it.
+Stable releases use `vX.Y.Z`; prereleases use a matching SemVer prerelease tag,
+such as `vX.Y.Z-rc.N`. Create one annotated version tag on the verified merge
+commit. Do not create codename or prefixed tags such as `apollo-…`, or a second
+tag beside it.
 
 The workflow first requires the tagged commit to be on `main` with a successful
 `main` CI run for that exact commit. It then validates the tag's committed

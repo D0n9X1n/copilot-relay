@@ -152,8 +152,9 @@ head 或补丁等价，就保留分支。不要仅凭 PR 已关闭就判断安�
 **推送 tag 是不可逆的。** `.github/workflows/publish.yml` 会在 `v[0-9]+.[0-9]+.[0-9]+*`
 tag 上触发，并发布到 **npm** 和 **GitHub Packages**。npm 无法有意义地撤回发布。没有 dry run。
 
-只打 `vX.Y.Z` tag：在验证过的合并提交上打一个带注释的 tag。不要创建 `apollo-…` 这类
-代号或带前缀的 tag，也不要在旁边再打第二个 tag。
+稳定版本使用 `vX.Y.Z`；预发布使用匹配的 SemVer 预发布 tag，例如 `vX.Y.Z-rc.N`。
+在验证过的合并提交上只打一个带注释的版本 tag。不要创建 `apollo-…` 这类代号或带前缀的
+tag，也不要在旁边再打第二个 tag。
 
 Workflow 先要求被打 tag 的提交位于 `main`，且 `main` 上该提交本身有一次成功的 CI。随后校验
 tag 对应提交里的 package/lockfile 版本，构建一份锁定候选产物，再让六条**源码测试及打包产物

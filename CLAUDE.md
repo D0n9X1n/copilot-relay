@@ -19,7 +19,7 @@ Nothing lands on `main` without an issue and a PR. (Some history predates this �
 
 **Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on a `v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm cannot be meaningfully unpublished. There is no dry run.
 
-**Tag only `vX.Y.Z`.** One annotated tag, `git tag -a vX.Y.Z -m "vX.Y.Z"`, on the verified merge commit. No codename or prefixed tags (`apollo-…`), and no second tag beside it.
+**Stable releases use `vX.Y.Z`.** Prereleases use a matching SemVer prerelease tag, such as `vX.Y.Z-rc.N`, as described below. Create one annotated version tag on the verified merge commit; for a stable release, use `git tag -a vX.Y.Z -m "vX.Y.Z"`. No codename or prefixed tags (`apollo-…`), and no second tag beside it.
 
 The workflow first requires the tagged commit to be on `main` with a successful `main` CI run for that exact commit, then validates the tag against both package manifests, builds and packs candidates once, refuses a tag that moved after the provenance check (the GitHub release re-reads the local and exact remote tag before each write and after the last, stops on a moved or unreadable tag, and never deletes a release; registry publishes are not undone), and gates all three publishers on source tests plus those exact tarballs. A prerelease (`vX.Y.Z-rc.N`) publishes to npm's `next` dist-tag and a GitHub prerelease, never `latest`. Publishers verify checksums and reuse the tested bytes; reruns refuse a different existing artifact. Run the full gate locally on the exact tree being tagged anyway — CI passing on the PR is not the same tree as the release commit.
 
