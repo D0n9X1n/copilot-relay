@@ -356,7 +356,7 @@ function normalizeGeminiNode(schema: Schema, root = false): Schema {
 const hasReferenceScope = (node: Schema): boolean =>
   node.$id !== undefined || node.id !== undefined || node.$dynamicRef !== undefined || node.$recursiveRef !== undefined
 
-function referencedArrayType(root: Schema, ref: unknown, pinned: Set<Schema>): unknown {
+function resolveLocalTarget(root: Schema, ref: unknown, pinned: Set<Schema>): Schema | undefined {
   if (typeof ref !== "string" || !ref.startsWith("#/") || ref.includes("%")) {
     return undefined
   }
@@ -390,7 +390,7 @@ function referencedArrayType(root: Schema, ref: unknown, pinned: Set<Schema>): u
     pinned.add(target)
   }
 
-  return target.type === "array" || isNullableType(target.type, "array") ? target.type : undefined
+  return target
 }
 
 function normalizeGeminiToolSchema(schema: Schema): Schema {
@@ -401,14 +401,14 @@ function normalizeGeminiToolSchema(schema: Schema): Schema {
   }
 
   const pinned = new Set<Schema>()
-  const types = new Map<Schema, unknown>()
+  const arrayTypes = new Map<Schema, unknown>()
   let canMoveItems = true
   for (const node of references) {
-    const type = referencedArrayType(schema, node.$ref, pinned)
-    if (type === undefined || hasReferenceScope(node)) {
+    const target = resolveLocalTarget(schema, node.$ref, pinned)
+    if (!target || hasReferenceScope(node)) {
       canMoveItems = false
-    } else {
-      types.set(node, type)
+    } else if (target.type === "array" || isNullableType(target.type, "array")) {
+      arrayTypes.set(node, target.type)
     }
   }
 
@@ -420,8 +420,14 @@ function normalizeGeminiToolSchema(schema: Schema): Schema {
     }
 
     if (typeof node.$ref === "string") {
-      const type = types.get(node)
-      return type !== undefined && node.type === undefined && isRecord(node.items) ? { ...node, type } : node
+      const type = arrayTypes.get(node)
+      if (type === undefined) {
+        return node
+      }
+
+      // A reference's own items can contain another reference. Never descend into its target.
+      const children = mapGeminiSchemaChildren(node, visit)
+      return node.type === undefined && isRecord(node.items) ? { ...children, type } : children
     }
 
     const children = mapGeminiSchemaChildren(node, visit)

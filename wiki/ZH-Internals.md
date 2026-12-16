@@ -513,7 +513,7 @@ schema 作为同一个对象发送，省略 pattern 时只复制通往它的路�
 
 Gemini 要求在 `items` 同层声明类型。如果参数没有声明类型，且 `items` 是单个 schema，中继会把数组约束放入 `anyOf` 的一个分支。另一个分支允许非数组值，因为 JSON Schema 中的 `items` 不限制这些值。除 `items` 外，该规则还允许 `minItems`、`maxItems`、`uniqueItems`、`description`、`title` 和 `default`。
 
-如果本地 `$ref` 直接指向数组，中继会把目标的 `type` 复制到 `items` 同层，保留原有的 `null` 选项。引用路径和目标位置不变。中继不追踪引用链，也不跨资源解析引用。如果工具声明的任意 schema 位置包含字符串形式的 `$ref`、`$dynamicRef` 或 `$recursiveRef`，中继会跳过枚举和对象联合类型转换。只有所有引用都能解析到受支持的本地数组时，中继才会将引用路径之外未声明类型的 `items` 移入分支。属性名和字面数据不视为引用。转换不改变工具调用参数或返回值。回退到 `/responses` 时仍从原始声明开始。
+如果本地 `$ref` 直接指向数组，中继会检查引用字段自身的子结构中是否还有嵌套数组，并在 `items` 同层缺少类型时复制目标的 `type`，保留原有的 `null` 选项。引用路径和目标位置不变。中继不追踪引用链，也不跨资源解析引用。如果工具声明的任意 schema 位置包含字符串形式的 `$ref`、`$dynamicRef` 或 `$recursiveRef`，中继会跳过枚举和对象联合类型转换。中继只在能安全解析所有引用时，才将引用路径之外未声明类型的 `items` 移入分支。指向字符串或对象的本地引用只保护自身路径，不阻止转换无关的数组。属性名和字面数据不视为引用。转换不改变工具调用参数或返回值。回退到 `/responses` 时仍从原始声明开始。
 
 `src/copilot/responses.ts` 中的 `translateTools` 还会在每个 Responses 函数工具上
 显式设置 `strict: false`。省略该字段时，上游可能把兼容的 schema 规范化为严格模式，

@@ -234,7 +234,12 @@ test("chat schema compatibility stays on the selected upstream and does not leak
   const first = { type: "array", items: { type: "integer" } }
   const linked = { $ref: "#/properties/first", items: {} }
   const loose = { items: { type: "integer" }, default: null }
-  const lists = { type: "object", properties: { first, linked, loose } }
+  const matrix = { type: ["array", "null"], items: {} }
+  const row = { $ref: "#/properties/matrix", items: {} }
+  const nested = { $ref: row.$ref, items: row }
+  const label = { type: "string" }
+  const alias = { $ref: "#/properties/label" }
+  const lists = { type: "object", properties: { first, linked, loose, matrix, nested, label, alias } }
   const tools = [{ name: "choose", input_schema }, { name: "lists", input_schema: lists }]
   for (const model of ["claude-opus-5.5", "gemini-4-future", ...geminiChatModels]) {
     const adapt = geminiChatModels.includes(model)
@@ -247,8 +252,13 @@ test("chat schema compatibility stays on the selected upstream and does not leak
         const [tool, listTool] = JSON.parse(request.body!).tools
         if (adapt && request.path === "/chat/completions") {
           assert.deepEqual(tool.function.parameters.properties.value, { type: "array", items: { type: "integer", enum: [1, 2] } })
-          assert.deepEqual(listTool.function.parameters.properties.linked, { ...linked, type: "array" })
-          assert.deepEqual(listTool.function.parameters.properties.loose, {
+          const properties = listTool.function.parameters.properties
+          assert.deepEqual(properties.linked, { ...linked, type: "array" })
+          assert.deepEqual(properties.alias, alias)
+          assert.deepEqual(properties.nested, {
+            ...nested, type: matrix.type, items: { ...row, type: matrix.type },
+          })
+          assert.deepEqual(properties.loose, {
             default: null,
             anyOf: [
               { type: "array", items: { type: "integer" } },

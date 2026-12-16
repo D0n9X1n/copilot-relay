@@ -102,6 +102,45 @@ test("Gemini keeps six pointers to nullable arrays valid under nested objects an
   assert.equal(normalizeGeminiChatTools(result), result)
 })
 
+test("Gemini types nested array references without following their targets or changing the input", () => {
+  const base = { type: ["array", "null"], items: {} }
+  const link = { $ref: "#/properties/base", items: {} }
+  const copy = { $ref: link.$ref, items: structuredClone(link) }
+  const parameters = { type: "object", properties: { base, link, copy } }
+  const tools: Tool[] = [{ type: "function", function: { name: "matrix", parameters } }]
+  const before = structuredClone(tools)
+  const result = normalizeGeminiChatTools(tools)
+  const wire = result[0]!.function.parameters as typeof parameters
+  const typed = { ...link, type: ["array", "null"] }
+  assert.deepEqual(wire.properties.copy, { ...typed, items: typed })
+  assert.deepEqual(wire.properties.link, typed)
+  assert.equal(wire.properties.base, base)
+  assert.deepEqual(tools, before)
+  assert.equal(normalizeGeminiChatTools(result), result)
+})
+
+test("Gemini keeps unrelated lists usable beside local references to strings and objects", () => {
+  for (const first of [{ type: "string" }, { type: "object", properties: { label: { type: "string" } } }]) {
+    const second = { $ref: "#/properties/first" }
+    const loose = { items: { type: "integer" } }
+    const nonArray = { ...second, items: {} }
+    const parameters = { type: "object", properties: { first, second, nonArray, loose } }
+    const tools: Tool[] = [{ type: "function", function: { name: "mixed", parameters } }]
+    const before = structuredClone(tools)
+    const result = normalizeGeminiChatTools(tools)
+    const wire = result[0]!.function.parameters as typeof parameters
+    assert.deepEqual(wire.properties.loose, { anyOf: [
+      { type: "array", items: { type: "integer" } },
+      { type: ["object", "string", "number", "boolean", "null"] },
+    ] })
+    assert.equal(wire.properties.first, first)
+    assert.equal(wire.properties.second, second)
+    assert.equal(wire.properties.nonArray, nonArray)
+    assert.deepEqual(tools, before)
+    assert.equal(normalizeGeminiChatTools(result), result)
+  }
+})
+
 test("Gemini never moves an items path used by a pointer or guesses a type across a reference boundary", () => {
   const target = { type: "array", items: { type: "integer" } }
   const candidate = { items: target }
@@ -116,7 +155,7 @@ test("Gemini never moves an items path used by a pointer or guesses a type acros
     { $ref: "#/properties/missing" },
     { $ref: "#/properties/linked" },
     { $ref: "#/properties/candidate" },
-    { $ref: "#/properties/other" },
+    { $ref: "#/properties/other/items" },
     { $ref: "https://example.invalid/schema" },
     { $ref: "#/properties/bad~2name" },
     { $ref: "#/default" },
