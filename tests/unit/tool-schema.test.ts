@@ -46,6 +46,111 @@ test("Gemini preserves the only oneOf branch that accepts an empty array", () =>
   assert.equal(matchingBranches(wire), 1, "[] must still match exactly one branch")
 })
 
+test("Gemini restricts array elements without making an untyped parameter array-only", () => {
+  const items = { type: "string", minLength: 2 }
+  const parameters = { type: "object", properties: {
+    items: { type: "string" },
+    loose: { description: "Any value.", items: {} },
+    constrained: { items, minItems: 1 },
+    rows: { type: "array", items: { items } },
+  } }
+  const tools: Tool[] = [{ type: "function", function: { name: "choices", parameters } }]
+  const before = structuredClone(tools)
+  const result = normalizeGeminiChatTools(tools)
+  const other = { type: ["object", "string", "number", "boolean", "null"] }
+  const strings = { type: "array", items }
+  assert.deepEqual(result[0]!.function.parameters.properties, {
+    items: { type: "string" },
+    loose: { description: "Any value.", anyOf: [{ type: "array", items: {} }, other] },
+    constrained: { anyOf: [{ ...strings, minItems: 1 }, other] },
+    rows: { type: "array", items: { anyOf: [strings, other] } },
+  })
+  assert.deepEqual(tools, before)
+  assert.equal(normalizeGeminiChatTools(result), result)
+})
+
+test("Gemini keeps six pointers to nullable arrays valid under nested objects and array items", () => {
+  const keys = ["red", "blue/green", "a~b"]
+  const lists = Object.fromEntries(keys.map((key) => [key, { type: ["array", "null"], items: { type: "string" } }]))
+  const prefix = "#/properties/groups/items/properties/original/properties/"
+  const refs = {
+    red: { $ref: `${prefix}red`, description: "Red list.", items: {} },
+    "blue/green": { $ref: `${prefix}blue~1green`, items: { type: "string", minLength: 2 } },
+    "a~b": { $ref: `${prefix}a~0b`, items: {} },
+  }
+  const original = { type: ["object", "null"], properties: lists }
+  const copy = { type: ["object", "null"], properties: refs }
+  const items = { type: ["object", "null"], properties: { original, left: copy, right: structuredClone(copy) } }
+  const parameters = { type: "object", properties: { groups: { type: "array", items } } }
+  const tools: Tool[] = [{ type: "function", function: { name: "groups", parameters } }]
+  const before = structuredClone(tools)
+  const result = normalizeGeminiChatTools(tools)
+  const wire = result[0]!.function.parameters as typeof parameters
+  const group = wire.properties.groups.items.properties
+  assert.equal(group.original, original)
+  for (const side of [group.left, group.right]) {
+    for (const key of Object.keys(refs) as Array<keyof typeof refs>) {
+      const field = side.properties[key]
+      assert.deepEqual(field, { ...refs[key], type: ["array", "null"] })
+      const path = field.$ref.slice(2).split("/").map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
+      const target = path.reduce<unknown>((value, part) => (value as Record<string, unknown>)[part], wire)
+      assert.equal(target, lists[key])
+    }
+  }
+
+  assert.deepEqual(tools, before)
+  assert.equal(normalizeGeminiChatTools(result), result)
+})
+
+test("Gemini never moves an items path used by a pointer or guesses a type across a reference boundary", () => {
+  const target = { type: "array", items: { type: "integer" } }
+  const candidate = { items: target }
+  const linked = { $ref: "#/properties/candidate/items", items: {} }
+  const parameters = { type: "object", properties: { candidate, linked } }
+  const tool: Tool = { type: "function", function: { name: "links", parameters } }
+  const wire = normalizeGeminiChatTools([tool])[0]!.function.parameters as typeof parameters
+  assert.equal(wire.properties.candidate.items, target)
+  assert.deepEqual(wire.properties.linked, { ...linked, type: "array" })
+
+  for (const boundary of [
+    { $ref: "#/properties/missing" },
+    { $ref: "#/properties/linked" },
+    { $ref: "#/properties/candidate" },
+    { $ref: "#/properties/other" },
+    { $ref: "https://example.invalid/schema" },
+    { $ref: "#/properties/bad~2name" },
+    { $ref: "#/default" },
+    { $dynamicRef: "#anchor" },
+    { $recursiveRef: "#" },
+    { $id: "child", $ref: linked.$ref },
+  ]) {
+    const properties = { candidate, linked: { ...boundary, items: {} }, other: { type: "string" }, "bad~2name": target }
+    const tools: Tool[] = [{ type: "function", function: { name: "guard", parameters: { properties, default: target } } }]
+    assert.equal(normalizeGeminiChatTools(tools), tools)
+  }
+})
+
+test("Gemini leaves ambiguous targets and excluded predicates alone even next to an array reference", () => {
+  const list = { type: "array", items: { type: "string" } }
+  const linked = { $ref: "#/$defs/list", items: { type: "string" } }
+  const predicates = { oneOf: [linked], not: linked, contains: linked, if: linked, then: linked }
+  const parameters = { $defs: { list }, properties: { linked, predicates } }
+  const tools: Tool[] = [{ type: "function", function: { name: "keep", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+  assert.equal(wire.$defs, parameters.$defs)
+  assert.equal(wire.properties.predicates, predicates)
+  assert.deepEqual(wire.properties.linked, { ...linked, type: "array" })
+
+  for (const scoped of [{ $id: "other" }, { $dynamicRef: "#other" }, { $recursiveRef: "#" }, { $ref: "#/$defs/list" }]) {
+    const target = { ...list, ...scoped }
+    const guarded: Tool[] = [{ type: "function", function: {
+      name: "guard",
+      parameters: { ...parameters, $defs: { list: target } },
+    } }]
+    assert.equal(normalizeGeminiChatTools(guarded), guarded)
+  }
+})
+
 test("Gemini preserves an integer accepted through a sibling reference", () => {
   const parameters = { type: "object", properties: {
     a: { type: "array", items: { type: "integer" }, enum: [1, 2] },

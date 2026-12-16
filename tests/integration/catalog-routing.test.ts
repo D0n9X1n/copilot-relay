@@ -181,6 +181,28 @@ for (const model of geminiChatModels) {
     })
   })
 
+  test(`${model} chat declares the array type next to items without excluding null from a reference`, async () => {
+    runtimeState.modelRouting = { models: [model] }
+    const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
+    const first = { type: ["array", "null"], items: { type: "string" } }
+    const second = { $ref: "#/properties/first", description: "Second list.", items: {} }
+    const input_schema = { type: "object", properties: { first, second } }
+    const seen: RecordedRequest[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        seen.push(request)
+        return reply(request)
+      },
+      refresh: async () => assert.fail("Unexpected refresh"),
+    }, async () => assertReply(await post(config, { tools: [{ name: "lists", input_schema }] }), model, false))
+
+    assert.deepEqual(seen.map((request) => request.path), ["/chat/completions"])
+    assert.deepEqual(JSON.parse(seen[0]!.body!).tools[0].function.parameters.properties, {
+      first,
+      second: { ...second, type: ["array", "null"] },
+    })
+  })
+
   test(`${model} chat keeps nullable object alternatives and their required fields inside anyOf`, async () => {
     runtimeState.modelRouting = { models: [model] }
     const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
@@ -209,6 +231,11 @@ for (const model of geminiChatModels) {
 test("chat schema compatibility stays on the selected upstream and does not leak into a Responses retry", async () => {
   const value = { type: "array", items: { type: "integer" }, enum: [1, 2] }
   const input_schema = { type: "object", properties: { value } }
+  const first = { type: "array", items: { type: "integer" } }
+  const linked = { $ref: "#/properties/first", items: {} }
+  const loose = { items: { type: "integer" }, default: null }
+  const lists = { type: "object", properties: { first, linked, loose } }
+  const tools = [{ name: "choose", input_schema }, { name: "lists", input_schema: lists }]
   for (const model of ["claude-opus-5.5", "gemini-4-future", ...geminiChatModels]) {
     const adapt = geminiChatModels.includes(model)
     runtimeState.modelRouting = { models: [model] }
@@ -217,18 +244,27 @@ test("chat schema compatibility stays on the selected upstream and does not leak
     await withRecordedTransport({
       fetch: async (request) => {
         paths.push(request.path)
-        const tool = JSON.parse(request.body!).tools[0]
+        const [tool, listTool] = JSON.parse(request.body!).tools
         if (adapt && request.path === "/chat/completions") {
           assert.deepEqual(tool.function.parameters.properties.value, { type: "array", items: { type: "integer", enum: [1, 2] } })
+          assert.deepEqual(listTool.function.parameters.properties.linked, { ...linked, type: "array" })
+          assert.deepEqual(listTool.function.parameters.properties.loose, {
+            default: null,
+            anyOf: [
+              { type: "array", items: { type: "integer" } },
+              { type: ["object", "string", "number", "boolean", "null"] },
+            ],
+          })
           return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
         }
 
-        const parameters = request.path === "/responses" ? tool.parameters : tool.function.parameters
-        assert.deepEqual(parameters, input_schema)
+        const responses = request.path === "/responses"
+        assert.deepEqual(responses ? tool.parameters : tool.function.parameters, input_schema)
+        assert.deepEqual(responses ? listTool.parameters : listTool.function.parameters, lists)
         return reply(request)
       },
       refresh: async () => assert.fail("Unexpected refresh"),
-    }, async () => assertReply(await post(config, { tools: [{ name: "choose", input_schema }] }), model, false))
+    }, async () => assertReply(await post(config, { tools }), model, false))
 
     assert.deepEqual(paths, adapt ? ["/chat/completions", "/responses"] : ["/chat/completions"])
   }

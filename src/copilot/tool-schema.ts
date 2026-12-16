@@ -170,34 +170,33 @@ function mapGeminiSchemaChildren(schema: Schema, normalize: (node: Schema) => Sc
   })
 }
 
-function hasNestedSchemaReference(value: unknown): boolean {
+// Only schema positions can contain references. A property name or literal default is data.
+function visitSchemaReferences(value: unknown, visit: (node: Schema) => void): void {
   if (Array.isArray(value)) {
-    return value.some(hasNestedSchemaReference)
+    for (const entry of value) {
+      visitSchemaReferences(entry, visit)
+    }
+
+    return
   }
 
-  return isRecord(value) && hasSchemaReference(value)
-}
-
-// Scan all schema-bearing positions for real references without inspecting property names or
-// literal data (default, const, enum, examples, unknown annotations).
-function hasSchemaReference(schema: Schema): boolean {
-  if (schemaReferenceKeywords.some((key) => Object.hasOwn(schema, key) && typeof schema[key] === "string")) {
-    return true
+  if (!isRecord(value)) {
+    return
   }
 
-  for (const [key, value] of Object.entries(schema)) {
-    if (schemaMapKeywords.has(key) && isRecord(value)) {
-      if (Object.values(value).some(hasNestedSchemaReference)) {
-        return true
+  if (schemaReferenceKeywords.some((key) => Object.hasOwn(value, key) && typeof value[key] === "string")) {
+    visit(value)
+  }
+
+  for (const [key, child] of Object.entries(value)) {
+    if (schemaMapKeywords.has(key) && isRecord(child)) {
+      for (const entry of Object.values(child)) {
+        visitSchemaReferences(entry, visit)
       }
     } else if (nestedSchemaKeywords.has(key)) {
-      if (hasNestedSchemaReference(value)) {
-        return true
-      }
+      visitSchemaReferences(child, visit)
     }
   }
-
-  return false
 }
 
 // Responses rejects these otherwise valid Claude regex constraints. Adapt only what is sent
@@ -323,8 +322,30 @@ function geminiObjectUnion(schema: Schema): Schema {
   return { ...annotations, anyOf: alternatives }
 }
 
-function normalizeGeminiNode(schema: Schema): Schema {
+function geminiUntypedItems(schema: Schema): Schema {
+  const { description, title, default: fallback, ...constraints } = schema
+  if (Object.keys(constraints).some((key) => !["items", "minItems", "maxItems", "uniqueItems"].includes(key))) {
+    return schema
+  }
+
+  // JSON Schema ignores items for non-arrays. A bare type: "array" would rule those inputs out.
+  return {
+    ...description !== undefined && { description },
+    ...title !== undefined && { title },
+    ...fallback !== undefined && { default: fallback },
+    anyOf: [
+      { type: "array", ...constraints },
+      { type: ["object", "string", "number", "boolean", "null"] },
+    ],
+  }
+}
+
+function normalizeGeminiNode(schema: Schema, root = false): Schema {
   const children = mapGeminiSchemaChildren(schema, normalizeGeminiNode)
+  if (!root && children.type === undefined && isRecord(children.items)) {
+    return geminiUntypedItems(children)
+  }
+
   if (children.anyOf === undefined || isVacuousAnyOf(children.anyOf)) {
     return geminiArrayEnum(children)
   }
@@ -332,12 +353,86 @@ function normalizeGeminiNode(schema: Schema): Schema {
   return geminiObjectUnion(children)
 }
 
-function normalizeGeminiToolSchema(schema: Schema): Schema {
-  if (hasSchemaReference(schema)) {
-    return schema
+const hasReferenceScope = (node: Schema): boolean =>
+  node.$id !== undefined || node.id !== undefined || node.$dynamicRef !== undefined || node.$recursiveRef !== undefined
+
+function referencedArrayType(root: Schema, ref: unknown, pinned: Set<Schema>): unknown {
+  if (typeof ref !== "string" || !ref.startsWith("#/") || ref.includes("%")) {
+    return undefined
   }
 
-  return normalizeGeminiNode(schema)
+  const parts = ref.slice(2).split("/")
+  let target = root
+  for (let index = 0; index < parts.length; index++) {
+    const keyword = parts[index]
+    let child = target[keyword]
+    if (schemaMapKeywords.has(keyword)) {
+      const name = parts[++index]
+      if (name === undefined || /~(?![01])/.test(name)) {
+        return undefined
+      }
+
+      const key = name.replaceAll("~1", "/").replaceAll("~0", "~")
+      if (!isRecord(child) || !Object.hasOwn(child, key)) {
+        return undefined
+      }
+
+      child = child[key]
+    } else if (!geminiSingleSchemaKeywords.has(keyword)) {
+      return undefined
+    }
+
+    if (!isRecord(child) || hasReferenceScope(child) || child.$ref !== undefined) {
+      return undefined
+    }
+
+    target = child
+    pinned.add(target)
+  }
+
+  return target.type === "array" || isNullableType(target.type, "array") ? target.type : undefined
+}
+
+function normalizeGeminiToolSchema(schema: Schema): Schema {
+  const references: Schema[] = []
+  visitSchemaReferences(schema, (node) => references.push(node))
+  if (!references.length) {
+    return normalizeGeminiNode(schema, true)
+  }
+
+  const pinned = new Set<Schema>()
+  const types = new Map<Schema, unknown>()
+  let canMoveItems = true
+  for (const node of references) {
+    const type = referencedArrayType(schema, node.$ref, pinned)
+    if (type === undefined || hasReferenceScope(node)) {
+      canMoveItems = false
+    } else {
+      types.set(node, type)
+    }
+  }
+
+  // A pointer may name an items schema directly. Keep its path and target intact, and never
+  // apply the enum or object-union rewrites to a declaration containing references.
+  const visit = (node: Schema): Schema => {
+    if (hasReferenceScope(node)) {
+      return node
+    }
+
+    if (typeof node.$ref === "string") {
+      const type = types.get(node)
+      return type !== undefined && node.type === undefined && isRecord(node.items) ? { ...node, type } : node
+    }
+
+    const children = mapGeminiSchemaChildren(node, visit)
+    if (canMoveItems && node !== schema && !pinned.has(node) && node.type === undefined && isRecord(node.items)) {
+      return geminiUntypedItems(children)
+    }
+
+    return children
+  }
+
+  return visit(schema)
 }
 
 export const normalizeGeminiChatTools = (tools: Tool[]): Tool[] => mapArray(tools, (tool) => {
