@@ -204,11 +204,39 @@ for (const model of geminiChatModels) {
       { type: "null" },
     ] })
   })
+
+  test(`${model} chat sends items-only parameters as arrays, copying the array type a reference points at`, async () => {
+    runtimeState.modelRouting = { models: [model] }
+    const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
+    const first = { type: ["array", "null"], items: { type: "string" } }
+    const second = { $ref: "#/properties/first", description: "Synthetic test.", items: {} }
+    const third = { items: { type: "string" } }
+    const input_schema = { type: "object", properties: { first, second, third } }
+    const seen: RecordedRequest[] = []
+    await withRecordedTransport({
+      fetch: async (request) => {
+        seen.push(request)
+        return reply(request)
+      },
+      refresh: async () => assert.fail("Unexpected refresh"),
+    }, async () => assertReply(await post(config, { tools: [{ name: "sample_check", input_schema }] }), model, false))
+
+    assert.deepEqual(seen.map((request) => request.path), ["/chat/completions"])
+    assert.deepEqual(JSON.parse(seen[0]!.body!).tools[0].function.parameters.properties, {
+      first,
+      second: { ...second, type: ["array", "null"] },
+      third: { items: { type: "string" }, type: "array" },
+    })
+  })
 }
 
 test("chat schema compatibility stays on the selected upstream and does not leak into a Responses retry", async () => {
   const value = { type: "array", items: { type: "integer" }, enum: [1, 2] }
-  const input_schema = { type: "object", properties: { value } }
+  const list = { items: { type: "string" } }
+  const input_schema = { type: "object", properties: { value, list } }
+  const first = { type: ["array", "null"], items: { type: "string" } }
+  const second = { $ref: "#/properties/first", description: "Synthetic test.", items: {} }
+  const referenced = { type: "object", properties: { first, second } }
   for (const model of ["claude-opus-5.5", "gemini-4-future", ...geminiChatModels]) {
     const adapt = geminiChatModels.includes(model)
     runtimeState.modelRouting = { models: [model] }
@@ -217,18 +245,25 @@ test("chat schema compatibility stays on the selected upstream and does not leak
     await withRecordedTransport({
       fetch: async (request) => {
         paths.push(request.path)
-        const tool = JSON.parse(request.body!).tools[0]
+        const tools = JSON.parse(request.body!).tools
         if (adapt && request.path === "/chat/completions") {
-          assert.deepEqual(tool.function.parameters.properties.value, { type: "array", items: { type: "integer", enum: [1, 2] } })
+          assert.deepEqual(tools[0].function.parameters.properties, {
+            value: { type: "array", items: { type: "integer", enum: [1, 2] } },
+            list: { items: { type: "string" }, type: "array" },
+          })
+          assert.deepEqual(tools[1].function.parameters.properties, { first, second: { ...second, type: ["array", "null"] } })
           return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
         }
 
-        const parameters = request.path === "/responses" ? tool.parameters : tool.function.parameters
-        assert.deepEqual(parameters, input_schema)
+        const declared = tools.map((tool: { parameters?: unknown; function?: { parameters: unknown } }) =>
+          request.path === "/responses" ? tool.parameters : tool.function!.parameters)
+        assert.deepEqual(declared, [input_schema, referenced])
         return reply(request)
       },
       refresh: async () => assert.fail("Unexpected refresh"),
-    }, async () => assertReply(await post(config, { tools: [{ name: "choose", input_schema }] }), model, false))
+    }, async () => assertReply(await post(config, {
+      tools: [{ name: "choose", input_schema }, { name: "sample_check", input_schema: referenced }],
+    }), model, false))
 
     assert.deepEqual(paths, adapt ? ["/chat/completions", "/responses"] : ["/chat/completions"])
   }
@@ -258,12 +293,15 @@ test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact whi
       n: { $ref: "#/properties/a/items" },
     },
   }
+  const labels = { items: { type: "string" } }
   const tools = [
-    { name: "choose", input_schema: { type: "object", properties: { values, oneOfField, boundedContains } } },
+    { name: "choose", input_schema: { type: "object", properties: { values, oneOfField, boundedContains, labels } } },
     { name: "linked", input_schema: refToolSchema },
   ]
 
-  for (const args of [[10, 20], ["10", "20"]] as const) {
+  // The wire types labels as an array. Tool calls still pass through as the upstream sent them,
+  // including a null the original declaration allows.
+  for (const [args, labelArgs] of [[[10, 20], ["red"]], [["10", "20"], null]] as const) {
     const marker = `tool-result-marker-${typeof args[0]}`
     const seen: Array<Record<string, any>> = []
     let turn = 0
@@ -286,7 +324,7 @@ test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact whi
                 tool_calls: [{
                   id: "call_choose_1",
                   type: "function",
-                  function: { name: "choose", arguments: JSON.stringify({ values: args }) },
+                  function: { name: "choose", arguments: JSON.stringify({ values: args, labels: labelArgs }) },
                 }],
               },
               finish_reason: "tool_calls",
@@ -309,12 +347,12 @@ test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact whi
       assert.equal(turn1.status, 200, await turn1.clone().text())
       const firstBody = await turn1.json() as {
         stop_reason: string
-        content: Array<{ type: string; id?: string; name?: string; input?: { values: unknown[] } }>
+        content: Array<{ type: string; id?: string; name?: string; input?: { values: unknown[]; labels: unknown } }>
       }
       assert.equal(firstBody.stop_reason, "tool_use")
       const toolUse = firstBody.content.find((block) => block.type === "tool_use")
       assert.ok(toolUse)
-      assert.deepEqual(toolUse.input?.values, [...args])
+      assert.deepEqual(toolUse.input, { values: [...args], labels: labelArgs })
 
       const turn2 = await post(config, {
         tools,
@@ -335,10 +373,12 @@ test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact whi
       values: { type: "array", items: { type: "integer", enum: [10, 20] }, description: '{type: ["array","null"]}' },
       oneOfField,
       boundedContains,
+      labels: { items: { type: "string" }, type: "array" },
     })
     assert.deepEqual(seen[0]!.tools[1].function.parameters, refToolSchema)
+    assert.deepEqual(seen[1]!.tools, seen[0]!.tools)
     const assistantMessage = seen[1]!.messages.find((message: { role: string }) => message.role === "assistant")
-    assert.deepEqual(JSON.parse(assistantMessage.tool_calls[0].function.arguments), { values: [...args] })
+    assert.deepEqual(JSON.parse(assistantMessage.tool_calls[0].function.arguments), { values: [...args], labels: labelArgs })
     const toolMessage = seen[1]!.messages.find((message: { role: string }) => message.role === "tool")
     assert.deepEqual(toolMessage, { role: "tool", tool_call_id: "call_choose_1", content: marker })
   }
