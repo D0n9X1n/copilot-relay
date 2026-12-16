@@ -135,6 +135,10 @@ export interface CaptureManifest {
     catalogAgeMs?: number
   }
   outcome?: Record<string, unknown>
+  // Counts and labels for diagnosing the request, never content: the history shape the route
+  // recorded and, for the upstream pass in `exchange`, reply lengths and what became of a
+  // reasoning signature. `refusal_category` appears only for a refused request.
+  diagnostics?: Record<string, number | string>
 }
 
 export interface RecordedRequest {
@@ -220,6 +224,17 @@ const findUsage = (payload: Record<string, any>, response: Record<string, any>):
   return undefined
 }
 
+// The upstream paths that generate a reply, as opposed to a model catalog or a token exchange.
+const generationPaths = ["/chat/completions", "/responses", "/v1/messages"]
+// The reply protocols OutcomeObserver counts. A Responses reply's counts would read as zero.
+const countedPaths = ["/chat/completions", "/v1/messages"]
+
+const textLength = (value: unknown): number => typeof value === "string" ? value.length : 0
+const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0
+const refusalContent = (content: unknown): boolean => record(content) && content.type === "refusal"
+const refusalItem = (item: unknown): boolean => record(item)
+  && (refusalContent(item) || Array.isArray(item.content) && item.content.some(refusalContent))
+
 class OutcomeObserver {
   private decoder = new TextDecoder()
   private pending = ""
@@ -227,6 +242,11 @@ class OutcomeObserver {
   readonly fields: Record<string, unknown> = {}
   failure = false
   indeterminate = false
+  // Set by a refusal signal alone, unlike `failure`, which search errors and cancellations also set.
+  refused = false
+  // Reply lengths and a count of reasoning signatures, kept apart from `fields` so routine log
+  // entries and outcomes stay as they were.
+  readonly counts = { reasoningChars: 0, textChars: 0, signatures: 0 }
 
   private readonly sse: boolean
   private readonly metadataValue: (value: unknown) => string | undefined
@@ -311,12 +331,22 @@ class OutcomeObserver {
       this.fields.model = model
     }
 
-    const choice = Array.isArray(value.choices) ? value.choices[0] : undefined
-    const finish = this.metadataValue(choice?.finish_reason)
-    if (finish && ["stop", "length", "tool_calls", "content_filter"].includes(finish)) {
-      this.fields.finish_reason = finish
+    // Every choice counts: a refusal in any of them reaches the client, so content_filter wins, and a
+    // refusal an earlier chunk reported stays the terminal reason.
+    const choices = Array.isArray(value.choices) ? value.choices.filter(record) : []
+    const finishes = choices
+      .map((entry) => this.metadataValue(entry.finish_reason))
+      .filter((reason): reason is string => reason !== undefined && ["stop", "length", "tool_calls", "content_filter"].includes(reason))
+    const finish = finishes.includes("content_filter") ? "content_filter" : finishes[0]
+    if (finish) {
+      if (this.fields.finish_reason !== "content_filter") {
+        this.fields.finish_reason = finish
+      }
+
       this.fields.terminal = true
     }
+
+    const choiceRefused = choices.some((entry) => nonEmpty(entry.message?.refusal) || nonEmpty(entry.delta?.refusal))
 
     const delta = record(payload.delta) ? payload.delta : undefined
     const stop = this.metadataValue(delta?.stop_reason ?? value.stop_reason)
@@ -352,7 +382,7 @@ class OutcomeObserver {
         return false
       }
 
-      return content.type === "refusal"
+      return refusalContent(content)
         || content.type === "web_search_tool_result_error"
         || content.type === "web_search_tool_result" && record(content.content)
           && content.content.type === "web_search_tool_result_error"
@@ -368,11 +398,20 @@ class OutcomeObserver {
       || incomplete === "content_filter"
       || payload.type === "error" || record(payload.error) || record(value.error)
       || ["response.refusal.delta", "response.refusal.done", "response.failed", "response.cancelled"].includes(payload.type)
-      || typeof choice?.message?.refusal === "string" && choice.message.refusal.length > 0
-      || typeof choice?.delta?.refusal === "string" && choice.delta.refusal.length > 0
+      || choiceRefused
       || Array.isArray(value.output) && value.output.some(failedItem)
       || Array.isArray(value.content) && value.content.some(failedContent)
       || failedContent(payload.content_block) || failedContent(payload.part) || failedItem(payload.item)
+    this.refused ||= finish === "content_filter"
+      || stop === "refusal"
+      || category !== undefined
+      || incomplete === "content_filter"
+      || ["response.refusal.delta", "response.refusal.done"].includes(payload.type)
+      || choiceRefused
+      || Array.isArray(value.output) && value.output.some(refusalItem)
+      || Array.isArray(value.content) && value.content.some(refusalContent)
+      || refusalContent(payload.content_block) || refusalContent(payload.part) || refusalItem(payload.item)
+    this.countReply(payload, value)
 
     // Counts are recorded under their Messages names but copied as reported, not normalized:
     // Chat Completions prompt_tokens and Responses input_tokens include cached input, while
@@ -396,7 +435,70 @@ class OutcomeObserver {
       }
     }
   }
+
+  // Chat replies carry reasoning_text, content and reasoning_opaque in every choice; Messages replies
+  // carry thinking and text in blocks and their deltas. Responses replies are not counted.
+  private countReply(payload: Record<string, any>, value: Record<string, any>): void {
+    for (const choice of Array.isArray(value.choices) ? value.choices : []) {
+      for (const part of record(choice) ? [choice.delta, choice.message] : []) {
+        if (!record(part)) {
+          continue
+        }
+
+        this.counts.reasoningChars += textLength(part.reasoning_text ?? part.reasoning_content)
+        this.counts.textChars += textLength(part.content)
+        if (nonEmpty(part.reasoning_opaque)) {
+          this.counts.signatures++
+        }
+      }
+    }
+
+    // A stream sends each block in its start event and its deltas; a complete reply holds them all.
+    if (payload.type === "content_block_start") {
+      this.countBlock(payload.content_block)
+    } else if (payload.type === "content_block_delta") {
+      this.countBlock(payload.delta)
+    } else if (!this.sse && Array.isArray(value.content)) {
+      for (const block of value.content) {
+        this.countBlock(block)
+      }
+    }
+  }
+
+  private countBlock(block: unknown): void {
+    if (!record(block)) {
+      return
+    }
+
+    this.counts.reasoningChars += textLength(block.thinking)
+    this.counts.textChars += textLength(block.text)
+    if (nonEmpty(block.signature) || block.type === "redacted_thinking" && nonEmpty(block.data)) {
+      this.counts.signatures++
+    }
+  }
 }
+
+// What became of a reasoning signature the upstream reply carried, judged by what the client got.
+const signatureFate = (upstream: OutcomeObserver, client: OutcomeObserver): string => {
+  if (upstream.counts.signatures === 0) {
+    return "absent"
+  }
+
+  return client.counts.signatures > 0 ? "forwarded" : "dropped"
+}
+
+// The diagnostics a refusal entry prints after the upstream fields, in this order.
+const refusalDiagnosticKeys = [
+  "reasoning_chars",
+  "text_chars",
+  "reasoning_signature",
+  "thinking_history",
+  "thinking_unsigned",
+  "thinking_replay",
+  "thinking_replay_chars",
+  "assistant_text_chars",
+  "prior_refusals",
+]
 
 const emptyBody = (file: string, state: BodyState = "pending"): CapturedBody => ({
   file,
@@ -506,9 +608,31 @@ export class RequestTrace {
   private handlerError = false
   private finishedSettling = false
   private failure?: RequestDiagnostic["failure"]
+  private requestShape?: Record<string, number | string>
+  private clientObserver?: OutcomeObserver
+  private readonly exchangeObservers = new WeakMap<CapturedExchange, OutcomeObserver>()
 
   recordFailure(failure: NonNullable<RequestDiagnostic["failure"]>): void {
     this.failure = failure
+  }
+
+  // The route's counts and labels for the request's history. Only whole numbers and plain
+  // identifiers are kept, so nothing from the conversation can reach a log entry or meta.json.
+  recordRequestShape(shape: object): void {
+    const kept: Record<string, number | string> = {}
+    for (const [key, value] of Object.entries(shape)) {
+      if (!/^[a-z_]{1,40}$/.test(key)) {
+        continue
+      }
+
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+        kept[key] = value
+      } else if (this.metadataValue(value) !== undefined) {
+        kept[key] = value as string
+      }
+    }
+
+    this.requestShape = kept
   }
 
   private diagnosticCaptureState(): RequestDiagnostic["capture"]["state"] {
@@ -818,6 +942,7 @@ export class RequestTrace {
       response.headers.get("content-type")?.includes("text/event-stream") ?? false,
       this.metadataValue,
     )
+    this.clientObserver = observer
     const done = () => {
       observer.finish()
       this.observeOutcome(observer, this.manifest.path !== "/v1/messages/count_tokens")
@@ -888,9 +1013,10 @@ export class RequestTrace {
         response.headers.get("content-type")?.includes("text/event-stream") ?? false,
         this.metadataValue,
       )
+      this.exchangeObservers.set(exchange, observer)
       const done = () => {
         observer.finish()
-        this.observeOutcome(observer, ["/chat/completions", "/responses", "/v1/messages"].includes(input.path) && !exchange.discarded)
+        this.observeOutcome(observer, generationPaths.includes(input.path) && !exchange.discarded)
         exchange.outcome = observer.fields
         const wireModel = input.outboundModel === observer.fields.model ? undefined : this.metadataValue(input.outboundModel)
         const wireField = wireModel === undefined ? "" : ` wire_model=${wireModel}`
@@ -1118,6 +1244,58 @@ export class RequestTrace {
       })
   }
 
+  // The upstream pass a request's diagnostics describe: the last one that refused, else the last
+  // that generated a reply. A discarded attempt is never the one the client received.
+  private describedExchange(): CapturedExchange | undefined {
+    const generations = this.manifest.exchanges.filter((exchange) => generationPaths.includes(exchange.path) && !exchange.discarded)
+    return generations.findLast((exchange) => this.exchangeObservers.get(exchange)?.refused) ?? generations.at(-1)
+  }
+
+  private diagnostics(exchange: CapturedExchange | undefined): Record<string, number | string> {
+    const diagnostics: Record<string, number | string> = {}
+    const upstream = exchange === undefined ? undefined : this.exchangeObservers.get(exchange)
+    if (exchange) {
+      diagnostics.exchange = exchange.order
+    }
+
+    if (exchange && upstream && countedPaths.includes(exchange.path)) {
+      diagnostics.reasoning_chars = upstream.counts.reasoningChars
+      diagnostics.text_chars = upstream.counts.textChars
+      // Only a Messages client receives signatures in thinking blocks; Codex gets them encrypted.
+      if (this.manifest.path === "/v1/messages" && this.clientObserver) {
+        diagnostics.reasoning_signature = signatureFate(upstream, this.clientObserver)
+      }
+    }
+
+    // The provider's category when it gave one; Copilot Chat never does.
+    if (this.clientObserver?.refused) {
+      const category = exchange?.outcome?.refusal_category ?? this.manifest.outcome?.refusal_category
+      diagnostics.refusal_category = typeof category === "string" ? category : "unreported"
+    }
+
+    return { ...diagnostics, ...this.requestShape }
+  }
+
+  // One entry per refused request: the client path, the upstream pass that refused, and the
+  // diagnostics recorded for it. Unknown fields are left out.
+  private refusalEntry(exchange: CapturedExchange | undefined, diagnostics: Record<string, number | string>): string {
+    const outcome = exchange?.outcome ?? {}
+    const fields: Array<[string, unknown]> = [
+      ["path", this.manifest.path],
+      ["upstream_path", exchange?.path],
+      ["upstream_request_id", exchange?.upstreamRequestId],
+      ["model", outcome.model],
+      ["finish_reason", outcome.finish_reason],
+      ["stop_reason", outcome.stop_reason],
+      ["incomplete_reason", outcome.incomplete_reason],
+      ["refusal_category", diagnostics.refusal_category],
+      ["output_tokens", outcome.output_tokens],
+      ...refusalDiagnosticKeys.map((key): [string, unknown] => [key, diagnostics[key]]),
+    ]
+    const printed = fields.filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`)
+    return `request_id=${this.requestId} request refused ${printed.join(" ")}`
+  }
+
   // terminal, stop_reason and finish_reason are always printed, as unknown when missing, so a log
   // line shows when no terminal event arrived.
   private formatOutcome(fields: Record<string, unknown>): string {
@@ -1173,6 +1351,17 @@ export class RequestTrace {
     this.removeAbort?.()
     const fields = this.manifest.outcome ?? {}
     log.info(`request_id=${this.requestId} request outcome http_status=${this.manifest.status ?? "unknown"} body=${this.manifest.response?.state ?? "unknown"} ${this.formatOutcome(fields)}`)
+    const described = this.describedExchange()
+    const diagnostics = this.diagnostics(described)
+    if (Object.keys(diagnostics).length > 0) {
+      this.manifest.diagnostics = diagnostics
+    }
+
+    // Written at error level, so a refusal is visible with info entries turned off.
+    if (this.clientObserver?.refused) {
+      log.error(this.refusalEntry(described, diagnostics))
+    }
+
     // Queued behind every pending write. However it ends, open files are closed and `finished`
     // resolves.
     void this.queue

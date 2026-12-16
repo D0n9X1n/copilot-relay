@@ -266,6 +266,9 @@ ID `claude-opus-5.5` 时，还接受已观察到的 provider 拼写 `claude-opus
 并从该请求的字段和历史中解析 effort。请求接入后，即使配置在响应或 WebSearch
 各阶段执行期间发生变化，它仍保留原来的路由和 effort 快照。
 
+目标为走 Chat Completions 的 `claude-opus-5.5` 时，中继不会把先前的思考内容当作 assistant 发言回放。
+原生 Messages 保留签名块。缓存方面的取舍见[内部实现](ZH-Internals.md)。
+
 `tests/integration/model-effort-switching.test.ts` 把 relay 实际返回的 JSON/SSE 内容
 带入后续请求，在两个方向上切换模型，覆盖工具结果、长工具名、零参数工具、thinking
 文本、消息级 effort 控制和翻译路径 WebSearch 后续对话。测试通过严格的模拟上游请求

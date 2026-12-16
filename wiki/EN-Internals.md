@@ -1139,20 +1139,20 @@ requires the key or that it improves hit rates. Keep the stable key, but measure
 real workloads: this short single-account run at `low` effort does not establish
 behavior at `max`, under concurrency, after cache expiry, or near the 1M limit.
 
-### Assistant `thinking` stays in upstream history
+### Assistant thinking in replayed history
 
-Cache hits depend on the prefix being byte-stable across turns. Claude Code
-replays `thinking` blocks in assistant history, and the relay forwards them as
-upstream assistant content.
+For `claude-opus-5.5` on `/chat/completions`, `handleAssistantMessage` keeps
+visible text and tool calls, not `thinking` or `redacted_thinking` blocks.
+Otherwise prior reasoning would become ordinary assistant speech or a prefill.
+When no visible text remains, a tool call has `content: null` and a turn without
+calls is omitted. Local token estimates use the same rule. This does not change
+how the relay reports a refusal or establish what caused one.
 
-Stripping `thinking` before forwarding would rewrite that prefix and *invalidate*
-the cache. Measured on an 8-turn session above the cache threshold: forwarding
-`thinking` held ~99% hit rate (130 full-price tokens per turn); stripping it
-dropped to ~88% and ~1066 full-price tokens.
-
-So `thinking` is kept in upstream history deliberately. It is part of what keeps
-the prefix stable, not overhead to trim. On the translated path this is flattened
-assistant content, not preservation of a provider-signed native block.
+Native Messages preserves signed blocks. Other translated targets still fold
+thinking text into assistant content for cache reuse. Changing the prefix can
+cost cache hits: in one eight-turn trial above the cache threshold, keeping
+thinking yielded about 99% hits (130 full-price tokens per turn), versus 88%
+(1,066) without it. That trial does not predict the cost for a particular session.
 
 ### Opus 5.5 matched cache trial (2026-09-30)
 

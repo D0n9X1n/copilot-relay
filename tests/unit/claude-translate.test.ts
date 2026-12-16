@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import test, { type TestContext } from "node:test"
 
+import type { ClaudeMessagesPayload } from "../../src/claude/types"
 import {
+  describeThinkingReplay,
   translateToClaude,
   translateToOpenAI,
 } from "../../src/claude/translate"
@@ -42,11 +44,110 @@ const createChatResponse = (model: string): ChatCompletionResponse => ({
   },
 })
 
+test("Opus Chat replays visible answers and prefills without turning thinking into speech", () => {
+  const thinking = { type: "thinking" as const, thinking: "private", cache_control: { type: "ephemeral" } }
+  const payload: ClaudeMessagesPayload = {
+    model: "claude-opus-5.5",
+    max_tokens: 16,
+    messages: [
+      { role: "user", content: "start" },
+      { role: "assistant", content: [thinking, { type: "text", text: "  " }] },
+      { role: "user", content: "next" },
+      { role: "assistant", content: [{ type: "text", text: "one" }, thinking, { type: "text", text: "two" }] },
+      { role: "assistant", content: [{ type: "redacted_thinking", data: "opaque" }] },
+      { role: "user", content: "continue" },
+      { role: "assistant", content: [thinking, { type: "text", text: "prefix " }] },
+    ],
+  }
+  const chat = { endpoint: "/chat/completions" as const, upstreamModel: "CLAUDE-OPUS-5.5[1m]" }
+  const { messages } = translateToOpenAI(payload, undefined, undefined, chat)
+
+  assert.deepEqual(messages.map((message) => message.content), [
+    "start", "next", "one\n\ntwo", "continue", "prefix", "Continue the assistant response from the previous assistant message.",
+  ])
+  assert.deepEqual(messages[0]?.copilot_cache_control, { type: "ephemeral" })
+  assert.deepEqual(messages[2]?.copilot_cache_control, { type: "ephemeral" })
+
+  for (const options of [
+    { ...chat, upstreamModel: "claude-opus-4.8" },
+    { endpoint: "/responses" as const },
+    { endpoint: "/v1/messages" as const },
+  ]) {
+    const other = translateToOpenAI(payload, undefined, undefined, options)
+    assert.equal(other.messages[3]?.content, "one\n\nprivate\n\ntwo")
+  }
+})
+
+test("Opus Chat does not turn a final thinking block into a continuation request", () => {
+  const { messages } = translateToOpenAI({
+    model: "claude-opus-5.5",
+    max_tokens: 16,
+    messages: [
+      { role: "user", content: "start" },
+      { role: "assistant", content: [{ type: "thinking", thinking: "private" }] },
+    ],
+  }, undefined, undefined, { endpoint: "/chat/completions" })
+
+  assert.deepEqual(messages, [{ role: "user", content: "start" }])
+})
+
 test("filtered chat output is a refusal, not normal completion", () => {
   const response = createChatResponse("test-model")
   response.choices[0]!.finish_reason = "content_filter"
 
   assert.equal(translateToClaude(response).stop_reason, "refusal")
+})
+
+test("describeThinkingReplay counts earlier thinking and says how each route sends it", () => {
+  const notice = "<system-reminder>\nYour response above was stopped by a safety classifier — this is not a tool or API error.\n</system-reminder>"
+  const messages = [
+    { role: "user", content: "start" },
+    {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "plan", signature: "" },
+        { type: "text", text: "Hi" },
+        { type: "tool_use", id: "t1", name: "Read", input: {} },
+      ],
+    },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }, { type: "text", text: notice }] },
+    {
+      role: "assistant",
+      content: [
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "thinking", thinking: "more", signature: "sig" },
+        { type: "text", text: "Done" },
+      ],
+    },
+    { role: "user", content: "Your response above was stopped by a safety classifier — this is not a tool or API error." },
+  ] as ClaudeMessagesPayload["messages"]
+  const counts = { thinking_history: 3, thinking_unsigned: 1, assistant_text_chars: 6, prior_refusals: 2 }
+
+  assert.deepEqual(describeThinkingReplay(messages, "/chat/completions", "claude-opus-5.5"), { ...counts, thinking_replay: "omitted", thinking_replay_chars: 0 })
+  assert.deepEqual(describeThinkingReplay(messages, "/chat/completions", "claude-opus-4.8"), { ...counts, thinking_replay: "text", thinking_replay_chars: 8 })
+  assert.deepEqual(describeThinkingReplay(messages, "/responses", "claude-opus-5.5"), { ...counts, thinking_replay: "text", thinking_replay_chars: 8 })
+  assert.deepEqual(describeThinkingReplay(messages, "/v1/messages", "claude-opus-5.5"), { ...counts, thinking_replay: "blocks", thinking_replay_chars: 0 })
+  assert.deepEqual(describeThinkingReplay([{ role: "user", content: "hi" }], "/chat/completions", "claude-opus-4.8"), {
+    thinking_history: 0, thinking_unsigned: 0, assistant_text_chars: 0, prior_refusals: 0, thinking_replay: "none", thinking_replay_chars: 0,
+  })
+
+  // "text" means the translator folded exactly that thinking into assistant content.
+  const assistantText = (model: string) => translateToOpenAI({ model, max_tokens: 16, messages }, undefined, undefined, { endpoint: "/chat/completions", upstreamModel: model })
+    .messages.filter((message) => message.role === "assistant").map((message) => message.content).join("")
+  assert.match(assistantText("claude-opus-4.8"), /plan[\s\S]*more/)
+  assert.doesNotMatch(assistantText("claude-opus-5.5"), /plan|more/)
+})
+
+test("describeThinkingReplay counts malformed blocks as empty instead of throwing", () => {
+  const messages = [
+    { role: "assistant", content: [{ type: "thinking", thinking: null, signature: 5 }, { type: "text", text: 7 }, null] },
+    { role: "user", content: [{ type: "text" }, "loose"] },
+    null,
+  ] as unknown as ClaudeMessagesPayload["messages"]
+
+  assert.deepEqual(describeThinkingReplay(messages, "/chat/completions", "claude-opus-4.8"), {
+    thinking_history: 1, thinking_unsigned: 1, assistant_text_chars: 0, prior_refusals: 0, thinking_replay: "text", thinking_replay_chars: 0,
+  })
 })
 
 // Why: completed Copilot responses carry canonical upstream IDs. Claude Code

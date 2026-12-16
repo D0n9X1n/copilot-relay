@@ -314,6 +314,10 @@ selector and resolves effort from that request's fields and history. An admitted
 request keeps its routing and effort snapshot even if configuration changes
 while its response or WebSearch passes are in flight.
 
+When the destination is `claude-opus-5.5` on Chat Completions, the relay does not
+replay earlier thinking as assistant speech. Native Messages keeps signed blocks.
+See [Internals](EN-Internals.md) for the cache trade-off.
+
 `tests/integration/model-effort-switching.test.ts` replays actual relay JSON/SSE
 output into subsequent requests while switching both directions, including tool
 results, long tool names, zero-argument tools, thinking text, inline effort

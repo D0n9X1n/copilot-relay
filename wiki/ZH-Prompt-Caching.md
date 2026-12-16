@@ -94,8 +94,8 @@ Claude Code 以 Messages API 的形式接收用量：`input_tokens` 表示未缓
 
 缓存命中要求请求的开头与之前某个请求发送的内容逐字节一致。在中继这一侧，以下几点让它保持稳定：
 
-- assistant 的 `thinking` 保留在上游历史里。Claude Code 会重放它，转发前删掉它会改写前缀，使缓存
-  失效；见[内部实现](ZH-Internals.md)中的“assistant 的 `thinking` 保留在上游历史里”。
+- `claude-opus-5.5` 走 `/chat/completions` 时会省略回放的思考块，不把它们当作 assistant 发言。
+  这可能降低缓存命中率。其他路由的行为和实测差异见[内部实现](ZH-Internals.md)中的“回放历史中的 assistant 思考块”。
 - 在 `/chat/completions` 上，对无法回退的 Claude 模型，提醒作为 user 回合留在原位置，而不是在每个
   请求中变成一条新的 system 消息。
 - `tests/unit/chat-route-cache.test.ts` 重放 Claude Code 的请求形态。翻译后的请求在 prompt 开始之后

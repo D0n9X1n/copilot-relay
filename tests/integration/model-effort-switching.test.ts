@@ -372,7 +372,7 @@ function expectedHistory(messages: ClaudeMessage[], model: string): Message[] {
         return [block.text]
       }
 
-      if (block.type === "thinking") {
+      if (block.type === "thinking" && model !== opus) {
         return [block.thinking]
       }
 
@@ -385,8 +385,8 @@ function expectedHistory(messages: ClaudeMessage[], model: string): Message[] {
       function: { name: modelName(model, block.name), arguments: JSON.stringify(block.input) },
     }))
 
-    // With tools the existing translated contract puts text before thinking.
-    const ordered = calls.length ? [
+    // Only the GPT destination replays thinking as text, after visible text on tool turns.
+    const ordered = calls.length && model !== opus ? [
       ...message.content.filter((block) => block.type === "text").map((block) => block.text),
       ...message.content.filter((block) => block.type === "thinking").map((block) => block.thinking)
     ] : content
@@ -501,7 +501,7 @@ for (const first of [opus, gpt]) {
 
             for (let earlier = 0; earlier < turn; earlier++) {
               assert.ok(wire.some((item) => item.text?.includes(`answer-${earlier}`)))
-              assert.ok(wire.some((item) => item.text?.includes(`reason-${earlier}`)))
+              assert.equal(wire.some((item) => item.text?.includes(`reason-${earlier}`)), target === gpt)
               assert.ok(wire.some((item) => item.role === "tool" && item.text === `result-${earlier}`))
             }
 
@@ -643,7 +643,7 @@ for (const first of [opus, gpt]) {
 
         const history = wireTurns(seen.at(-1)!)
         assert.ok(history.some((item) => item.text?.includes("answer-11")))
-        assert.ok(history.some((item) => item.text?.includes("reason-11")))
+        assert.equal(history.some((item) => item.text?.includes("reason-11")), other(first) === gpt)
         // Preserve existing translated replay: final answer text, not native
         // bridge blocks or provider-signed search markers.
         assert.equal(history.flatMap((item) => item.calls ?? []).length, 0)

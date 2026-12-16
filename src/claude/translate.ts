@@ -2,6 +2,7 @@
 import {
   isClaudeModelId,
   normalizeClaudeModelId,
+  normalizeCopilotModelId,
   routeModelId,
 } from "~/lib/models"
 import type {
@@ -16,7 +17,7 @@ import type {
 import type { CopilotEndpoint } from "~/copilot/endpoint"
 
 import {
-  type ClaudeAssistantContentBlock,
+  type ClaudeAssistantHistoryBlock,
   type ClaudeAssistantMessage,
   type ClaudeMessage,
   type ClaudeMessagesPayload,
@@ -31,6 +32,7 @@ import {
   type ClaudeUserMessage,
 } from "~/claude/types"
 import { getClaudeTurnEffort, isEffortOnlyControl, mapOpenAIStopReasonToClaude, parseUpstreamToolInput } from "~/claude/utils"
+import { safetyClassifierNotice } from "~/claude/initiator"
 import { HTTPError } from "~/lib/error"
 import {
   createClaudeToolNameMapper,
@@ -71,6 +73,7 @@ export function translateToOpenAI(
   const messages = translateClaudeMessagesToOpenAI(payload.messages, payload.system, mapper, {
     forwardBreakpoints: chat,
     useClaudeReminders: chat && !options.responsesFallback && isClaudeModelId(model),
+    omitThinking: omitsReplayedThinking(model, options.endpoint),
   })
 
   const outputSchema = requestedOutputSchema(payload)
@@ -98,6 +101,95 @@ export function translateToOpenAI(
       tools && tools.length > 0 ?
         translateClaudeToolChoiceToOpenAI(payload.tool_choice, mapper)
       : undefined,
+  }
+}
+
+// Opus 5.5 on Chat Completions has no typed thinking history, so its earlier thinking is left out
+// rather than sent as assistant speech.
+export const omitsReplayedThinking = (model: string, endpoint: CopilotEndpoint | undefined): boolean =>
+  endpoint === "/chat/completions" && normalizeCopilotModelId(model).toLowerCase() === "claude-opus-5.5"
+
+export interface ThinkingReplay {
+  thinking_history: number
+  thinking_unsigned: number
+  assistant_text_chars: number
+  prior_refusals: number
+  thinking_replay: "none" | "text" | "omitted" | "blocks"
+  thinking_replay_chars: number
+}
+
+const textLength = (value: unknown): number => typeof value === "string" ? value.length : 0
+
+// A message's content as blocks: a string is one text block, and anything else holds none.
+const historyBlocks = (content: unknown): Array<Record<string, unknown>> => {
+  if (typeof content === "string") {
+    return [{ type: "text", text: content }]
+  }
+
+  return Array.isArray(content) ? content.filter(isPlainObject) : []
+}
+
+/**
+ * What a request's history holds, and how the selected route sends its earlier thinking: as blocks
+ * on native Messages, left out where omitsReplayedThinking holds, and otherwise folded into the
+ * assistant text as translateToOpenAI does. thinking_replay_chars counts the thinking it folds,
+ * before a final prefill's trailing whitespace is trimmed. Counts and labels only, never content.
+ * A malformed block counts as empty, so describing a request never fails it.
+ */
+export function describeThinkingReplay(messages: unknown, endpoint: CopilotEndpoint, model: string): ThinkingReplay {
+  let thinkingBlocks = 0
+  let unsignedBlocks = 0
+  let thinkingChars = 0
+  let textChars = 0
+  let refusals = 0
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!isPlainObject(message)) {
+      continue
+    }
+
+    for (const block of historyBlocks(message.content)) {
+      if (message.role === "user") {
+        if (block.type === "text" && typeof block.text === "string" && block.text.includes(safetyClassifierNotice)) {
+          refusals++
+        }
+
+        continue
+      }
+
+      if (message.role !== "assistant") {
+        continue
+      }
+
+      if (block.type === "thinking") {
+        thinkingBlocks++
+        thinkingChars += textLength(block.thinking)
+        if (typeof block.signature !== "string" || block.signature === "") {
+          unsignedBlocks++
+        }
+      } else if (block.type === "redacted_thinking") {
+        thinkingBlocks++
+      } else if (block.type === "text") {
+        textChars += textLength(block.text)
+      }
+    }
+  }
+
+  let replay: ThinkingReplay["thinking_replay"] = "text"
+  if (thinkingBlocks === 0) {
+    replay = "none"
+  } else if (endpoint === "/v1/messages") {
+    replay = "blocks"
+  } else if (omitsReplayedThinking(model, endpoint)) {
+    replay = "omitted"
+  }
+
+  return {
+    thinking_history: thinkingBlocks,
+    thinking_unsigned: unsignedBlocks,
+    assistant_text_chars: textChars,
+    prior_refusals: refusals,
+    thinking_replay: replay,
+    thinking_replay_chars: replay === "text" ? thinkingChars : 0,
   }
 }
 
@@ -266,12 +358,19 @@ const holdsOnlyToolChanges = (content: string | Array<ClaudeSystemContentBlock>)
 // encoding intact; on other Chat paths, retain the latest distinct marked messages.
 const maxChatBreakpoints = 4
 
+interface HistoryOptions {
+  forwardBreakpoints: boolean
+  useClaudeReminders: boolean
+  omitThinking: boolean
+}
+
 function translateClaudeMessagesToOpenAI(
   claudeMessages: Array<ClaudeMessage>,
   system: string | Array<ClaudeTextBlock> | undefined,
   toolNameMapper: ClaudeToolNameMapper,
-  { forwardBreakpoints, useClaudeReminders }: { forwardBreakpoints: boolean; useClaudeReminders: boolean },
+  options: HistoryOptions,
 ): Array<Message> {
+  const { forwardBreakpoints, useClaudeReminders } = options
   const translated = handleSystemPrompt(system)
 
   // System blocks join into one message, so a breakpoint on any block marks the end of
@@ -282,7 +381,7 @@ function translateClaudeMessagesToOpenAI(
 
   for (const message of claudeMessages) {
     const start = translated.length
-    translated.push(...translateClaudeMessage(message, toolNameMapper, useClaudeReminders))
+    translated.push(...translateClaudeMessage(message, toolNameMapper, options))
 
     if (forwardBreakpoints) {
       markMessageBreakpoints(message, translated, start)
@@ -338,13 +437,13 @@ function markMessageBreakpoints(message: ClaudeMessage, translated: Array<Messag
 function translateClaudeMessage(
   message: ClaudeMessage,
   toolNameMapper: ClaudeToolNameMapper,
-  claudeChatRoute: boolean,
+  { useClaudeReminders, omitThinking }: HistoryOptions,
 ): Array<Message> {
   switch (message.role) {
     case "user":
       return handleUserMessage(message)
     case "assistant":
-      return handleAssistantMessage(message, toolNameMapper)
+      return handleAssistantMessage(message, toolNameMapper, omitThinking)
     case "system": {
       // An empty control message carries only effort, which getClaudeTurnEffort reads. A message
       // that holds only tool changes adds nothing either: its tools travel in tools[].
@@ -362,7 +461,7 @@ function translateClaudeMessage(
         return []
       }
 
-      return claudeChatRoute ? toSystemReminder(content) : handleSystemPrompt(content)
+      return useClaudeReminders ? toSystemReminder(content) : handleSystemPrompt(content)
     }
     default:
       throw invalidMessage("Unsupported message role.")
@@ -462,6 +561,7 @@ function handleUserMessage(message: ClaudeUserMessage): Array<Message> {
 function handleAssistantMessage(
   message: ClaudeAssistantMessage,
   toolNameMapper: ClaudeToolNameMapper,
+  omitThinking: boolean,
 ): Array<Message> {
   if (!Array.isArray(message.content)) {
     return [{ role: "assistant", content: mapContent(message.content) }]
@@ -470,36 +570,37 @@ function handleAssistantMessage(
   const toolUseBlocks = message.content.filter(
     (block): block is ClaudeToolUseBlock => block.type === "tool_use",
   )
-  const textBlocks = message.content.filter(
-    (block): block is ClaudeTextBlock => block.type === "text",
+  // Opus Chat has no typed thinking history. Do not turn it into assistant speech
+  // or a prefill. Other targets retain their existing cache prefix.
+  const visibleOnly = omitThinking && message.content.some((block) =>
+    block.type === "thinking" || block.type === "redacted_thinking",
   )
-  const thinkingBlocks = message.content.filter(
-    (block): block is ClaudeThinkingBlock => block.type === "thinking",
-  )
+  if (!toolUseBlocks.length && !visibleOnly) {
+    return [{ role: "assistant", content: mapContent(message.content) }]
+  }
 
-  const allTextContent = [
+  const textBlocks = message.content.filter((block) => block.type === "text")
+  const thinkingBlocks = visibleOnly ? [] : message.content.filter((block) => block.type === "thinking")
+  const content = [
     ...textBlocks.map((block) => block.text),
     ...thinkingBlocks.map((block) => block.thinking),
   ].join("\n\n")
+  if (!toolUseBlocks.length) {
+    return content.trim() ? [{ role: "assistant", content }] : []
+  }
 
-  // Assistant tool_use blocks bridge to OpenAI tool_calls; plain text and
-  // thinking content stay on the assistant message as context for those calls.
-  return toolUseBlocks.length > 0
-    ? [
-        {
-          role: "assistant",
-          content: allTextContent || null,
-          tool_calls: toolUseBlocks.map((toolUse) => ({
-            id: toolUse.id,
-            type: "function",
-            function: {
-              name: toolNameMapper.toOpenAI(toolUse.name),
-              arguments: JSON.stringify(toolUse.input),
-            },
-          })),
-        },
-      ]
-    : [{ role: "assistant", content: mapContent(message.content) }]
+  return [{
+    role: "assistant",
+    content: visibleOnly && !content.trim() ? null : content || null,
+    tool_calls: toolUseBlocks.map((toolUse) => ({
+      id: toolUse.id,
+      type: "function",
+      function: {
+        name: toolNameMapper.toOpenAI(toolUse.name),
+        arguments: JSON.stringify(toolUse.input),
+      },
+    })),
+  }]
 }
 
 const continuePrefillPrompt =
@@ -550,7 +651,7 @@ const normalizeFinalAssistantPrefill = (
 function mapContent(
   content:
     | string
-    | Array<ClaudeUserContentBlock | ClaudeAssistantContentBlock>,
+    | Array<ClaudeUserContentBlock | ClaudeAssistantHistoryBlock>,
 ): string | Array<ContentPart> | null {
   if (typeof content === "string") {
     return content
