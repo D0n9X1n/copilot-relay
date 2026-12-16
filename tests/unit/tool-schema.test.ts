@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { isDeepStrictEqual } from "node:util"
 
 import { normalizeGeminiChatTools, normalizeResponsesToolSchema } from "../../src/copilot/tool-schema"
 import type { Tool } from "../../src/copilot/types"
@@ -163,7 +164,7 @@ test("Gemini traverses only positive structural keywords and skips excluded cont
   }
 })
 
-test("Gemini skips an entire tool declaration when any schema-bearing keyword holds a real reference, ignoring map keys and literal data", () => {
+test("Gemini moves no node in a tool declaration when any schema-bearing keyword holds a real reference, ignoring map keys and literal data", () => {
   const arrayEnum = { type: "array", items: { type: "integer" }, enum: [1, 2] }
 
   for (const refKeyword of ["$ref", "$dynamicRef", "$recursiveRef"]) {
@@ -261,6 +262,455 @@ test("Gemini skips an entire tool declaration when any schema-bearing keyword ho
     { type: "function", function: { name: "non_string_ref", parameters: nonStringRefParams } },
   ])[0]!.function.parameters as { properties: { ok: unknown } }
   assert.deepEqual(nonStringWire.properties.ok, { type: "array", items: { type: "integer", enum: [1, 2] } })
+})
+
+const geminiProperties = (properties: Record<string, unknown>) => {
+  const tools: Tool[] = [{ type: "function", function: { name: "probe", parameters: { type: "object", properties } } }]
+  return normalizeGeminiChatTools(tools)[0]!.function.parameters.properties as Record<string, unknown>
+}
+
+const assertGeminiUnchanged = (parameters: Record<string, unknown>, label: string) => {
+  const tools: Tool[] = [{ type: "function", function: { name: "keep", parameters } }]
+  assert.equal(normalizeGeminiChatTools(tools), tools, label)
+}
+
+test("Gemini types a node that has items but no type, and copies the array type a reference beside items points at", () => {
+  const first = { type: ["array", "null"], items: { type: "string" } }
+  const second = (node: Record<string, unknown>) => geminiProperties({ first, second: node }).second
+
+  // Each shape Neon and Carbon reject becomes one they accept. Copilot does not resolve the reference
+  // for them, so the copied type is what tells the model to send an array. The target already
+  // requires that type, so second still allows the null first allows.
+  assert.deepEqual(second({ $ref: "#/properties/first", description: "Synthetic test.", items: {} }), {
+    $ref: "#/properties/first",
+    description: "Synthetic test.",
+    items: {},
+    type: ["array", "null"],
+  })
+  assert.deepEqual(second({ $ref: "#/properties/fir%73t", items: true }), {
+    $ref: "#/properties/fir%73t",
+    items: true,
+    type: ["array", "null"],
+  })
+  assert.deepEqual(second({ description: "Synthetic test.", items: {} }), {
+    description: "Synthetic test.",
+    items: {},
+    type: "array",
+  })
+  assert.deepEqual(second({ items: { type: "string" } }), { items: { type: "string" }, type: "array" })
+  assert.equal(geminiProperties({ first, second: { items: {} } }).first, first)
+
+  // Shapes they already accept are sent as they are.
+  for (const node of [
+    { $ref: "#/properties/first", description: "Synthetic test." },
+    { type: "array", items: {} },
+    { $ref: "#/properties/first", type: "array", items: {} },
+  ]) {
+    assertGeminiUnchanged({ type: "object", properties: { first, second: node } }, JSON.stringify(node))
+  }
+})
+
+test("Gemini copies an array type from any target a local pointer reaches, after typing the declaration's own nodes", () => {
+  const list = { type: "array", items: { type: "string" } }
+  const $defs = { List: list }
+  const parameters = {
+    type: "object",
+    $defs,
+    properties: {
+      "a/b": list,
+      plain: { items: { type: "string" } },
+      fromDefs: { $ref: "#/$defs/List", items: {} },
+      escaped: { $ref: "#/properties/a~1b", items: {} },
+      fromTyped: { $ref: "#/properties/plain", items: { minLength: 1 } },
+    },
+  }
+  const tools: Tool[] = [{ type: "function", function: { name: "copy", parameters } }]
+  const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+
+  assert.equal(wire.$defs, $defs)
+  assert.deepEqual(wire.properties, {
+    "a/b": list,
+    plain: { items: { type: "string" }, type: "array" },
+    fromDefs: { $ref: "#/$defs/List", items: {}, type: "array" },
+    escaped: { $ref: "#/properties/a~1b", items: {}, type: "array" },
+    fromTyped: { $ref: "#/properties/plain", items: { minLength: 1 }, type: "array" },
+  })
+
+  // Only null satisfies both first and the integer items. The copied type still allows null, so a
+  // required second keeps a valid value.
+  const first = { type: ["array", "null"], minItems: 1, items: { type: "string" } }
+  const conflicting = { $ref: "#/properties/first", items: { type: "integer" } }
+  assert.deepEqual(geminiProperties({ first, second: conflicting }).second, { ...conflicting, type: ["array", "null"] })
+
+  // The copy is exact whatever items holds and whatever else sits beside the reference.
+  for (const node of [
+    { $ref: "#/$defs/List", items: false },
+    { $ref: "#/$defs/List", items: [{ type: "string" }] },
+    { $ref: "#/$defs/List", items: {}, enum: [["a"]] },
+  ]) {
+    const declared: Tool[] = [{ type: "function", function: { name: "any_items", parameters: { $defs, properties: { node } } } }]
+    const properties = normalizeGeminiChatTools(declared)[0]!.function.parameters.properties as Record<string, unknown>
+    assert.deepEqual(properties.node, { ...node, type: "array" }, JSON.stringify(node.items))
+  }
+
+  // Either order of a nullable array type is copied, as a new array.
+  const reversed = { type: ["null", "array"], items: { type: "string" } }
+  const reversedWire = geminiProperties({ reversed, n: { $ref: "#/properties/reversed", items: {} } })
+  assert.deepEqual(reversedWire.n, { $ref: "#/properties/reversed", items: {}, type: ["null", "array"] })
+  assert.notEqual((reversedWire.n as { type: unknown }).type, reversed.type)
+})
+
+test("Gemini follows a chain of $ref pointers to the first own type, in one pass whatever the property order", () => {
+  const a = { type: "array", items: { type: "string" } }
+  const b = { $ref: "#/properties/a", items: {} }
+  const c = { $ref: "#/properties/b", items: {} }
+  for (const properties of [{ a, b, c }, { c, b, a }]) {
+    const tools: Tool[] = [{ type: "function", function: { name: "chain", parameters: { type: "object", properties } } }]
+    const normalized = normalizeGeminiChatTools(tools)
+    assert.deepEqual(normalized[0]!.function.parameters.properties, {
+      a,
+      b: { ...b, type: "array" },
+      c: { ...c, type: "array" },
+    })
+    assert.equal(normalizeGeminiChatTools(normalized), normalized)
+  }
+
+  // A node with only a reference passes the chain on; it has no items, so it is not typed itself.
+  const alias = { $ref: "#/properties/a" }
+  assert.deepEqual(geminiProperties({ a, alias, d: { $ref: "#/properties/alias", items: {} } }), {
+    a,
+    alias,
+    d: { $ref: "#/properties/alias", items: {}, type: "array" },
+  })
+
+  // The chain stops at the first own type, even when that node also holds a reference.
+  const s = { type: "string" }
+  const m = { $ref: "#/properties/s", type: "array", items: {} }
+  assert.deepEqual(geminiProperties({ s, m, n: { $ref: "#/properties/m", items: {} } }).n, {
+    $ref: "#/properties/m",
+    items: {},
+    type: "array",
+  })
+
+  const ends: Array<[string, Record<string, unknown>]> = [
+    ["cycle", { p: { $ref: "#/properties/q", items: {} }, q: { $ref: "#/properties/p", items: {} } }],
+    ["other reference keyword", { a, m: { $ref: "#/properties/a", $dynamicRef: "#/properties/a" }, n: { $ref: "#/properties/m", items: {} } }],
+    ["object type", { o: { type: "object" }, m: { $ref: "#/properties/o" }, n: { $ref: "#/properties/m", items: {} } }],
+  ]
+  for (const [label, properties] of ends) {
+    assertGeminiUnchanged({ type: "object", properties }, label)
+  }
+})
+
+test("Gemini resolves a $ref as an RFC 6901 pointer and leaves the node unchanged when the pointer is not one", () => {
+  const pair = { type: "array", prefixItems: [{ type: "array", items: { type: "string" } }] }
+  const properties = {
+    pair,
+    "~1": { type: "array", items: {} },
+    "/": { type: "string" },
+    "~2": { type: "array", items: {} },
+    "~": { type: "array", items: {} },
+  }
+  const copied = (reference: string) => geminiProperties({ ...properties, n: { $ref: reference, items: {} } }).n
+
+  assert.deepEqual(copied("#/properties/pair/prefixItems/0"), { $ref: "#/properties/pair/prefixItems/0", items: {}, type: "array" })
+  // ~01 is the literal ~1, not a slash.
+  assert.deepEqual(copied("#/properties/~01"), { $ref: "#/properties/~01", items: {}, type: "array" })
+  // The pointer is percent-decoded before it is split, so %2F separates tokens.
+  assert.deepEqual(copied("#%2Fproperties%2Fpair%2FprefixItems%2F0"), {
+    $ref: "#%2Fproperties%2Fpair%2FprefixItems%2F0",
+    items: {},
+    type: "array",
+  })
+
+  // # alone is the root, here an array.
+  const rootTools: Tool[] = [{
+    type: "function",
+    function: { name: "root", parameters: { type: "array", items: { $ref: "#", items: {} } } },
+  }]
+  assert.deepEqual(normalizeGeminiChatTools(rootTools)[0]!.function.parameters, {
+    type: "array",
+    items: { $ref: "#", items: {}, type: "array" },
+  })
+
+  for (const reference of [
+    "#/properties/pair/prefixItems/00",
+    "#/properties/pair/prefixItems/-",
+    "#/properties/~1",
+    "#/properties/~2",
+    "#/properties/~",
+    "#",
+    "#/",
+  ]) {
+    assertGeminiUnchanged({ type: "object", properties: { ...properties, n: { $ref: reference, items: {} } } }, reference)
+  }
+})
+
+test("Gemini leaves a node with a reference unchanged unless its $ref resolves to an array type", () => {
+  const list = { type: "array", items: { type: "string" } }
+  const cases: Array<[string, Record<string, unknown>]> = [
+    // n is an integer through its reference, so an array type would leave no valid value.
+    ["non-array target", { a: { type: "array", items: { type: "integer" } }, n: { $ref: "#/properties/a/items", items: {} } }],
+    ["typeless target", { a: { description: "Any value." }, n: { $ref: "#/properties/a", items: {} } }],
+    ["anchor", { list, n: { $ref: "#list", items: {} } }],
+    ["missing key", { list, n: { $ref: "#/properties/missing", items: {} } }],
+    ["malformed encoding", { list, n: { $ref: "#/properties/%E0%A4%A", items: {} } }],
+    ["other type array", { mixed: { type: ["array", "string"], items: {} }, n: { $ref: "#/properties/mixed", items: {} } }],
+    ["three-member type array", { wide: { type: ["array", "null", "string"], items: {} }, n: { $ref: "#/properties/wide", items: {} } }],
+    ["$ref beside $dynamicRef", { list, n: { $ref: "#/properties/list", $dynamicRef: "#/properties/list", items: {} } }],
+    ["$dynamicRef", { list, n: { $dynamicRef: "#/properties/list", items: {} } }],
+    ["$dynamicRef beside a null $ref", { list, n: { $ref: null, $dynamicRef: "#/properties/list", items: {} } }],
+    ["chain through a $dynamicRef", { list, m: { $ref: null, $dynamicRef: "#/properties/list" }, n: { $ref: "#/properties/m", items: {} } }],
+    ["$recursiveRef", { list, n: { $recursiveRef: "#", items: {} } }],
+  ]
+  for (const [label, properties] of cases) {
+    assertGeminiUnchanged({ type: "object", properties }, label)
+  }
+
+  // A nested $id can change what a pointer resolves against. Literal data counts too. Nodes without
+  // a reference are still typed.
+  for (const holder of [
+    { nested: { $id: "https://example.org/nested", type: "object" } },
+    { nested: { type: "object", default: { $id: "https://example.org/data" } } },
+  ]) {
+    const wire = geminiProperties({ list, ...holder, n: { $ref: "#/properties/list", items: {} }, plain: { items: {} } })
+    assert.deepEqual(wire.n, { $ref: "#/properties/list", items: {} })
+    assert.deepEqual(wire.plain, { items: {}, type: "array" })
+  }
+
+  // A $id on the root, or one that is not a string, changes no base.
+  const n = { $ref: "#/properties/list", items: {} }
+  const rootId: Tool[] = [{
+    type: "function",
+    function: { name: "root_id", parameters: { $id: "https://example.org/root", type: "object", properties: { list, n } } },
+  }]
+  const rootWire = normalizeGeminiChatTools(rootId)[0]!.function.parameters.properties as Record<string, unknown>
+  assert.deepEqual(rootWire.n, { ...n, type: "array" })
+  assert.deepEqual(geminiProperties({ list, nested: { $id: 5, type: "object" }, n }).n, { ...n, type: "array" })
+})
+
+test("Gemini leaves typeless items alone at the root, beside keywords that decide the type, and outside the positive walk", () => {
+  const typeless = () => ({ items: { type: "string" } })
+
+  // The root is the function's object schema.
+  assertGeminiUnchanged({ items: { type: "string" }, properties: { ok: { type: "string" } } }, "root")
+
+  // An allOf or anyOf arm describes its parent's own value, which may be an object or null.
+  assertGeminiUnchanged({ type: "object", allOf: [{ items: {} }] }, "allOf arm")
+  assertGeminiUnchanged({
+    type: "object",
+    properties: { choice: { anyOf: [{ items: { type: "string" } }, { type: "null" }] } },
+  }, "anyOf arm")
+
+  // Each keyword can admit values that are not arrays, so an added array type could contradict it.
+  const deciding: Array<[string, unknown]> = [
+    ["enum", [["a"], null]],
+    ["const", ["a"]],
+    ["anyOf", [{ type: "array" }, { type: "null" }]],
+    ["oneOf", [{ type: "array" }, { type: "null" }]],
+    ["allOf", [{ maxItems: 2 }]],
+    ["not", { type: "null" }],
+  ]
+  for (const [keyword, value] of deciding) {
+    assertGeminiUnchanged({ type: "object", properties: { node: { ...typeless(), [keyword]: value } } }, keyword)
+  }
+
+  for (const keyword of [
+    "contains",
+    "contentSchema",
+    "else",
+    "if",
+    "not",
+    "oneOf",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+  ]) {
+    const value = keyword === "oneOf" ? [typeless()] : typeless()
+    assertGeminiUnchanged({ type: "object", properties: { node: { [keyword]: value } } }, keyword)
+  }
+
+  for (const keyword of ["$defs", "definitions", "dependencies", "dependentSchemas"]) {
+    assertGeminiUnchanged({ type: "object", [keyword]: { node: typeless() } }, keyword)
+  }
+
+  assertGeminiUnchanged({ type: "object", properties: { pair: { type: "array", items: [typeless(), typeless()] } } }, "tuple")
+
+  // Only a single-schema items is typed. With items: false and minItems: 1 no array is valid, so
+  // the node accepts only values that are not arrays, such as null.
+  assertGeminiUnchanged({ type: "object", properties: { none: { items: false, minItems: 1 } } }, "items false")
+  assertGeminiUnchanged({ type: "object", properties: { pair: { items: [{ type: "string" }] } } }, "tuple items")
+})
+
+test("Gemini sends a declaration unchanged when a reference sits where the positive walk does not reach", () => {
+  // b accepts only what a rejects. Typing a would let b accept 5, which the original rejects.
+  const a = { items: { type: "string" } }
+  assertGeminiUnchanged({ type: "object", properties: { a, b: { not: { $ref: "#/properties/a" } } } }, "not")
+
+  const reference = { $ref: "#/properties/a" }
+  const outside: Array<[string, unknown]> = [
+    ["$defs", { b: reference }],
+    ["contains", reference],
+    ["dependentSchemas", { a: reference }],
+    ["if", reference],
+    ["oneOf", [reference]],
+  ]
+  for (const [keyword, value] of outside) {
+    assertGeminiUnchanged({ type: "object", properties: { a }, [keyword]: value }, keyword)
+  }
+
+  assertGeminiUnchanged({ type: "object", properties: { a, pair: { type: "array", items: [reference] } } }, "tuple")
+
+  // The walk enters only records, so a reference inside any other entry is outside it.
+  assertGeminiUnchanged({ type: "object", properties: { a }, anyOf: [[reference]] }, "array inside anyOf")
+  assertGeminiUnchanged({ type: "object", properties: { a }, patternProperties: { "^x": [reference] } }, "array in a map")
+
+  // Another document may read a from a negated position, so a reference into one keeps the declaration as it is.
+  assertGeminiUnchanged({ type: "object", properties: { a, b: { $ref: "https://example.org/other" } } }, "other document")
+  assertGeminiUnchanged({ type: "object", properties: { a }, anyOf: [[{ $ref: "other.json" }]] }, "other document inside an array")
+})
+
+test("Gemini types a typeless items node in every value position and below arms, but never an arm itself", () => {
+  const typeless = () => ({ items: { type: "string" } })
+  const typed = { items: { type: "string" }, type: "array" }
+  const flags = { items: true }
+
+  // A declaration with a reference takes the walk that only adds types, so both walks are checked.
+  for (const extra of [{}, { list: { type: "array", items: {} }, alias: { $ref: "#/properties/list" } }]) {
+    const label = Object.keys(extra).length === 0 ? "without references" : "with references"
+    const arms = { allOf: [typeless()], anyOf: [typeless(), { type: "null" }] }
+    const parameters = {
+      type: "object",
+      properties: { ...extra, value: typeless(), flags, choice: { anyOf: [{ properties: { v: typeless() } }, { type: "null" }] } },
+      patternProperties: { "^x": typeless() },
+      additionalProperties: typeless(),
+      items: typeless(),
+      additionalItems: typeless(),
+      prefixItems: [typeless()],
+      ...arms,
+    }
+    const tools: Tool[] = [{ type: "function", function: { name: "positions", parameters } }]
+    const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
+
+    assert.deepEqual(wire.properties.value, typed, label)
+    assert.deepEqual(wire.properties.flags, { items: true, type: "array" }, label)
+    assert.deepEqual(wire.properties.choice, { anyOf: [{ properties: { v: typed } }, { type: "null" }] }, label)
+    assert.deepEqual(wire.patternProperties["^x"], typed, label)
+    assert.deepEqual(wire.additionalProperties, typed, label)
+    assert.deepEqual(wire.items, typed, label)
+    assert.deepEqual(wire.additionalItems, typed, label)
+    assert.deepEqual(wire.prefixItems, [typed], label)
+    assert.deepEqual(wire.allOf, arms.allOf, label)
+    assert.deepEqual(wire.anyOf, arms.anyOf, label)
+  }
+
+  // A $dynamicRef or $recursiveRef node keeps its shape, while the rest of its declaration is still
+  // typed. A declaration with references never moves a node, so its object union stays as declared.
+  const union = { type: ["object", "null"], anyOf: [{ properties: { kind: { const: "a" } } }] }
+  const list = { type: "array", items: {} }
+  for (const dynamic of [{ $dynamicRef: "#/properties/list", items: {} }, { $recursiveRef: "#", items: {} }]) {
+    const wire = geminiProperties({ list, d: dynamic, plain: typeless(), union })
+    assert.deepEqual(wire, { list, d: dynamic, plain: typed, union })
+    assert.equal(wire.d, dynamic)
+    assert.equal(wire.union, union)
+  }
+
+  // The array type is copied below an arm, never onto the arm itself.
+  const reference = () => ({ $ref: "#/properties/list", items: {} })
+  const armParameters = {
+    type: "object",
+    properties: { list },
+    allOf: [{ properties: { below: reference() } }],
+    anyOf: [reference(), { type: "null" }],
+  }
+  const armTools: Tool[] = [{ type: "function", function: { name: "arms", parameters: armParameters } }]
+  const armWire = normalizeGeminiChatTools(armTools)[0]!.function.parameters as typeof armParameters
+  assert.deepEqual(armWire.allOf, [{ properties: { below: { ...reference(), type: "array" } } }])
+  assert.equal(armWire.anyOf, armParameters.anyOf)
+})
+
+test("Gemini keeps every reference resolving to the node at the same path when it types a nested declaration", () => {
+  const tags = { type: ["array", "null"], items: { type: "string" } }
+  const parameters = {
+    type: "object",
+    properties: {
+      groups: {
+        type: "array",
+        items: {
+          type: ["object", "null"],
+          properties: {
+            tags,
+            ids: { items: { type: "integer" } },
+            labels: { $ref: "#/properties/groups/items/properties/tags", items: {} },
+          },
+        },
+      },
+      primary: { $ref: "#/properties/groups/items/properties/ids", items: { minimum: 0 } },
+      backup: { $ref: "#/properties/groups/items/properties/labels", description: "Same as labels.", items: {} },
+      matrix: { items: { items: { type: "number" } } },
+      choice: { anyOf: [{ items: { type: "string" } }, { type: "null" }] },
+    },
+  }
+  const original = structuredClone(parameters)
+  const tools: Tool[] = [{ type: "function", function: { name: "nested", parameters } }]
+  const normalized = normalizeGeminiChatTools(tools)
+  const wire = normalized[0]!.function.parameters
+
+  assert.deepEqual(wire, {
+    type: "object",
+    properties: {
+      groups: {
+        type: "array",
+        items: {
+          type: ["object", "null"],
+          properties: {
+            tags,
+            ids: { items: { type: "integer" }, type: "array" },
+            labels: { $ref: "#/properties/groups/items/properties/tags", items: {}, type: ["array", "null"] },
+          },
+        },
+      },
+      primary: { $ref: "#/properties/groups/items/properties/ids", items: { minimum: 0 }, type: "array" },
+      backup: {
+        $ref: "#/properties/groups/items/properties/labels",
+        description: "Same as labels.",
+        items: {},
+        type: ["array", "null"],
+      },
+      matrix: { items: { items: { type: "number" }, type: "array" }, type: "array" },
+      choice: { anyOf: [{ items: { type: "string" } }, { type: "null" }] },
+    },
+  })
+
+  // Every reference keeps its string.
+  const references = (node: unknown, path: string): Array<[string, string]> => {
+    if (typeof node !== "object" || node === null) {
+      return []
+    }
+
+    return Object.entries(node).flatMap(([key, value]) => key === "$ref" && typeof value === "string"
+      ? [[path, value] as [string, string]]
+      : references(value, `${path}/${key}`))
+  }
+
+  const resolve = (root: unknown, pointer: string) => pointer.slice(2).split("/").reduce<unknown>((node, token) => {
+    assert.ok(typeof node === "object" && node !== null && Object.hasOwn(node, token), `${pointer} stops at ${token}`)
+    return (node as Record<string, unknown>)[token]
+  }, root)
+  assert.deepEqual(references(wire, "#"), references(original, "#"))
+
+  // Each reference lands on its original target, changed at most by an array type it lacked.
+  for (const [, pointer] of references(wire, "#")) {
+    const before = resolve(original, pointer) as Record<string, unknown>
+    const after = resolve(wire, pointer) as Record<string, unknown>
+    const { type, ...rest } = after
+    const typed = !Object.hasOwn(before, "type") && (type === "array" || isDeepStrictEqual(type, ["array", "null"]))
+    assert.ok(isDeepStrictEqual(after, before) || (typed && isDeepStrictEqual(rest, before)), pointer)
+  }
+
+  assert.deepEqual(parameters, original)
+  assert.equal(normalizeGeminiChatTools(normalized), normalized)
 })
 
 test("Gemini handles vacuous anyOf on adapted arrays and leaves declined or non-vacuous anyOf unchanged", () => {
