@@ -201,35 +201,10 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
         max_non_streaming_output_tokens: 12
       },
     }
+    const { withRecordedTransport } = await import("../../src/lib/request-trace")
     const requests: Array<{ path: string; body: Record<string, unknown> }> = []
     let reportedModel = id
-    const upstream = createServer(async (request, response) => {
-      let raw = ""
-      for await (const chunk of request) {
-        raw += chunk
-      }
-
-      requests.push({
-        path: request.url ?? "/",
-        body: raw ? JSON.parse(raw) as Record<string, unknown> : {}
-      })
-      response.setHeader("content-type", "application/json")
-      response.end(JSON.stringify({
-        id: "msg_probe",
-        type: "message",
-        role: "assistant",
-        model: reportedModel,
-        content: [{ type: "text", text: "OK" }],
-        stop_reason: "end_turn",
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 1 },
-      }))
-    })
-
-    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
-    const address = upstream.address()
-    assert.ok(address && typeof address === "object")
-    const config = { ...configFor(`http://127.0.0.1:${address.port}`), claudeUpstreamApi }
+    const config = { ...configFor("https://fixture.invalid"), claudeUpstreamApi }
     config.modelCatalog = { baseUrl: config.copilotBaseUrl, models: new Map([[id, model]]) }
 
     const lines: string[] = []
@@ -238,7 +213,22 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
     })
     const options = { maxTokens: 64, timeoutMs: 1000, totalTimeoutMs: 2000, effort: "high" as const }
 
-    try {
+    await withRecordedTransport({
+      fetch: async (request) => {
+        requests.push({ path: request.path, body: JSON.parse(request.body!) })
+        return Response.json({
+          id: "msg_probe",
+          type: "message",
+          role: "assistant",
+          model: reportedModel,
+          content: [{ type: "text", text: "OK" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        })
+      },
+      refresh: async () => assert.fail("Unexpected refresh"),
+    }, async () => {
       assert.equal(await probeModels(config, [[id, model]], options), 0, lines.join("\n"))
       // max_tokens is the smallest of the requested 64 and the model's caps:
       // 32 for output and 12 for a non-streaming reply.
@@ -265,15 +255,15 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
       assert.equal(requests.length, 1)
       assert.match(lines.join("\n"), /SKIPPED.*Unsupported effort/)
 
+      lines.length = 0
       reportedModel = "claude-other-model"
       assert.equal(await probeModels(config, [[id, model]], { ...options, maxTokens: 8 }), 2)
+      assert.match(lines.join("\n"), /FAIL.*Model mismatch/)
+      assert.equal(requests.length, 2)
+      assert.equal(requests[1]?.path, "/v1/messages")
       assert.equal(requests[1]?.body.max_tokens, 8)
       assert.equal(requests[1]?.body.model, id)
-      assert.match(lines.join("\n"), /FAIL.*Model mismatch/)
-    } finally {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    }
+    })
   })
 }
 

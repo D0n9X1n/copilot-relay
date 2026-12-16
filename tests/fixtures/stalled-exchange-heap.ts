@@ -24,7 +24,6 @@ const { createServer } = await import("../../src/server")
 const { withTraceObserver } = await import("../../src/lib/request-trace")
 const { runtimeState } = await import("../../src/lib/state")
 const { flushLogs } = await import("../../src/lib/log")
-const { createUpstreamDeadline } = await import("../../src/lib/deadline")
 const { getUpstreamDispatcher } = await import("../../src/lib/upstream-dispatcher")
 
 const gc = (globalThis as { gc?: () => void }).gc
@@ -36,13 +35,14 @@ const model = "gpt-6-astra"
 
 // The token exchange sends its headers and a partial body, then stalls; the response is kept open.
 let stalledExchange: ServerResponse | undefined
-const exchangeStarted = Promise.withResolvers<void>()
+const deadline = new AbortController()
 const github = await startFakeGitHub((url, _request, response) => {
   if (url.href === "https://api.github.com/copilot_internal/v2/token") {
     response.writeHead(200, { "content-type": "application/json" })
     response.write("{\"token\":")
     stalledExchange = response
-    exchangeStarted.resolve()
+    // Expiring before the mock 401 would leave no pending exchange to test.
+    deadline.abort(new DOMException("The operation timed out.", "TimeoutError"))
     return
   }
 
@@ -88,8 +88,6 @@ runtimeState.modelRouting = { models: [model] }
 runtimeState.upstreamBaseUrl = copilotBaseUrl
 const app = createServer(config)
 
-// The request is admitted with a 250 ms deadline of its own, shorter than the exchange's bound.
-const deadline = createUpstreamDeadline(250)
 const send = async (): Promise<{ status: number; reference: WeakRef<object> }> => {
   let trace: { finished: Promise<void> } | undefined
   const response = await withTraceObserver((observed) => {
@@ -110,9 +108,16 @@ const send = async (): Promise<{ status: number; reference: WeakRef<object> }> =
   return { status: response.status, reference }
 }
 
+const setupTimeout = setTimeout(() => {
+  if (!stalledExchange) {
+    throw new Error("The token exchange did not start within 10 seconds")
+  }
+}, 10_000)
 const { status, reference } = await send()
-deadline.dispose()
-await exchangeStarted.promise
+clearTimeout(setupTimeout)
+if (!stalledExchange) {
+  throw new Error(`The request ended with HTTP ${status} before the token exchange started`)
+}
 
 // Copilot's keep-alive sockets were opened inside the request; the GitHub response stays open. A
 // socket's close reaches the client later on Windows, so wait for it, then collect until the trace
@@ -128,11 +133,11 @@ do {
 
 process.stdout.write(`${JSON.stringify({
   status,
-  exchangeStillOpen: stalledExchange !== undefined && !stalledExchange.writableEnded,
+  exchangeStillOpen: !stalledExchange.destroyed && !stalledExchange.writableEnded,
   finishedTraceReachable: reference.deref() !== undefined,
 })}\n`)
 
-stalledExchange?.end()
+stalledExchange.end()
 await getUpstreamDispatcher().close().catch(() => {})
 copilot.close()
 await github.close()
