@@ -2,6 +2,7 @@
 import {
   isClaudeModelId,
   normalizeClaudeModelId,
+  normalizeCopilotModelId,
   routeModelId,
 } from "~/lib/models"
 import type {
@@ -16,7 +17,7 @@ import type {
 import type { CopilotEndpoint } from "~/copilot/endpoint"
 
 import {
-  type ClaudeAssistantContentBlock,
+  type ClaudeAssistantHistoryBlock,
   type ClaudeAssistantMessage,
   type ClaudeMessage,
   type ClaudeMessagesPayload,
@@ -71,6 +72,7 @@ export function translateToOpenAI(
   const messages = translateClaudeMessagesToOpenAI(payload.messages, payload.system, mapper, {
     forwardBreakpoints: chat,
     useClaudeReminders: chat && !options.responsesFallback && isClaudeModelId(model),
+    omitThinking: chat && normalizeCopilotModelId(model).toLowerCase() === "claude-opus-5.5",
   })
 
   const outputSchema = requestedOutputSchema(payload)
@@ -266,12 +268,19 @@ const holdsOnlyToolChanges = (content: string | Array<ClaudeSystemContentBlock>)
 // encoding intact; on other Chat paths, retain the latest distinct marked messages.
 const maxChatBreakpoints = 4
 
+interface HistoryOptions {
+  forwardBreakpoints: boolean
+  useClaudeReminders: boolean
+  omitThinking: boolean
+}
+
 function translateClaudeMessagesToOpenAI(
   claudeMessages: Array<ClaudeMessage>,
   system: string | Array<ClaudeTextBlock> | undefined,
   toolNameMapper: ClaudeToolNameMapper,
-  { forwardBreakpoints, useClaudeReminders }: { forwardBreakpoints: boolean; useClaudeReminders: boolean },
+  options: HistoryOptions,
 ): Array<Message> {
+  const { forwardBreakpoints, useClaudeReminders } = options
   const translated = handleSystemPrompt(system)
 
   // System blocks join into one message, so a breakpoint on any block marks the end of
@@ -282,7 +291,7 @@ function translateClaudeMessagesToOpenAI(
 
   for (const message of claudeMessages) {
     const start = translated.length
-    translated.push(...translateClaudeMessage(message, toolNameMapper, useClaudeReminders))
+    translated.push(...translateClaudeMessage(message, toolNameMapper, options))
 
     if (forwardBreakpoints) {
       markMessageBreakpoints(message, translated, start)
@@ -338,13 +347,13 @@ function markMessageBreakpoints(message: ClaudeMessage, translated: Array<Messag
 function translateClaudeMessage(
   message: ClaudeMessage,
   toolNameMapper: ClaudeToolNameMapper,
-  claudeChatRoute: boolean,
+  { useClaudeReminders, omitThinking }: HistoryOptions,
 ): Array<Message> {
   switch (message.role) {
     case "user":
       return handleUserMessage(message)
     case "assistant":
-      return handleAssistantMessage(message, toolNameMapper)
+      return handleAssistantMessage(message, toolNameMapper, omitThinking)
     case "system": {
       // An empty control message carries only effort, which getClaudeTurnEffort reads. A message
       // that holds only tool changes adds nothing either: its tools travel in tools[].
@@ -362,7 +371,7 @@ function translateClaudeMessage(
         return []
       }
 
-      return claudeChatRoute ? toSystemReminder(content) : handleSystemPrompt(content)
+      return useClaudeReminders ? toSystemReminder(content) : handleSystemPrompt(content)
     }
     default:
       throw invalidMessage("Unsupported message role.")
@@ -462,6 +471,7 @@ function handleUserMessage(message: ClaudeUserMessage): Array<Message> {
 function handleAssistantMessage(
   message: ClaudeAssistantMessage,
   toolNameMapper: ClaudeToolNameMapper,
+  omitThinking: boolean,
 ): Array<Message> {
   if (!Array.isArray(message.content)) {
     return [{ role: "assistant", content: mapContent(message.content) }]
@@ -470,36 +480,37 @@ function handleAssistantMessage(
   const toolUseBlocks = message.content.filter(
     (block): block is ClaudeToolUseBlock => block.type === "tool_use",
   )
-  const textBlocks = message.content.filter(
-    (block): block is ClaudeTextBlock => block.type === "text",
+  // Opus Chat has no typed thinking history. Do not turn it into assistant speech
+  // or a prefill. Other targets retain their existing cache prefix.
+  const visibleOnly = omitThinking && message.content.some((block) =>
+    block.type === "thinking" || block.type === "redacted_thinking",
   )
-  const thinkingBlocks = message.content.filter(
-    (block): block is ClaudeThinkingBlock => block.type === "thinking",
-  )
+  if (!toolUseBlocks.length && !visibleOnly) {
+    return [{ role: "assistant", content: mapContent(message.content) }]
+  }
 
-  const allTextContent = [
+  const textBlocks = message.content.filter((block) => block.type === "text")
+  const thinkingBlocks = visibleOnly ? [] : message.content.filter((block) => block.type === "thinking")
+  const content = [
     ...textBlocks.map((block) => block.text),
     ...thinkingBlocks.map((block) => block.thinking),
   ].join("\n\n")
+  if (!toolUseBlocks.length) {
+    return content.trim() ? [{ role: "assistant", content }] : []
+  }
 
-  // Assistant tool_use blocks bridge to OpenAI tool_calls; plain text and
-  // thinking content stay on the assistant message as context for those calls.
-  return toolUseBlocks.length > 0
-    ? [
-        {
-          role: "assistant",
-          content: allTextContent || null,
-          tool_calls: toolUseBlocks.map((toolUse) => ({
-            id: toolUse.id,
-            type: "function",
-            function: {
-              name: toolNameMapper.toOpenAI(toolUse.name),
-              arguments: JSON.stringify(toolUse.input),
-            },
-          })),
-        },
-      ]
-    : [{ role: "assistant", content: mapContent(message.content) }]
+  return [{
+    role: "assistant",
+    content: visibleOnly && !content.trim() ? null : content || null,
+    tool_calls: toolUseBlocks.map((toolUse) => ({
+      id: toolUse.id,
+      type: "function",
+      function: {
+        name: toolNameMapper.toOpenAI(toolUse.name),
+        arguments: JSON.stringify(toolUse.input),
+      },
+    })),
+  }]
 }
 
 const continuePrefillPrompt =
@@ -550,7 +561,7 @@ const normalizeFinalAssistantPrefill = (
 function mapContent(
   content:
     | string
-    | Array<ClaudeUserContentBlock | ClaudeAssistantContentBlock>,
+    | Array<ClaudeUserContentBlock | ClaudeAssistantHistoryBlock>,
 ): string | Array<ContentPart> | null {
   if (typeof content === "string") {
     return content

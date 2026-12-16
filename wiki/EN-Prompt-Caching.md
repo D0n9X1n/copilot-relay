@@ -118,9 +118,9 @@ explains.
 A cache hit needs the start of a request to match, byte for byte, what an earlier
 request sent. These keep it stable on the relay's side:
 
-- Assistant `thinking` stays in the upstream history. Claude Code replays it, and
-  stripping it before forwarding would rewrite the prefix and invalidate the cache;
-  see "Assistant `thinking` stays in upstream history" in
+- `claude-opus-5.5` on `/chat/completions` omits replayed thinking rather than
+  treating it as assistant speech. This can reduce cache hits. For other routes
+  and the measured trade-off, see "Assistant thinking in replayed history" in
   [Internals](EN-Internals.md).
 - On `/chat/completions`, for a Claude model that cannot fall back, a reminder stays
   a user turn in its original position rather than becoming a new system message on

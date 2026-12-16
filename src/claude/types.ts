@@ -107,6 +107,8 @@ export type ClaudeAssistantContentBlock =
   | ClaudeWebSearchResultBlock
   | ClaudeThinkingBlock
 
+export type ClaudeAssistantHistoryBlock = ClaudeAssistantContentBlock | { type: "redacted_thinking"; data: string }
+
 export interface ClaudeUserMessage {
   role: "user"
   content: string | Array<ClaudeUserContentBlock>
@@ -114,7 +116,7 @@ export interface ClaudeUserMessage {
 
 export interface ClaudeAssistantMessage {
   role: "assistant"
-  content: string | Array<ClaudeAssistantContentBlock>
+  content: string | Array<ClaudeAssistantHistoryBlock>
 }
 
 // A mid-conversation tool change. A tool_definition carries a whole tool and needs no entry in

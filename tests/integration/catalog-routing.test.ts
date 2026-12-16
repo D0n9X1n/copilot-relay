@@ -853,6 +853,52 @@ for (const mode of [undefined, "chat-completions", "auto"] as const) {
   }
 }
 
+test("Opus Chat keeps the tool pair without replaying thinking and returns a streamed refusal once", async () => {
+  const id = "claude-opus-5.5"
+  const config = configFor(id, { supportedEndpoints: ["/chat/completions", "/responses"] })
+  const seen: RecordedRequest[] = []
+  runtimeState.modelRouting = { models: [id] }
+
+  await withRecordedTransport({
+    fetch: async (request) => {
+      seen.push(request)
+      return sse([{
+        id: "chat_refused",
+        model: id,
+        choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }],
+      }], true)
+    },
+    refresh: async () => assert.fail("unexpected refresh"),
+  }, async () => {
+    const response = await post(config, {
+      stream: true,
+      messages: [
+        { role: "user", content: "Look up the color." },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "private" },
+            { type: "tool_use", id: "t1", name: "Lookup", input: { key: "color" } },
+          ],
+        },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "blue" }] },
+      ],
+    })
+
+    assert.equal(response.status, 200)
+    assert.equal((await response.text()).match(/"stop_reason":"refusal"/g)?.length, 1)
+  })
+
+  assert.deepEqual(seen.map((request) => request.path), ["/chat/completions"])
+  const { messages } = JSON.parse(seen[0]!.body!)
+  assert.deepEqual(messages[1], {
+    role: "assistant",
+    content: null,
+    tool_calls: [{ id: "t1", type: "function", function: { name: "Lookup", arguments: '{"key":"color"}' } }],
+  })
+  assert.deepEqual(messages[2], { role: "tool", tool_call_id: "t1", content: "blue" })
+})
+
 for (const outcome of ["http-400", "refusal", "partial-stream"]) {
   test(`${outcome} never triggers protocol fallback`, async () => {
     const id = "future-chat-model"

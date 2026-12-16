@@ -946,17 +946,16 @@ Claude Code 发来的那个标识符会原样出现在同一个请求的 `user` 
 稳定 key，同时测量真实工作负载：本次单账号、`low` effort 的短测试不代表 `max`、
 并发、缓存过期后或接近 1M 上限时的表现。
 
-### assistant 的 `thinking` 保留在上游历史里
+### 回放历史中的 assistant 思考块
 
-缓存命中依赖前缀在多个回合之间逐字节稳定。Claude Code 会在 assistant 历史里回放
-`thinking` block，中继把它们作为上游 assistant 内容转发出去。
+`claude-opus-5.5` 走 `/chat/completions` 时，`handleAssistantMessage` 保留可见文本和工具调用，
+不转发 `thinking` 或 `redacted_thinking` 块。否则，先前的推理会变成普通的 assistant 发言或预填文本。
+若没有可见文本，有工具调用时发送 `content: null`，没有工具调用时省略该回合。
+本地 token 估算遵循同一规则。这不改变中继报告拒答的方式，也不能说明拒答的原因。
 
-在转发前剥掉 `thinking` 会重写这段前缀，从而**让缓存失效**。在一个超过缓存阈值的
-8 回合会话上实测：转发 `thinking` 时命中率约 99%（每回合 130 个全价 token）；剥掉之
-后掉到约 88%、约 1066 个全价 token。
-
-所以 `thinking` 是被**刻意**保留在上游历史里的。它是让前缀保持稳定的一部分，不是可
-以顺手削掉的开销。翻译路径保留的是扁平化 assistant 内容，不是 provider 签名原生 block。
+原生 Messages 保留签名块。其他翻译目标仍把思考文本并入 assistant 内容，以便复用缓存。
+改变前缀可能降低缓存命中率：在一次超过缓存阈值的 8 回合试验中，保留思考文本时命中率约为
+99%（每回合 130 个全价 token），去掉时约为 88%（1,066 个）。该试验不能预测具体会话的成本。
 
 ### Opus 5.5 匹配缓存试验（2026-09-30）
 
