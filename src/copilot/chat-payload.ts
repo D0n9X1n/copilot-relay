@@ -13,7 +13,7 @@ export type ChatCompletionsRequestPayload = ChatCompletionsPayload & {
 
 export function buildChatRequestPayload(payload: ChatCompletionsPayload): ChatCompletionsRequestPayload {
   const result: ChatCompletionsRequestPayload = { ...payload, user: sanitizeUserIdentifier(payload.user) }
-  if (payload.model === "gemini-4-neon" && payload.tools) {
+  if ((payload.model === "gemini-4-neon" || payload.model === "gemini-4-carbon") && payload.tools) {
     result.tools = normalizeGeminiChatTools(payload.tools)
   }
 
