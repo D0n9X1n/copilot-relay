@@ -1,3 +1,4 @@
+import { hasId, isNullableType, isRecord, referencedArrayType, referenceValues, resolveLocalPointer } from "./schema-pointer"
 import type { Tool } from "./types"
 
 const schemaMapKeywords = new Set([
@@ -57,12 +58,7 @@ const geminiSchemaArmKeywords = new Set([
 // Each can admit values that are not arrays, so an added array type could leave no valid value.
 const geminiTypeDecidingKeywords = ["enum", "const", "anyOf", "oneOf", "allOf", "not"]
 
-const schemaReferenceKeywords = ["$ref", "$dynamicRef", "$recursiveRef"] as const
-
 const lookaroundPrefixes = ["(?=", "(?!", "(?<=", "(?<!"]
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 function hasUnsupportedPatternFeatures(pattern: string): boolean {
   let inCharacterClass = false
@@ -187,11 +183,6 @@ function mapGeminiSchemaChildren(
   })
 }
 
-const referenceValues = (schema: Schema): string[] => schemaReferenceKeywords.flatMap((key) => {
-  const reference = schema[key]
-  return Object.hasOwn(schema, key) && typeof reference === "string" ? [reference] : []
-})
-
 function hasNestedSchemaReference(value: unknown): boolean {
   if (Array.isArray(value)) {
     return value.some(hasNestedSchemaReference)
@@ -248,9 +239,6 @@ export function normalizeResponsesToolSchema(
     return value
   })
 }
-
-const isNullableType = (type: unknown, name: string): boolean =>
-  Array.isArray(type) && type.length === 2 && type.includes(name) && type.includes("null")
 
 const isVacuousAnyOf = (value: unknown): boolean =>
   Array.isArray(value)
@@ -345,10 +333,9 @@ function geminiObjectUnion(schema: Schema): Schema {
   return { ...annotations, anyOf: alternatives }
 }
 
-// Copilot rejects these models' declarations when a node has items but no type. Adding "array"
-// narrows a typeless node, which also admitted values that are not arrays. The change moves no
-// node, so every reference still resolves to the same place.
-function geminiArrayItems(schema: Schema): Schema {
+const arrayConstraints = new Set(["prefixItems", "additionalItems", "minItems", "maxItems", "uniqueItems"])
+
+function geminiArrayItems(schema: Schema, keepPath = false): Schema {
   const { items } = schema
   if (
     !Object.hasOwn(schema, "items")
@@ -360,7 +347,23 @@ function geminiArrayItems(schema: Schema): Schema {
     return schema
   }
 
-  return { ...schema, type: "array" }
+  // Gemini rejects boolean items here. An empty schema accepts the same elements as true.
+  const branch: Schema = { type: "array", items: items === true ? {} : items }
+  if (keepPath) {
+    return { ...schema, ...branch }
+  }
+
+  // Only arrays evaluate items. Keep prefixItems beside it so tuple positions do not shift.
+  const outer = mapRecord(schema, (key, value) => {
+    if (arrayConstraints.has(key)) {
+      branch[key] = value
+      return removed
+    }
+
+    return key === "items" ? removed : value
+  })
+
+  return { ...outer, anyOf: [branch, { type: ["object", "string", "number", "boolean", "null"] }] }
 }
 
 function normalizeGeminiNode(schema: Schema): Schema {
@@ -377,72 +380,9 @@ function normalizeGeminiNode(schema: Schema): Schema {
   return geminiObjectUnion(children)
 }
 
-function typeGeminiArrays(schema: Schema): Schema {
-  return mapGeminiSchemaChildren(schema, (node) => typeGeminiArrays(geminiArrayItems(node)), typeGeminiArrays)
-}
-
-const arrayIndexToken = /^(0|[1-9][0-9]*)$/
-
-// Resolves a local JSON Pointer reference (RFC 6901) within the declaration. Anything else, such as
-// an anchor, a malformed escape or a key that is not there, resolves to nothing.
-function resolveLocalPointer(root: Schema, reference: string): unknown {
-  let pointer: string
-  try {
-    pointer = decodeURIComponent(reference)
-  } catch {
-    return undefined
-  }
-
-  if (pointer === "#") {
-    return root
-  }
-
-  if (!pointer.startsWith("#/")) {
-    return undefined
-  }
-
-  let node: unknown = root
-  for (const token of pointer.slice(2).split("/")) {
-    if (/~(?![01])/.test(token)) {
-      return undefined
-    }
-
-    const key = token.replaceAll("~1", "/").replaceAll("~0", "~")
-    if (Array.isArray(node) && arrayIndexToken.test(key) && Number(key) < node.length) {
-      node = node[Number(key)]
-    } else if (isRecord(node) && Object.hasOwn(node, key)) {
-      node = node[key]
-    } else {
-      return undefined
-    }
-  }
-
-  return node
-}
-
-const isArrayType = (type: unknown): boolean => type === "array" || isNullableType(type, "array")
-
-// A $ref is ANDed with the node that holds it, so a node accepts only what every node along its
-// chain of $ref pointers accepts, and the first own type along the chain holds for it too.
-function referencedArrayType(root: Schema, schema: Schema): unknown {
-  const seen = new Set<unknown>([schema])
-  let node = schema
-  while (!Object.hasOwn(node, "type")) {
-    const reference = node.$ref
-    if (!Object.hasOwn(node, "$ref") || typeof reference !== "string" || referenceValues(node).length !== 1) {
-      return undefined
-    }
-
-    const target = resolveLocalPointer(root, reference)
-    if (!isRecord(target) || seen.has(target)) {
-      return undefined
-    }
-
-    seen.add(target)
-    node = target
-  }
-
-  return isArrayType(node.type) ? node.type : undefined
+function typeGeminiArrays(schema: Schema, pinned: Set<unknown> | undefined): Schema {
+  const visit = (node: Schema): Schema => typeGeminiArrays(node, pinned)
+  return mapGeminiSchemaChildren(schema, (node) => visit(geminiArrayItems(node, !pinned || pinned.has(node))), visit)
 }
 
 // Copilot does not resolve references for these models, so a node's own type decides what the
@@ -464,15 +404,6 @@ function geminiReferencedArrayType(schema: Schema, root: Schema): Schema {
 function copyGeminiReferencedTypes(schema: Schema, root: Schema): Schema {
   const visitArm = (node: Schema): Schema => copyGeminiReferencedTypes(node, root)
   return mapGeminiSchemaChildren(schema, (node) => visitArm(geminiReferencedArrayType(node, root)), visitArm)
-}
-
-// Literal data counts too, so the check errs toward leaving reference nodes as they are.
-function hasId(value: unknown): boolean {
-  if (Array.isArray(value)) {
-    return value.some(hasId)
-  }
-
-  return isRecord(value) && ((Object.hasOwn(value, "$id") && typeof value.$id === "string") || Object.values(value).some(hasId))
 }
 
 // A reference the walk does not enter, or one into another document, could read a node from a
@@ -511,19 +442,30 @@ function normalizeGeminiToolSchema(schema: Schema): Schema {
     return normalizeGeminiNode(schema)
   }
 
-  // A rewrite that moves a node could break a reference, so a declaration with references only gets
-  // types added, and none when a reference sits where the walk cannot follow it.
   if (hasReferenceOutsideGeminiWalk(schema)) {
     return schema
   }
 
-  // Reference nodes read their targets after the other nodes are typed. A $id below the root gives
-  // the pointers inside it another base, so they are not resolved.
-  const typed = typeGeminiArrays(schema)
-  if (Object.values(typed).some(hasId)) {
-    return typed
+  // A nested $id changes the base for local pointers. Keep the in-place form in that case.
+  if (Object.values(schema).some(hasId)) {
+    return typeGeminiArrays(schema, undefined)
   }
 
+  // Pin the full path, not just the target: a pointer may pass through an items keyword.
+  let pinned: Set<unknown> | undefined = new Set()
+  const inspect = (node: Schema): Schema => {
+    const refs = referenceValues(node)
+    if (refs.length && (refs.length !== 1 || typeof node.$ref !== "string"
+      || resolveLocalPointer(schema, node.$ref, pinned) === undefined)) {
+      pinned = undefined
+      return node
+    }
+
+    return pinned ? mapGeminiSchemaChildren(node, inspect, inspect) : node
+  }
+
+  inspect(schema)
+  const typed = typeGeminiArrays(schema, pinned)
   return copyGeminiReferencedTypes(typed, typed)
 }
 
