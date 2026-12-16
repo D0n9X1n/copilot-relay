@@ -310,7 +310,7 @@ test("Gemini types a node that has items but no type, and copies the array type 
   })
   assert.deepEqual(second({ $ref: "#/properties/fir%73t", items: true }), {
     $ref: "#/properties/fir%73t",
-    items: true,
+    items: {},
     type: ["array", "null"],
   })
   assert.deepEqual(second({ description: "Synthetic test.", items: {} }), {

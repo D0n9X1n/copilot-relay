@@ -211,7 +211,8 @@ for (const model of geminiChatModels) {
     const first = { type: ["array", "null"], items: { type: "string" } }
     const second = { $ref: "#/properties/first", description: "Synthetic test.", items: {} }
     const third = { items: { type: "string" } }
-    const input_schema = { type: "object", properties: { first, second, third } }
+    const fourth = { $ref: "#/properties/second", items: true }
+    const input_schema = { type: "object", properties: { first, second, third, fourth } }
     const seen: RecordedRequest[] = []
     await withRecordedTransport({
       fetch: async (request) => {
@@ -229,6 +230,7 @@ for (const model of geminiChatModels) {
         { type: "array", items: { type: "string" } },
         { type: ["object", "string", "number", "boolean", "null"] },
       ] },
+      fourth: { ...fourth, items: {}, type: ["array", "null"] },
     })
   })
 }

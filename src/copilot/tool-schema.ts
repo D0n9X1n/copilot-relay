@@ -398,7 +398,7 @@ function geminiReferencedArrayType(schema: Schema, root: Schema): Schema {
     return schema
   }
 
-  return { ...schema, type: Array.isArray(type) ? [...type] : type }
+  return { ...schema, items: schema.items === true ? {} : schema.items, type: Array.isArray(type) ? [...type] : type }
 }
 
 function copyGeminiReferencedTypes(schema: Schema, root: Schema): Schema {
