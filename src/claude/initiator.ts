@@ -27,6 +27,9 @@ const personDeliveries = [
   "Messages arrived in the bound thread while you were working:",
 ]
 
+// Claude Code's notice after a refused reply. It also tells how often a conversation was refused.
+export const safetyClassifierNotice = "Your response above was stopped by a safety classifier"
+
 // Texts that start a request without the person: the summary that resumes a session after
 // compaction, recovery and retry nudges, and messages from sources other than the person.
 const claudeCodeTriggers = [
@@ -39,7 +42,7 @@ const claudeCodeTriggers = [
   "[projects-reply-gate]",
   "Output token limit hit",
   "Your response above was cut off mid-stream",
-  "Your response above was stopped by a safety classifier",
+  safetyClassifierNotice,
   "Activity in the bound conversation",
   "Another Claude session sent a message",
   "Your background observer",

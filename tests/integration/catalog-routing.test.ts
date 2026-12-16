@@ -7,7 +7,7 @@ import test from "node:test"
 import type { ClaudeMessagesPayload } from "../../src/claude/types"
 import type { CopilotModel } from "../../src/copilot/models"
 import type { ProxyConfig } from "../../src/lib/config"
-import type { RecordedRequest } from "../../src/lib/request-trace"
+import type { RecordedRequest, RequestTrace } from "../../src/lib/request-trace"
 
 // src/ resolves its paths from the home directory at import time, so redirect it before importing.
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-catalog-routing-"))
@@ -20,7 +20,7 @@ const { createServer } = await import("../../src/server")
 const { createChatCompletions } = await import("../../src/copilot/chat")
 const { validateUpstream } = await import("../../src/lib/preflight")
 const { runtimeState } = await import("../../src/lib/state")
-const { withRecordedTransport } = await import("../../src/lib/request-trace")
+const { withRecordedTransport, withTraceObserver } = await import("../../src/lib/request-trace")
 const { flushLogs, log } = await import("../../src/lib/log")
 
 const { flushCaptures } = await import("../../src/lib/request-trace")
@@ -857,6 +857,7 @@ test("Opus Chat keeps the tool pair without replaying thinking and returns a str
   const id = "claude-opus-5.5"
   const config = configFor(id, { supportedEndpoints: ["/chat/completions", "/responses"] })
   const seen: RecordedRequest[] = []
+  let trace: RequestTrace | undefined
   runtimeState.modelRouting = { models: [id] }
 
   await withRecordedTransport({
@@ -870,7 +871,9 @@ test("Opus Chat keeps the tool pair without replaying thinking and returns a str
     },
     refresh: async () => assert.fail("unexpected refresh"),
   }, async () => {
-    const response = await post(config, {
+    const response = await withTraceObserver((value) => {
+      trace = value
+    }, () => post(config, {
       stream: true,
       messages: [
         { role: "user", content: "Look up the color." },
@@ -883,7 +886,7 @@ test("Opus Chat keeps the tool pair without replaying thinking and returns a str
         },
         { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "blue" }] },
       ],
-    })
+    }))
 
     assert.equal(response.status, 200)
     assert.equal((await response.text()).match(/"stop_reason":"refusal"/g)?.length, 1)
@@ -897,6 +900,53 @@ test("Opus Chat keeps the tool pair without replaying thinking and returns a str
     tool_calls: [{ id: "t1", type: "function", function: { name: "Lookup", arguments: '{"key":"color"}' } }],
   })
   assert.deepEqual(messages[2], { role: "tool", tool_call_id: "t1", content: "blue" })
+
+  // The error entry says what the route sent and what came back, so the refusal can be read later.
+  await trace!.finished
+  await flushLogs()
+  const refusals = (await readLogs()).split("\n").filter((line) => line.includes(`request_id=${trace!.requestId} request refused`))
+  assert.equal(refusals.length, 1)
+  assert.match(refusals[0]!, / error request_id=\S+ request refused path=\/v1\/messages upstream_path=\/chat\/completions .* finish_reason=content_filter refusal_category=unreported .*reasoning_signature=absent thinking_history=1 thinking_unsigned=1 thinking_replay=omitted thinking_replay_chars=0 assistant_text_chars=0 prior_refusals=0$/)
+})
+
+test("malformed earlier thinking fails neither an Opus Chat request nor its diagnostics", async () => {
+  const id = "claude-opus-5.5"
+  const config = configFor(id, { supportedEndpoints: ["/chat/completions"] })
+  let trace: RequestTrace | undefined
+  runtimeState.modelRouting = { models: [id] }
+
+  await withRecordedTransport({
+    fetch: async () => sse([{ id: "chat_ok", model: id, choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] }], true),
+    refresh: async () => assert.fail("unexpected refresh"),
+  }, async () => {
+    const response = await withTraceObserver((value) => {
+      trace = value
+    }, () => post(config, {
+      stream: true,
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: [{ type: "thinking", thinking: null, signature: 5 }, { type: "text", text: "Hello" }] },
+        { role: "user", content: "Again" },
+      ] as unknown as ClaudeMessagesPayload["messages"],
+    }))
+
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), /"text":"OK"/)
+  })
+
+  await trace!.finished
+  assert.deepEqual(trace!.manifest.diagnostics, {
+    exchange: 1,
+    reasoning_chars: 0,
+    text_chars: 2,
+    reasoning_signature: "absent",
+    thinking_history: 1,
+    thinking_unsigned: 1,
+    thinking_replay: "omitted",
+    thinking_replay_chars: 0,
+    assistant_text_chars: 5,
+    prior_refusals: 0,
+  })
 })
 
 for (const outcome of ["http-400", "refusal", "partial-stream"]) {

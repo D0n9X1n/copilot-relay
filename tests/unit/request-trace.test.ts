@@ -14,8 +14,8 @@ const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-capture-"))
 Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
-const { RequestTrace, withRequestTrace, withTraceObserver, recordedFetch, recordedRefresh, cleanupCaptures, flushCaptures } = await import("../../src/lib/request-trace")
-const { flushLogs, log } = await import("../../src/lib/log")
+const { RequestTrace, withRequestTrace, withTraceObserver, recordedFetch, recordedRefresh, cleanupCaptures, flushCaptures, markDiscardedResponse } = await import("../../src/lib/request-trace")
+const { flushLogs, log, setLogLevel } = await import("../../src/lib/log")
 const { paths, formatLogDate } = await import("../../src/lib/paths")
 
 const config = { host: "127.0.0.1", port: 0, copilotBaseUrl: "https://fixture.invalid", copilotToken: "PRIVATE_CREDENTIAL", upstreamTimeoutMs: 1000, vsCodeVersion: "test" }
@@ -973,4 +973,293 @@ test("an interrupted success deletion never publishes a complete partial recordi
   assert.notEqual(manifest.captureState, "complete")
   const { replayCapture } = await import("../../src/replay")
   assert.equal((await replayCapture(trace.requestId)).verdict, "INCOMPLETE")
+})
+
+const eventStream = (events: Array<unknown>): Response => new Response(
+  events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+  { headers: { "content-type": "text/event-stream" } },
+)
+
+// One upstream pass of the current trace, read to the end.
+const upstreamReply = async (path: string, upstreamRequestId: string, reply: Response): Promise<void> => {
+  const response = await recordedFetch({ path, method: "POST", body: "{}", headers: {}, upstreamRequestId }, async () => reply)
+  await response.text()
+}
+
+// A request's refusal entries, without the leading timestamp.
+const refusalLines = async (requestId: string): Promise<Array<string>> => {
+  await flushLogs()
+  return (await readLogs())
+    .split("\n")
+    .filter((line) => line.includes(`request_id=${requestId} request refused`))
+    .map((line) => line.slice(line.indexOf(" ") + 1))
+}
+
+const settle = async (trace: Awaited<ReturnType<typeof RequestTrace.create>>, response: Response): Promise<void> => {
+  trace.handlerSettled()
+  await trace.captureResponse(response).text()
+  await trace.finished
+}
+
+const messagesRequest = (path = "/v1/messages"): Request => new Request(`http://localhost${path}`, { method: "POST" })
+
+test("a refused request logs one error line and keeps its diagnostics, never its content", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000201", messagesRequest(), config, {}, true)
+  trace.recordRequestShape({
+    thinking_history: 2,
+    thinking_unsigned: 2,
+    thinking_replay: "text",
+    thinking_replay_chars: 14,
+    assistant_text_chars: 5,
+    prior_refusals: 1,
+  })
+
+  await withRequestTrace(trace, () => upstreamReply("/chat/completions", "refused-chat", eventStream([
+    { id: "chat_refusal", model: "claude-opus-5.5", choices: [{ index: 0, delta: { role: "assistant", reasoning_text: "PRIVATE_REASONING" } }] },
+    { id: "chat_refusal", model: "claude-opus-5.5", choices: [{ index: 0, delta: { reasoning_opaque: "PRIVATE_SIGNATURE" } }] },
+    {
+      id: "chat_refusal",
+      model: "claude-opus-5.5",
+      choices: [{ index: 0, delta: { content: "PRIVATE_TEXT" }, finish_reason: "content_filter" }],
+      usage: { prompt_tokens: 100, completion_tokens: 7 },
+    },
+  ])))
+  await settle(trace, eventStream([
+    { type: "message_start", message: { id: "msg_refusal", model: "claude-opus-5.5", content: [], usage: { input_tokens: 9, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "PRIVATE_REASONING" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "refusal" }, usage: { output_tokens: 7 } },
+    { type: "message_stop" },
+  ]))
+
+  assert.deepEqual(await refusalLines(trace.requestId), [
+    `error request_id=${trace.requestId} request refused path=/v1/messages upstream_path=/chat/completions upstream_request_id=refused-chat model=claude-opus-5.5 finish_reason=content_filter refusal_category=unreported output_tokens=7 reasoning_chars=17 text_chars=12 reasoning_signature=dropped thinking_history=2 thinking_unsigned=2 thinking_replay=text thinking_replay_chars=14 assistant_text_chars=5 prior_refusals=1`,
+  ])
+  const meta = JSON.parse(await fs.readFile(path.join(trace.captureDirectory!, "meta.json"), "utf8"))
+  assert.deepEqual(meta.diagnostics, {
+    exchange: 1,
+    reasoning_chars: 17,
+    text_chars: 12,
+    reasoning_signature: "dropped",
+    refusal_category: "unreported",
+    thinking_history: 2,
+    thinking_unsigned: 2,
+    thinking_replay: "text",
+    thinking_replay_chars: 14,
+    assistant_text_chars: 5,
+    prior_refusals: 1,
+  })
+  // The provider gave no category, so the outcome records none.
+  assert.equal(meta.exchanges[0].outcome.refusal_category, undefined)
+  assert.equal("reasoning_chars" in meta.exchanges[0].outcome, false)
+  assert.doesNotMatch(`${await readLogs()}${JSON.stringify(meta)}`, /PRIVATE_/)
+})
+
+test("only a refusal that reaches the client is logged, naming the pass that refused", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const recovered = await RequestTrace.create("10000000-0000-4000-8000-000000000202", messagesRequest(), config, {}, false)
+  await withRequestTrace(recovered, async () => {
+    await upstreamReply("/responses", "search-refused", Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL" }] }] }))
+    await upstreamReply("/chat/completions", "chat-answered", Response.json({ id: "chat_ok", choices: [{ index: 0, message: { role: "assistant", content: "Fine" }, finish_reason: "stop" }] }))
+  })
+  await settle(recovered, Response.json({ stop_reason: "end_turn" }))
+  assert.deepEqual(await refusalLines(recovered.requestId), [])
+
+  const refused = await RequestTrace.create("10000000-0000-4000-8000-000000000203", messagesRequest(), config, {}, false)
+  await withRequestTrace(refused, async () => {
+    await upstreamReply("/responses", "search-answered", Response.json({ status: "completed", output: [] }))
+    await upstreamReply("/chat/completions", "chat-refused", Response.json({ id: "chat_refusal", choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "content_filter" }] }))
+  })
+  await settle(refused, Response.json({ stop_reason: "refusal" }))
+  const lines = await refusalLines(refused.requestId)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0]!, / upstream_path=\/chat\/completions upstream_request_id=chat-refused /)
+  assert.match(lines[0]!, / reasoning_signature=absent$/)
+})
+
+test("a native refusal reports the provider category and a forwarded signature from populated block starts", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const events = [
+    { type: "message_start", message: { id: "msg_native", model: "claude-opus-5-5", content: [], usage: { input_tokens: 3, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "abc", signature: "s" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "refusal", stop_details: { type: "refusal", category: "reasoning_extraction" } }, usage: { output_tokens: 4 } },
+    { type: "message_stop" },
+  ]
+  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000204", messagesRequest(), config, {}, false)
+  await withRequestTrace(trace, () => upstreamReply("/v1/messages", "native-refused", eventStream(events)))
+  await settle(trace, eventStream(events))
+
+  assert.deepEqual(await refusalLines(trace.requestId), [
+    `error request_id=${trace.requestId} request refused path=/v1/messages upstream_path=/v1/messages upstream_request_id=native-refused model=claude-opus-5-5 stop_reason=refusal refusal_category=reasoning_extraction output_tokens=4 reasoning_chars=3 text_chars=0 reasoning_signature=forwarded`,
+  ])
+})
+
+for (const [index, [name, reply]] of ([
+  ["streamed refusal events", () => eventStream([{ type: "response.refusal.delta", delta: "PRIVATE_REFUSAL" }, { type: "response.completed", response: { status: "completed" } }])],
+  ["refusal content", () => Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL" }] }] })],
+] as const).entries()) {
+  test(`a Codex refusal signalled by ${name} logs one line without a signature verdict`, async () => {
+    setLogLevel("info")
+    log.level = -999
+    const trace = await RequestTrace.create(`10000000-0000-4000-8000-00000000021${index}`, messagesRequest("/v1/responses"), config, {}, false)
+    await settle(trace, reply())
+
+    assert.deepEqual(await refusalLines(trace.requestId), [
+      `error request_id=${trace.requestId} request refused path=/v1/responses refusal_category=unreported`,
+    ])
+  })
+}
+
+test("refusal counts cover every Chat choice, Messages JSON blocks, deltas and redacted thinking", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const chat = await RequestTrace.create("10000000-0000-4000-8000-000000000220", messagesRequest(), config, {}, false)
+  await withRequestTrace(chat, async () => {
+    await upstreamReply("/responses", "search-refused", Response.json({ status: "incomplete", incomplete_details: { reason: "content_filter" }, output: [] }))
+    await upstreamReply("/chat/completions", "chat-choices", Response.json({
+      id: "chat_two",
+      model: "claude-opus-5.5",
+      choices: [
+        { index: 0, message: { role: "assistant", content: "abc", reasoning_text: "xy" }, finish_reason: "stop" },
+        { index: 1, message: { role: "assistant", content: "def", reasoning_opaque: "PRIVATE_SIGNATURE" }, finish_reason: "content_filter" },
+      ],
+    }))
+  })
+  await settle(chat, Response.json({ stop_reason: "refusal", content: [{ type: "thinking", thinking: "xy" }, { type: "text", text: "abcdef" }] }))
+  const [chatLine] = await refusalLines(chat.requestId)
+  // The later Chat pass refused in its second choice, so it is the one described.
+  assert.match(chatLine ?? "", / upstream_request_id=chat-choices model=claude-opus-5.5 finish_reason=content_filter /)
+  assert.match(chatLine ?? "", / reasoning_chars=2 text_chars=6 reasoning_signature=dropped$/)
+
+  const streamed = await RequestTrace.create("10000000-0000-4000-8000-000000000222", messagesRequest(), config, {}, false)
+  await withRequestTrace(streamed, () => upstreamReply("/v1/messages", "native-deltas", eventStream([
+    { type: "message_start", message: { id: "msg_deltas", model: "claude-opus-5-5", content: [], usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "abcd" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "PRIVATE_SIGNATURE" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hello" } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: "refusal" }, usage: { output_tokens: 9 } },
+    { type: "message_stop" },
+  ])))
+  await settle(streamed, Response.json({ stop_reason: "refusal", content: [{ type: "text", text: "hello" }] }))
+  const [streamedLine] = await refusalLines(streamed.requestId)
+  assert.match(streamedLine ?? "", / reasoning_chars=4 text_chars=5 reasoning_signature=dropped$/)
+
+  const native = await RequestTrace.create("10000000-0000-4000-8000-000000000221", messagesRequest(), config, {}, false)
+  await withRequestTrace(native, () => upstreamReply("/v1/messages", "native-json", Response.json({
+    id: "msg_redacted",
+    type: "message",
+    model: "claude-opus-5-5",
+    content: [{ type: "redacted_thinking", data: "PRIVATE_DATA" }, { type: "text", text: "hi" }],
+    stop_reason: "refusal",
+    usage: { output_tokens: 3 },
+  })))
+  await settle(native, eventStream([
+    { type: "message_start", message: { id: "msg_redacted", model: "claude-opus-5-5", content: [], usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "zz" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "PRIVATE_SIGNATURE" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hi" } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: "refusal" }, usage: { output_tokens: 3 } },
+    { type: "message_stop" },
+  ]))
+  const [nativeLine] = await refusalLines(native.requestId)
+  assert.match(nativeLine ?? "", / reasoning_chars=0 text_chars=2 reasoning_signature=forwarded$/)
+  assert.doesNotMatch(await readLogs(), /PRIVATE_/)
+})
+
+test("a refusal entry describes the pass that refused, skipping discarded attempts", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const refusedChat = () => Response.json({ id: "chat_refused", choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "content_filter" }] })
+  const answered = () => Response.json({ id: "msg_ok", type: "message", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" })
+
+  const earlier = await RequestTrace.create("10000000-0000-4000-8000-000000000230", messagesRequest(), config, {}, false)
+  await withRequestTrace(earlier, async () => {
+    await upstreamReply("/chat/completions", "first-refused", refusedChat())
+    await upstreamReply("/v1/messages", "later-answered", answered())
+  })
+  await settle(earlier, Response.json({ stop_reason: "refusal" }))
+  assert.match((await refusalLines(earlier.requestId))[0] ?? "", / upstream_request_id=first-refused /)
+
+  const retried = await RequestTrace.create("10000000-0000-4000-8000-000000000231", messagesRequest(), config, {}, false)
+  await withRequestTrace(retried, async () => {
+    const discarded = await recordedFetch({ path: "/chat/completions", method: "POST", body: "{}", headers: {}, upstreamRequestId: "discarded-refusal" }, async () => refusedChat())
+    markDiscardedResponse(discarded)
+    await discarded.text()
+    await upstreamReply("/v1/messages", "kept-answer", answered())
+  })
+  await settle(retried, Response.json({ stop_reason: "refusal" }))
+  assert.match((await refusalLines(retried.requestId))[0] ?? "", / upstream_request_id=kept-answer /)
+
+  // No pass refused upstream, so the entry describes the last one that answered.
+  const fallback = await RequestTrace.create("10000000-0000-4000-8000-000000000232", messagesRequest(), config, {}, false)
+  await withRequestTrace(fallback, async () => {
+    await upstreamReply("/v1/messages", "first-answer", answered())
+    await upstreamReply("/chat/completions", "last-answer", Response.json({ choices: [{ index: 0, message: { content: "ok" }, finish_reason: "stop" }] }))
+  })
+  await settle(fallback, Response.json({ stop_reason: "refusal" }))
+  assert.match((await refusalLines(fallback.requestId))[0] ?? "", / upstream_request_id=last-answer /)
+})
+
+for (const [index, [name, reply]] of ([
+  ["an HTTP error", () => Response.json({ type: "error", error: { type: "api_error", message: "PRIVATE_ERROR" } }, { status: 500 })],
+  ["a stream error", () => eventStream([{ type: "error", error: { type: "overloaded_error", message: "PRIVATE_ERROR" } }])],
+  ["a WebSearch error", () => Response.json({ stop_reason: "end_turn", content: [{ type: "web_search_tool_result", content: { type: "web_search_tool_result_error", error_code: "unavailable" } }] })],
+] as const).entries()) {
+  test(`${name} that is not a refusal writes no refusal entry`, async () => {
+    setLogLevel("info")
+    log.level = -999
+    const trace = await RequestTrace.create(`10000000-0000-4000-8000-00000000024${index}`, messagesRequest(), config, {}, false)
+    await withRequestTrace(trace, () => upstreamReply("/chat/completions", "chat-ok", Response.json({ choices: [{ index: 0, message: { content: "ok" }, finish_reason: "stop" }] })))
+    await settle(trace, reply())
+
+    assert.deepEqual(await refusalLines(trace.requestId), [])
+  })
+}
+
+test("a Codex refusal counts the native pass it came from without a signature verdict", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000250", messagesRequest("/v1/responses"), config, {}, false)
+  await withRequestTrace(trace, () => upstreamReply("/v1/messages", "codex-native", eventStream([
+    { type: "message_start", message: { id: "msg_codex", model: "claude-opus-5-5", content: [], usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "abc", signature: "PRIVATE_SIGNATURE" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber" } }, usage: { output_tokens: 4 } },
+    { type: "message_stop" },
+  ])))
+  await settle(trace, eventStream([{ type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "content_filter" } } }]))
+
+  assert.deepEqual(await refusalLines(trace.requestId), [
+    `error request_id=${trace.requestId} request refused path=/v1/responses upstream_path=/v1/messages upstream_request_id=codex-native model=claude-opus-5-5 stop_reason=refusal refusal_category=cyber output_tokens=4 reasoning_chars=3 text_chars=0`,
+  ])
+})
+
+test("a refused Responses pass reports no counts, because that protocol is not counted", async () => {
+  setLogLevel("info")
+  log.level = -999
+  const trace = await RequestTrace.create("10000000-0000-4000-8000-000000000251", messagesRequest(), config, {}, false)
+  await withRequestTrace(trace, () => upstreamReply("/responses", "responses-refused", Response.json({
+    status: "incomplete",
+    incomplete_details: { reason: "content_filter" },
+    output: [{ type: "message", content: [{ type: "output_text", text: "partial" }] }],
+  })))
+  await settle(trace, Response.json({ stop_reason: "refusal", content: [{ type: "text", text: "partial" }] }))
+
+  assert.deepEqual(await refusalLines(trace.requestId), [
+    `error request_id=${trace.requestId} request refused path=/v1/messages upstream_path=/responses upstream_request_id=responses-refused incomplete_reason=content_filter refusal_category=unreported`,
+  ])
 })

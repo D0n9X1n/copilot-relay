@@ -119,6 +119,41 @@ copilot-relay status --deep
 this message"。经过中继时，这个拒答可能来自 Copilot：在 `/chat/completions` 上，Copilot 以
 `finish_reason=content_filter` 结束回复，中继将其报告为拒答。中继不会改走其他路由重试。
 
+每个被拒的请求还会写一条 `error` 日志，所以即使设置 `logLevel: error` 也能看到：
+
+```text
+2026-12-16T02:27:25.466Z error request_id=… request refused path=/v1/messages upstream_path=/chat/completions upstream_request_id=… model=claude-opus-5.5 finish_reason=content_filter refusal_category=unreported output_tokens=4571 reasoning_chars=19820 text_chars=0 reasoning_signature=dropped thinking_history=25 thinking_unsigned=25 thinking_replay=omitted thinking_replay_chars=0 assistant_text_chars=1588 prior_refusals=0
+```
+
+捕获的 `meta.json` 在 `diagnostics` 下保存同样的值。这些都是计数和标签：日志从不包含提示、
+回复或签名文本。未知的字段会省略。
+
+| 字段 | 含义 |
+| --- | --- |
+| `upstream_path`、`upstream_request_id` | 拒答的那次上游调用。 |
+| `refusal_category` | 提供方给出的类别，例如 `reasoning_extraction` 或 `cyber`。`unreported` 表示没有给出。Copilot Chat 从不给出类别。 |
+| `reasoning_chars`、`text_chars` | 那次调用在停止前返回了多少推理和可见文本。只统计 Chat 和原生 Messages 调用。`text_chars=0` 且 `reasoning_chars` 大于零，表示停止前没有可见文本。 |
+| `reasoning_signature` | `dropped`：Copilot 发来了推理签名，但客户端没有收到。`forwarded`：客户端收到了。`absent`：没有签名。仅适用于 `/v1/messages` 客户端。 |
+| `thinking_history`、`thinking_unsigned` | 请求历史中的思考块数量，以及其中没有签名的数量。中继的翻译路由返回的思考不带签名。 |
+| `thinking_replay` | 路由如何发送这些思考：`text`（并入 assistant 文本）、`omitted`（省略）、`blocks`（作为思考块，在原生 `/v1/messages` 上）或 `none`（没有思考）。 |
+| `thinking_replay_chars`、`assistant_text_chars` | 并入 assistant 文本的思考字符数（在截掉末尾预填的空白之前），以及可见的 assistant 文本字符数。 |
+| `prior_refusals` | Claude Code 在此会话中记下的此前拒答次数。 |
+
+这些是事实，不是结论。请结合起来看。`refusal_category=unreported` 加上
+`thinking_replay=text` 和较大的 `thinking_replay_chars`，符合
+[Anthropic 描述](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)的
+`reasoning_extraction` 模式：之前的 assistant 回合展示了推理。Chat 上的 Opus 5.5 现在显示
+`omitted`；其他 Claude 模型在翻译路由上仍会显示 `text`。具名类别来自提供方，说明是哪个策略
+领域停止了回复。捕获和日志保留 `logRetentionDays` 天（见下文“保留策略”），因此请把它设得
+足够长，以便日后查看拒答。
+
+按之前思考的发送方式统计拒答：
+
+```sh
+grep ' request refused ' ~/.copilot-relay/logs/copilot-relay.$(date +%F).log \
+  | grep -oE 'thinking_replay=[a-z]+' | sort | uniq -c
+```
+
 按路由统计今天日志中的这类中止：
 
 ```sh
@@ -204,7 +239,7 @@ payload 的第一个片段，而不是匹配的那条日志；按字节算，它
 
 | 级别 | 记录内容 |
 | --- | --- |
-| `error` | 启动、preflight、请求、token 刷新和上游失败。 |
+| `error` | 启动、preflight、请求、token 刷新和上游失败，以及每个被拒请求的一条记录。 |
 | `info` | error 的内容，加上启动/preflight 状态、request ID、模型与 effort 摘要、上游生命周期、HTTP 状态码和完成/拒答/缓存元数据。 |
 | `debug` | info 的内容，加上详细耗时/捕获路径日志，并为全部通过接入检查的 `/v1/*` POST 捕获原始已观察正文，包括成功请求；不做常规完整 payload 日志转储。 |
 
@@ -251,7 +286,8 @@ payload 的第一个片段，而不是匹配的那条日志；按字节算，它
 
 用日志里的本地 `request_id` 查找捕获；响应也通过 `x-copilot-relay-request-id` 返回它。
 `meta.json` 包含 HTTP 状态、正文/chunk 状态、有序传输尝试/刷新结果、策略/目录快照和
-有界完成元数据。`<order>` 包含刷新步骤，因此上游文件序号不一定连续。空正文可以没有
+有界完成元数据。其中的 `diagnostics` 对象保存有助于解释拒答的计数和标签，字段见上文
+"Safeguards flagged this message"。`<order>` 包含刷新步骤，因此上游文件序号不一定连续。空正文可以没有
 对应 `.bin` 文件。文件以 0600、目录以 0700 创建；POSIX 上强制这些权限，Windows
 访问权限仍依赖账号 ACL。
 

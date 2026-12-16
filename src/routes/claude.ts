@@ -13,6 +13,7 @@ import { removeBillingLine } from "~/claude/billing-line"
 import { getClaudeRequestInitiator } from "~/claude/initiator"
 import { foldClaudeToolChanges } from "~/claude/tool-changes"
 import {
+  describeThinkingReplay,
   requestedOutputSchema,
   translateToClaude,
   translateToOpenAI,
@@ -647,6 +648,9 @@ claudeRoutes.post("/messages", async (c) => {
     } else {
       resolveModelReasoningEffort(config, upstreamModel, getClaudeTurnEffort(claudePayload).requested)
     }
+
+    // Counts and labels only, so a refusal's error entry and capture show how earlier thinking was sent.
+    c.get("requestTrace")?.recordRequestShape(describeThinkingReplay(claudePayload.messages, selection.endpoint, upstreamModel))
   } catch (error) {
     if (!(error instanceof HTTPError)) {
       throw error

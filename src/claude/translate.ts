@@ -32,6 +32,7 @@ import {
   type ClaudeUserMessage,
 } from "~/claude/types"
 import { getClaudeTurnEffort, isEffortOnlyControl, mapOpenAIStopReasonToClaude, parseUpstreamToolInput } from "~/claude/utils"
+import { safetyClassifierNotice } from "~/claude/initiator"
 import { HTTPError } from "~/lib/error"
 import {
   createClaudeToolNameMapper,
@@ -72,7 +73,7 @@ export function translateToOpenAI(
   const messages = translateClaudeMessagesToOpenAI(payload.messages, payload.system, mapper, {
     forwardBreakpoints: chat,
     useClaudeReminders: chat && !options.responsesFallback && isClaudeModelId(model),
-    omitThinking: chat && normalizeCopilotModelId(model).toLowerCase() === "claude-opus-5.5",
+    omitThinking: omitsReplayedThinking(model, options.endpoint),
   })
 
   const outputSchema = requestedOutputSchema(payload)
@@ -100,6 +101,95 @@ export function translateToOpenAI(
       tools && tools.length > 0 ?
         translateClaudeToolChoiceToOpenAI(payload.tool_choice, mapper)
       : undefined,
+  }
+}
+
+// Opus 5.5 on Chat Completions has no typed thinking history, so its earlier thinking is left out
+// rather than sent as assistant speech.
+export const omitsReplayedThinking = (model: string, endpoint: CopilotEndpoint | undefined): boolean =>
+  endpoint === "/chat/completions" && normalizeCopilotModelId(model).toLowerCase() === "claude-opus-5.5"
+
+export interface ThinkingReplay {
+  thinking_history: number
+  thinking_unsigned: number
+  assistant_text_chars: number
+  prior_refusals: number
+  thinking_replay: "none" | "text" | "omitted" | "blocks"
+  thinking_replay_chars: number
+}
+
+const textLength = (value: unknown): number => typeof value === "string" ? value.length : 0
+
+// A message's content as blocks: a string is one text block, and anything else holds none.
+const historyBlocks = (content: unknown): Array<Record<string, unknown>> => {
+  if (typeof content === "string") {
+    return [{ type: "text", text: content }]
+  }
+
+  return Array.isArray(content) ? content.filter(isPlainObject) : []
+}
+
+/**
+ * What a request's history holds, and how the selected route sends its earlier thinking: as blocks
+ * on native Messages, left out where omitsReplayedThinking holds, and otherwise folded into the
+ * assistant text as translateToOpenAI does. thinking_replay_chars counts the thinking it folds,
+ * before a final prefill's trailing whitespace is trimmed. Counts and labels only, never content.
+ * A malformed block counts as empty, so describing a request never fails it.
+ */
+export function describeThinkingReplay(messages: unknown, endpoint: CopilotEndpoint, model: string): ThinkingReplay {
+  let thinkingBlocks = 0
+  let unsignedBlocks = 0
+  let thinkingChars = 0
+  let textChars = 0
+  let refusals = 0
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!isPlainObject(message)) {
+      continue
+    }
+
+    for (const block of historyBlocks(message.content)) {
+      if (message.role === "user") {
+        if (block.type === "text" && typeof block.text === "string" && block.text.includes(safetyClassifierNotice)) {
+          refusals++
+        }
+
+        continue
+      }
+
+      if (message.role !== "assistant") {
+        continue
+      }
+
+      if (block.type === "thinking") {
+        thinkingBlocks++
+        thinkingChars += textLength(block.thinking)
+        if (typeof block.signature !== "string" || block.signature === "") {
+          unsignedBlocks++
+        }
+      } else if (block.type === "redacted_thinking") {
+        thinkingBlocks++
+      } else if (block.type === "text") {
+        textChars += textLength(block.text)
+      }
+    }
+  }
+
+  let replay: ThinkingReplay["thinking_replay"] = "text"
+  if (thinkingBlocks === 0) {
+    replay = "none"
+  } else if (endpoint === "/v1/messages") {
+    replay = "blocks"
+  } else if (omitsReplayedThinking(model, endpoint)) {
+    replay = "omitted"
+  }
+
+  return {
+    thinking_history: thinkingBlocks,
+    thinking_unsigned: unsignedBlocks,
+    assistant_text_chars: textChars,
+    prior_refusals: refusals,
+    thinking_replay: replay,
+    thinking_replay_chars: replay === "text" ? thinkingChars : 0,
   }
 }
 

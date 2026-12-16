@@ -137,6 +137,45 @@ with `stop_reason: refusal`. Behind the relay, that refusal can come from Copilo
 on `/chat/completions` Copilot ends the reply with `finish_reason=content_filter`, and
 the relay reports it as a refusal. The relay does not retry it on another route.
 
+Each refused request also writes one `error` entry, so it shows even with
+`logLevel: error`:
+
+```text
+2026-12-16T02:27:25.466Z error request_id=… request refused path=/v1/messages upstream_path=/chat/completions upstream_request_id=… model=claude-opus-5.5 finish_reason=content_filter refusal_category=unreported output_tokens=4571 reasoning_chars=19820 text_chars=0 reasoning_signature=dropped thinking_history=25 thinking_unsigned=25 thinking_replay=omitted thinking_replay_chars=0 assistant_text_chars=1588 prior_refusals=0
+```
+
+The capture's `meta.json` holds the same values under `diagnostics`. They are counts
+and labels: the entry never holds prompt, reply or signature text. A field that is
+not known is left out.
+
+| Field | Meaning |
+| --- | --- |
+| `upstream_path`, `upstream_request_id` | The upstream call that refused. |
+| `refusal_category` | The category the provider gave, such as `reasoning_extraction` or `cyber`. `unreported` means it gave none. Copilot Chat never gives one. |
+| `reasoning_chars`, `text_chars` | How much reasoning and visible text that call returned before it stopped. Counted for Chat and native Messages calls only. `text_chars=0` with `reasoning_chars` above zero means no visible text came before the stop. |
+| `reasoning_signature` | `dropped`: Copilot sent a reasoning signature and the client did not get it. `forwarded`: the client got it. `absent`: there was none. Only for `/v1/messages` clients. |
+| `thinking_history`, `thinking_unsigned` | Thinking blocks in the request's history, and how many have no signature. The relay's translated routes return thinking without one. |
+| `thinking_replay` | How the route sent that thinking: `text` (folded into assistant text), `omitted` (left out), `blocks` (as thinking blocks, on native `/v1/messages`) or `none` (there was none). |
+| `thinking_replay_chars`, `assistant_text_chars` | Thinking characters folded into assistant text, before a final prefill is trimmed, and visible assistant text characters. |
+| `prior_refusals` | How many earlier refusals Claude Code noted in this conversation. |
+
+These are facts, not a verdict. Read them together. `refusal_category=unreported`
+with `thinking_replay=text` and a large `thinking_replay_chars` fits the pattern
+[Anthropic describes](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
+for `reasoning_extraction`: earlier assistant turns that show reasoning. Opus 5.5 on
+Chat now shows `omitted`; `text` still appears for other Claude models on a translated
+route. A named category comes from the provider and says which policy area stopped
+the reply.
+Captures and logs last `logRetentionDays` days (see Retention below), so keep it long
+enough to read a refusal later.
+
+Count refusals by how earlier thinking was sent:
+
+```sh
+grep ' request refused ' ~/.copilot-relay/logs/copilot-relay.$(date +%F).log \
+  | grep -oE 'thinking_replay=[a-z]+' | sort | uniq -c
+```
+
 Count these stops per route in today's log:
 
 ```sh
@@ -244,7 +283,7 @@ Only three levels are valid:
 
 | Level | Logs |
 | --- | --- |
-| `error` | Startup, preflight, request, token refresh, and upstream failures. |
+| `error` | Startup, preflight, request, token refresh, and upstream failures, plus one entry for each refused request. |
 | `info` | Errors plus startup/preflight status, request IDs, model/effort summaries, upstream lifecycle, HTTP codes, and completion/refusal/cache metadata. |
 | `debug` | Info plus detailed timing/capture-path logs and raw observed-body capture for all admitted `/v1/*` POSTs, including successes; no routine full-payload log dumps. |
 
@@ -299,7 +338,9 @@ same files:
 Use the local `request_id` in logs (also returned as
 `x-copilot-relay-request-id`) to find a capture. `meta.json` carries HTTP status,
 body/chunk state, ordered transport attempts/refresh outcomes, policy/catalog
-snapshot and bounded completion metadata. `<order>` includes refresh steps, so
+snapshot and bounded completion metadata. Its `diagnostics` object holds counts and
+labels that help explain a refusal; "Safeguards flagged this message" above lists
+them. `<order>` includes refresh steps, so
 upstream filenames need not have consecutive numbers. Empty bodies need not have
 a `.bin` file. Files are created with mode 0600 and directories with 0700; POSIX
 permissions are enforced, while Windows access still depends on account ACLs.
