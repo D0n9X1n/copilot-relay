@@ -274,6 +274,27 @@ const assertGeminiUnchanged = (parameters: Record<string, unknown>, label: strin
   assert.equal(normalizeGeminiChatTools(tools), tools, label)
 }
 
+const nonArray = { type: ["object", "string", "number", "boolean", "null"] }
+
+test("Gemini preserves non-array inputs while constraining only the array branch", () => {
+  const items = { type: "string", minLength: 2 }
+  const examples = [["ok"], null]
+  const value = { items, examples, default: null, minItems: 1, uniqueItems: true, minLength: 3 }
+  const parameters = { type: "object", properties: { value, flags: { items: true } } }
+  const tools: Tool[] = [{ type: "function", function: { name: "probe", parameters } }]
+  const original = structuredClone(tools)
+  const result = normalizeGeminiChatTools(tools)
+  assert.deepEqual(result[0]!.function.parameters.properties, {
+    value: { examples, default: null, minLength: 3, anyOf: [
+      { type: "array", items, minItems: 1, uniqueItems: true },
+      nonArray,
+    ] },
+    flags: { anyOf: [{ type: "array", items: {} }, nonArray] },
+  })
+  assert.deepEqual(tools, original)
+  assert.equal(normalizeGeminiChatTools(result), result)
+})
+
 test("Gemini types a node that has items but no type, and copies the array type a reference beside items points at", () => {
   const first = { type: ["array", "null"], items: { type: "string" } }
   const second = (node: Record<string, unknown>) => geminiProperties({ first, second: node }).second
@@ -289,15 +310,16 @@ test("Gemini types a node that has items but no type, and copies the array type 
   })
   assert.deepEqual(second({ $ref: "#/properties/fir%73t", items: true }), {
     $ref: "#/properties/fir%73t",
-    items: true,
+    items: {},
     type: ["array", "null"],
   })
   assert.deepEqual(second({ description: "Synthetic test.", items: {} }), {
     description: "Synthetic test.",
-    items: {},
-    type: "array",
+    anyOf: [{ type: "array", items: {} }, nonArray],
   })
-  assert.deepEqual(second({ items: { type: "string" } }), { items: { type: "string" }, type: "array" })
+  assert.deepEqual(second({ items: { type: "string" } }), {
+    anyOf: [{ type: "array", items: { type: "string" } }, nonArray],
+  })
   assert.equal(geminiProperties({ first, second: { items: {} } }).first, first)
 
   // Shapes they already accept are sent as they are.
@@ -308,6 +330,16 @@ test("Gemini types a node that has items but no type, and copies the array type 
   ]) {
     assertGeminiUnchanged({ type: "object", properties: { first, second: node } }, JSON.stringify(node))
   }
+})
+
+test("Gemini leaves pointer paths in place without narrowing an unrelated parameter", () => {
+  const values = { items: { type: "string" } }
+  const alias = { $ref: "#/properties/a%20b/items" }
+  const other = { items: { type: "integer" } }
+  const wire = geminiProperties({ "a b": values, alias, other })
+  assert.deepEqual(wire["a b"], { ...values, type: "array" })
+  assert.equal(wire.alias, alias)
+  assert.deepEqual(wire.other, { anyOf: [{ type: "array", ...other }, nonArray] })
 })
 
 test("Gemini copies an array type from any target a local pointer reaches, after typing the declaration's own nodes", () => {
@@ -573,10 +605,10 @@ test("Gemini sends a declaration unchanged when a reference sits where the posit
 
 test("Gemini types a typeless items node in every value position and below arms, but never an arm itself", () => {
   const typeless = () => ({ items: { type: "string" } })
-  const typed = { items: { type: "string" }, type: "array" }
+  const typed = { anyOf: [{ type: "array", items: { type: "string" } }, nonArray] }
   const flags = { items: true }
 
-  // A declaration with a reference takes the walk that only adds types, so both walks are checked.
+  // A local reference to an unrelated list must not change the accepted values.
   for (const extra of [{}, { list: { type: "array", items: {} }, alias: { $ref: "#/properties/list" } }]) {
     const label = Object.keys(extra).length === 0 ? "without references" : "with references"
     const arms = { allOf: [typeless()], anyOf: [typeless(), { type: "null" }] }
@@ -594,7 +626,7 @@ test("Gemini types a typeless items node in every value position and below arms,
     const wire = normalizeGeminiChatTools(tools)[0]!.function.parameters as typeof parameters
 
     assert.deepEqual(wire.properties.value, typed, label)
-    assert.deepEqual(wire.properties.flags, { items: true, type: "array" }, label)
+    assert.deepEqual(wire.properties.flags, { anyOf: [{ type: "array", items: {} }, nonArray] }, label)
     assert.deepEqual(wire.properties.choice, { anyOf: [{ properties: { v: typed } }, { type: "null" }] }, label)
     assert.deepEqual(wire.patternProperties["^x"], typed, label)
     assert.deepEqual(wire.additionalProperties, typed, label)
@@ -605,13 +637,16 @@ test("Gemini types a typeless items node in every value position and below arms,
     assert.deepEqual(wire.anyOf, arms.anyOf, label)
   }
 
-  // A $dynamicRef or $recursiveRef node keeps its shape, while the rest of its declaration is still
-  // typed. A declaration with references never moves a node, so its object union stays as declared.
+  // Dynamic references can read paths outside the local pointer walk, so keep the in-place fallback.
   const union = { type: ["object", "null"], anyOf: [{ properties: { kind: { const: "a" } } }] }
   const list = { type: "array", items: {} }
-  for (const dynamic of [{ $dynamicRef: "#/properties/list", items: {} }, { $recursiveRef: "#", items: {} }]) {
+  for (const dynamic of [
+    { $dynamicRef: "#/properties/list", items: {} },
+    { $ref: "#/properties/list", $dynamicRef: "#/properties/list", items: {} },
+    { $recursiveRef: "#", items: {} },
+  ]) {
     const wire = geminiProperties({ list, d: dynamic, plain: typeless(), union })
-    assert.deepEqual(wire, { list, d: dynamic, plain: typed, union })
+    assert.deepEqual(wire, { list, d: dynamic, plain: { ...typeless(), type: "array" }, union })
     assert.equal(wire.d, dynamic)
     assert.equal(wire.union, union)
   }
@@ -678,7 +713,10 @@ test("Gemini keeps every reference resolving to the node at the same path when i
         items: {},
         type: ["array", "null"],
       },
-      matrix: { items: { items: { type: "number" }, type: "array" }, type: "array" },
+      matrix: { anyOf: [
+        { type: "array", items: { anyOf: [{ type: "array", items: { type: "number" } }, nonArray] } },
+        nonArray,
+      ] },
       choice: { anyOf: [{ items: { type: "string" } }, { type: "null" }] },
     },
   })

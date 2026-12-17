@@ -205,13 +205,14 @@ for (const model of geminiChatModels) {
     ] })
   })
 
-  test(`${model} chat sends items-only parameters as arrays, copying the array type a reference points at`, async () => {
+  test(`${model} chat keeps non-arrays valid alongside a reference to a nullable array`, async () => {
     runtimeState.modelRouting = { models: [model] }
     const config = configFor(model, { supportedEndpoints: ["/chat/completions"] })
     const first = { type: ["array", "null"], items: { type: "string" } }
     const second = { $ref: "#/properties/first", description: "Synthetic test.", items: {} }
     const third = { items: { type: "string" } }
-    const input_schema = { type: "object", properties: { first, second, third } }
+    const fourth = { $ref: "#/properties/second", items: true }
+    const input_schema = { type: "object", properties: { first, second, third, fourth } }
     const seen: RecordedRequest[] = []
     await withRecordedTransport({
       fetch: async (request) => {
@@ -225,7 +226,11 @@ for (const model of geminiChatModels) {
     assert.deepEqual(JSON.parse(seen[0]!.body!).tools[0].function.parameters.properties, {
       first,
       second: { ...second, type: ["array", "null"] },
-      third: { items: { type: "string" }, type: "array" },
+      third: { anyOf: [
+        { type: "array", items: { type: "string" } },
+        { type: ["object", "string", "number", "boolean", "null"] },
+      ] },
+      fourth: { ...fourth, items: {}, type: ["array", "null"] },
     })
   })
 }
@@ -249,7 +254,10 @@ test("chat schema compatibility stays on the selected upstream and does not leak
         if (adapt && request.path === "/chat/completions") {
           assert.deepEqual(tools[0].function.parameters.properties, {
             value: { type: "array", items: { type: "integer", enum: [1, 2] } },
-            list: { items: { type: "string" }, type: "array" },
+            list: { anyOf: [
+              { type: "array", items: { type: "string" } },
+              { type: ["object", "string", "number", "boolean", "null"] },
+            ] },
           })
           assert.deepEqual(tools[1].function.parameters.properties, { first, second: { ...second, type: ["array", "null"] } })
           return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
@@ -299,8 +307,7 @@ test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact whi
     { name: "linked", input_schema: refToolSchema },
   ]
 
-  // The wire types labels as an array. Tool calls still pass through as the upstream sent them,
-  // including a null the original declaration allows.
+  // Both the declaration and the round trip must allow labels to be null.
   for (const [args, labelArgs] of [[[10, 20], ["red"]], [["10", "20"], null]] as const) {
     const marker = `tool-result-marker-${typeof args[0]}`
     const seen: Array<Record<string, any>> = []
@@ -373,7 +380,10 @@ test("Gemini chat keeps oneOf, bounded contains, and referenced tools intact whi
       values: { type: "array", items: { type: "integer", enum: [10, 20] }, description: '{type: ["array","null"]}' },
       oneOfField,
       boundedContains,
-      labels: { items: { type: "string" }, type: "array" },
+      labels: { anyOf: [
+        { type: "array", items: { type: "string" } },
+        { type: ["object", "string", "number", "boolean", "null"] },
+      ] },
     })
     assert.deepEqual(seen[0]!.tools[1].function.parameters, refToolSchema)
     assert.deepEqual(seen[1]!.tools, seen[0]!.tools)
