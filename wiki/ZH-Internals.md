@@ -884,7 +884,9 @@ block 中。每个调用有自己的标记，结果 block 按调用顺序跟在�
 发往上游的续接保留决策中的签名 block 及原始 provider 工具 ID/名称。对客户端，仅把
 搜索调用替换为 `server_tool_use`，后接 `web_search_tool_result`。确定性的
 `srvtoolu_relay_` 标记编码原始工具 ID/名称及 block/回合边界。`normalizeNativeHistory`
-在下一请求中解码校验，重建原始决策、user 工具结果回合和可能存在的最终 assistant block。
+在下一请求中解码校验，重建决策、user 工具结果回合和可能存在的最终 assistant block。
+客户端保存该回合时可能省略部分 block，因此不信任记录的位置。每个结果按 `tool_use_id`
+查找。搜索必须位于其结果之前，结果必须按搜索顺序紧挨排列。
 该标记**不是 provider 签名**，不会伪造或改写 thinking 签名。搜索数据明确视为不可信。
 同批客户端工具调用保留 ID，交给客户端处理，而不是由 relay 执行。
 

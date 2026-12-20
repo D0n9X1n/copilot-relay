@@ -128,20 +128,22 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
         throw invalidRequest("Invalid bridge search history.")
       }
 
-      const [id, name, resultIndex, searchPosition] = metadata
+      // The recorded block positions describe the turn as the relay streamed it. Clients may save
+      // it without some blocks, so the result is found by its id and the structure is checked below.
+      const [id, name] = metadata
       if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)
         || typeof name !== "string" || !isClaudeWebSearchToolName(name)
-        || !Number.isSafeInteger(resultIndex) || resultIndex <= placeholderIndex || resultIndex > content.length
-        || searchPosition !== placeholderIndex || !valid(placeholder.input)) {
+        || !valid(placeholder.input)) {
         throw invalidRequest("Invalid bridge search history.")
       }
 
-      const resultBlock = content[resultIndex]
-      if (!resultBlock || resultBlock.type !== "web_search_tool_result" || resultBlock.tool_use_id !== placeholder.id) {
+      const resultIndex = content.findIndex((block) =>
+        block.type === "web_search_tool_result" && block.tool_use_id === placeholder.id)
+      if (resultIndex <= placeholderIndex) {
         throw invalidRequest("Incomplete bridge search history.")
       }
 
-      return { placeholderIndex, id, name, resultIndex: resultIndex as number, resultBlock }
+      return { placeholderIndex, id, name, resultIndex, resultBlock: content[resultIndex]! }
     })
 
     // The relay writes the decision, then one result block per search, in the searches' order.
