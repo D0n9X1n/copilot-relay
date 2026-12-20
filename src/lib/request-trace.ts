@@ -1331,8 +1331,17 @@ export class RequestTrace {
       || this.manifest.status === undefined || this.manifest.status >= 400
       || this.manifest.refreshes.some((refresh) => refresh.outcome !== "success")
       // A recovered retry may still explain what went wrong; do not hide failed WebSearch calls.
-      || this.manifest.exchanges.some((exchange) => exchange.error !== undefined
+      // A transport failure that a later call on the same path answered is the exception: the
+      // log already records its cause, and keeping every large body it touched fills the disk.
+      || this.manifest.exchanges.some((exchange, index) => (exchange.error !== undefined
         || exchange.status === undefined || exchange.status >= 400)
+        && !this.recoveredTransportFailure(exchange, index))
+  }
+
+  private recoveredTransportFailure(exchange: CapturedExchange, index: number): boolean {
+    return exchange.error !== undefined && exchange.status === undefined
+      && this.manifest.exchanges.slice(index + 1).some((later) => later.path === exchange.path
+        && !later.discarded && later.error === undefined && later.status !== undefined && later.status < 400)
   }
 
   private finalizeIfReady(): void {

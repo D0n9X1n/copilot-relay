@@ -1322,7 +1322,8 @@ Debug 把全部捕获写入 `captures/<local-date>/<request-id>/`。默认的
 `failures/<local-date>/<request-id>/`。handler、客户端正文、取消及写入全部结束后，
 `keepFailureCapture` 结合 trace 状态与 `OutcomeObserver` 标记来保留错误和无法确定
 的记录，后来的完成元数据不会清除这些标记。HTTP/传输/handler/刷新错误、中止（`499`）、后来恢复
-之前的失败尝试、协议拒答（包括 Responses 拒答事件/内容）和 WebSearch 错误都会保留。
+之前的失败尝试、协议拒答（包括 Responses 拒答事件/内容）和 WebSearch 错误都会保留。例外是
+同一路径后续未丢弃的调用以低于 400 的状态应答的传输失败（没有状态，`recoveredTransportFailure`）。
 Responses 的失败/取消或非 token 上限导致的未完成也算失败。不扫描内容关键词。
 普通的 `length`、`max_tokens` 或 `max_output_tokens` 本身不算失败。
 缺少生成终止标记、元数据格式错误，或超过 2 × 1024 × 1024 个解码字符（整个 JSON

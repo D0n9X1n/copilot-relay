@@ -1588,7 +1588,9 @@ client body, cancellation and writes settle, `keepFailureCapture` retains errors
 and indeterminate records. It combines trace status with `OutcomeObserver` flags
 that latch across later completion metadata. HTTP/transport/handler/refresh errors,
 aborts (`499`), recovered failed attempts, protocol refusals (including Responses
-refusal events/content) and WebSearch errors are retained. Responses failed/cancelled or
+refusal events/content) and WebSearch errors are retained. The exception is a
+transport failure (no status) that a later non-discarded call on the same path answered
+with a status below 400 (`recoveredTransportFailure`). Responses failed/cancelled or
 non-token-limit incomplete outcomes also count. No content keyword scanning is
 used. Ordinary `length`, `max_tokens` or `max_output_tokens` alone is not failure.
 Missing generation terminal markers, malformed metadata, or overflow beyond

@@ -344,7 +344,8 @@ redaction. Ordinary payload rendering remains bounded and one-line.
 Default `captureFailures: true` temporarily streams raw observed bodies of every
 admitted `/v1/*` POST to `failures/<local-date>/<request-id>/`, then deletes clean
 complete requests after settlement. Errors and indeterminate outcomes are retained,
-including recovered retry errors, refusals and observer/capture problems.
+including recovered retry errors, refusals and observer/capture problems. A transport
+failure that a later call on the same path answered is not kept; the log records it.
 `captureFailures: false` disables failure-only recording, but `logLevel: debug`
 still retains all admitted captures under `captures/<local-date>/<request-id>/`.
 The admission-time policy stays with the request across reloads. Pre-admission

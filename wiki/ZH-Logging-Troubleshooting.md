@@ -300,7 +300,9 @@ Header 允许列表仅包含 `content-type`、`accept`、`anthropic-version`、`
 ### 完整性与限制
 
 失败保留规则是保守的：HTTP 错误、客户端中止（`499`）、传输/handler/token 刷新错误，
-以及后来重试成功之前的失败尝试都会保留。协议明确报告的拒答（`content_filter`、
+以及后来重试成功之前的失败尝试都会保留。例外：传输失败（没有 HTTP 状态，例如连接重置或 TLS
+错误）若由同一路径的后续调用以非错误状态应答，并且没有其他失败，则不保留。其原因记录在
+`request failed; retrying` 日志行中；保留它涉及的所有大正文可能占满磁盘。协议明确报告的拒答（`content_filter`、
 `refusal`、Responses 的 `response.refusal.delta` / `response.refusal.done` 事件或
 refusal 内容）、失败/取消的 Responses、非 token 上限导致的未完成及 WebSearch 错误
 也会保留。分类只检查协议字段，

@@ -669,6 +669,47 @@ for (const failure of ["handler", "validation", "fetch", "upstream-status", "ups
   })
 }
 
+// Each attempt is one upstream call on the given path: "fetch" fails at the transport, a number
+// is the status the upstream answered.
+for (const [name, attempts, retained] of [
+  ["one transport failure recovered by a retry", [["/responses", "fetch"], ["/responses", 200]], false],
+  ["two transport failures recovered by a retry", [["/v1/messages", "fetch"], ["/v1/messages", "fetch"], ["/v1/messages", 200]], false],
+  ["a transport failure retried into an HTTP error", [["/responses", "fetch"], ["/responses", 503]], true],
+  ["a transport failure followed by success on another path", [["/responses", "fetch"], ["/chat/completions", 200]], true],
+  ["a transport failure with no retry", [["/responses", "fetch"]], true],
+] as const) {
+  test(`failure-only capture ${retained ? "keeps" : "deletes"} ${name}`, async () => {
+    const trace = await failureTrace()
+    const directory = trace.captureDirectory!
+    await withRequestTrace(trace, async () => {
+      for (const [route, outcome] of attempts) {
+        const pending = recordedFetch({ method: "POST", path: route, headers: {}, upstreamRequestId: "fixture" }, async () => {
+          if (outcome === "fetch") {
+            throw new TypeError("fetch failed")
+          }
+
+          return Response.json({ status: "completed", stop_reason: "end_turn" }, { status: outcome })
+        })
+        if (outcome === "fetch") {
+          await assert.rejects(pending)
+        } else {
+          await (await pending).text()
+        }
+      }
+    })
+
+    trace.handlerSettled()
+    await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+    await trace.finished
+    if (retained) {
+      assert.equal(path.basename(path.dirname(path.dirname(directory))), "failures")
+      await fs.stat(path.join(directory, "meta.json"))
+    } else {
+      await assert.rejects(fs.stat(directory), { code: "ENOENT" })
+    }
+  })
+}
+
 for (const status of [400, 499, 500]) {
   test(`failure-only capture retains HTTP ${status}`, async () => {
     const trace = await failureTrace()
