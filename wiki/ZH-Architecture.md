@@ -308,7 +308,7 @@ models:
 
 默认的 `captureFailures: true` 将每个已接入 `/v1/*` POST 的原始已观察正文临时
 流式写入 `failures/<local-date>/<request-id>/`，结束后删除无异常且完整的请求。
-错误和无法确定的结果会保留，包括重试恢复前的错误、拒答及观察器/捕获问题。
+错误和无法确定的结果会保留，包括重试恢复前的错误、拒答及观察器/捕获问题。同一路径的后续调用已成功应答的传输失败不会保留；日志会记录它。
 `captureFailures: false` 禁用仅保留失败的录制，但 `logLevel: debug` 仍在
 `captures/<local-date>/<request-id>/` 下保留全部已接入捕获。请求在重载后仍使用接入时
 的捕获策略。接入前被 Host/Origin/认证/content-type 拒绝的请求、非 POST 请求及 replay

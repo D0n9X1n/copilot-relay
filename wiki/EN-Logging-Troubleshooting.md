@@ -357,7 +357,10 @@ metadata/excerpts locally before sharing anything.
 
 Failure retention is conservative. It keeps HTTP errors, client aborts (`499`),
 transport/handler/token-refresh errors and failed retry attempts even if a later
-attempt succeeds. It also keeps protocol-signalled refusals (`content_filter`,
+attempt succeeds. One exception: a transport failure (no HTTP status, such as a reset
+or TLS error) that a later call on the same path answered with a non-error status
+is not kept when nothing else failed. Its cause is in the `request failed; retrying`
+log line, and keeping every large body it touched can fill the disk. It also keeps protocol-signalled refusals (`content_filter`,
 `refusal`, Responses `response.refusal.delta` / `response.refusal.done` events or
 refusal content), failed/cancelled Responses, non-token-limit incomplete outcomes
 and WebSearch errors. Classification uses protocol fields, not words in prompts or generated text. Ordinary token-limit
