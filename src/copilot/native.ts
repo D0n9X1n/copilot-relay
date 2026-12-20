@@ -100,12 +100,12 @@ const toolResult = (id: string, content: unknown) => ({
 function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
   const generatedResults = new Set<ClaudeMessage>()
   const restored = messages.flatMap((message): ClaudeMessage[] => {
-    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+    if (!Array.isArray(message.content)) {
       return [message]
     }
 
     const content = message.content as NativeBlock[]
-    const placeholderIndexes = content.flatMap((block, index) =>
+    const placeholderIndexes = message.role !== "assistant" ? [] : content.flatMap((block, index) =>
       block.type === "server_tool_use" && block.name === "web_search" ? [index] : [])
     const resultCount = content.filter((block) => block.type === "web_search_tool_result").length
     if (placeholderIndexes.length === 0) {

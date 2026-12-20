@@ -1180,7 +1180,8 @@ test("native search history still rejects a result that is missing or out of ord
     ],
   ]
 
-  for (const content of histories) {
+  const userTurn = [{ type: "web_search_tool_result", tool_use_id: first, content: [] }]
+  for (const [role, content] of [...histories.map((history) => ["assistant", history] as const), ["user", userTurn] as const]) {
     await assert.rejects(
       withRecordedTransport({
         fetch: async () => Response.json(message([{ type: "text", text: "unreachable" }])),
@@ -1188,7 +1189,7 @@ test("native search history still rejects a result that is missing or out of ord
       }, () => createNativeMessages(config, {
         model: "claude-opus-5.5", max_tokens: 32,
         tools: [{ name: "WebSearch", input_schema: { type: "object" } }],
-        messages: [{ role: "user", content: "Look it up." }, { role: "assistant", content }, { role: "user", content: "Next" }],
+        messages: [{ role: "user", content: "Look it up." }, { role, content }, { role: "user", content: "Next" }],
       } as never, { requestId: "native-bad-history" })),
       (error: Error) => /bridge (search history|decision boundary)/.test(error.message),
     )
