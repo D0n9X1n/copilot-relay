@@ -100,14 +100,20 @@ const toolResult = (id: string, content: unknown) => ({
 function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
   const generatedResults = new Set<ClaudeMessage>()
   const restored = messages.flatMap((message): ClaudeMessage[] => {
-    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+    if (!Array.isArray(message.content)) {
       return [message]
     }
 
     const content = message.content as NativeBlock[]
-    const placeholderIndexes = content.flatMap((block, index) =>
+    const placeholderIndexes = message.role !== "assistant" ? [] : content.flatMap((block, index) =>
       block.type === "server_tool_use" && block.name === "web_search" ? [index] : [])
+    const resultCount = content.filter((block) => block.type === "web_search_tool_result").length
     if (placeholderIndexes.length === 0) {
+      // A relay result whose search was dropped would reach upstream with nothing to answer.
+      if (content.some((block) => block.type === "web_search_tool_result" && String(block.tool_use_id).startsWith(bridgePrefix))) {
+        throw invalidRequest("Incomplete bridge search history.")
+      }
+
       return [message]
     }
 
@@ -128,20 +134,22 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
         throw invalidRequest("Invalid bridge search history.")
       }
 
-      const [id, name, resultIndex, searchPosition] = metadata
+      // The recorded block positions describe the turn as the relay streamed it. Clients may save
+      // it without some blocks, so the result is found by its id and the structure is checked below.
+      const [id, name] = metadata
       if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)
         || typeof name !== "string" || !isClaudeWebSearchToolName(name)
-        || !Number.isSafeInteger(resultIndex) || resultIndex <= placeholderIndex || resultIndex > content.length
-        || searchPosition !== placeholderIndex || !valid(placeholder.input)) {
+        || !valid(placeholder.input)) {
         throw invalidRequest("Invalid bridge search history.")
       }
 
-      const resultBlock = content[resultIndex]
-      if (!resultBlock || resultBlock.type !== "web_search_tool_result" || resultBlock.tool_use_id !== placeholder.id) {
+      const resultIndex = content.findIndex((block) =>
+        block.type === "web_search_tool_result" && block.tool_use_id === placeholder.id)
+      if (resultIndex <= placeholderIndex) {
         throw invalidRequest("Incomplete bridge search history.")
       }
 
-      return { placeholderIndex, id, name, resultIndex: resultIndex as number, resultBlock }
+      return { placeholderIndex, id, name, resultIndex, resultBlock: content[resultIndex]! }
     })
 
     // The relay writes the decision, then one result block per search, in the searches' order.
@@ -157,9 +165,17 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
         const call = replacements.get(blockIndex)
         return call ? { ...block, type: "tool_use", id: call.id, name: call.name } : block
       })
-    if (decision.some((block) => block.type === "server_tool_use")) {
+    if (decision.some((block) => block.type === "server_tool_use" || block.type === "web_search_tool_result")) {
       throw invalidRequest("Invalid bridge decision boundary.")
     }
+
+    // Each search has exactly one result. Any other result would reach upstream with no
+    // search left to answer.
+    if (resultCount !== calls.length) {
+      throw invalidRequest("Incomplete bridge search history.")
+    }
+
+    const after = decisionLength + calls.length
 
     const resultTurn: ClaudeMessage = {
       role: "user",
@@ -168,7 +184,6 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
     generatedResults.add(resultTurn)
 
     const turns: ClaudeMessage[] = [{ ...message, content: decision } as ClaudeMessage, resultTurn]
-    const after = decisionLength + calls.length
     if (content.length > after) {
       turns.push({ ...message, content: content.slice(after) } as ClaudeMessage)
     }

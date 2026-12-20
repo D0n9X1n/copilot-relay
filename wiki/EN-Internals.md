@@ -1066,8 +1066,11 @@ The decision's signed blocks and original provider tool ID/name are preserved in
 the continuation sent upstream. For the client, the relay replaces only the search
 call with `server_tool_use`, followed by `web_search_tool_result`. A deterministic
 `srvtoolu_relay_` marker encodes the original tool ID/name and block/turn boundary.
-`normalizeNativeHistory` decodes and validates it to reconstruct the exact decision,
+`normalizeNativeHistory` decodes and validates it to reconstruct the decision,
 a user tool-result turn, and any final assistant blocks on the next request.
+Clients may save the turn without some blocks, so the recorded positions are not
+trusted. Each result is found by its `tool_use_id`. The searches must come before
+their results, and the results must follow in search order with nothing between them.
 The marker is **not a provider signature**; no thinking signature is invented or
 rewritten. Search data is explicitly untrusted. Sibling client tool calls retain
 their IDs and are handed back to the client rather than executed by the relay.

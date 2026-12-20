@@ -1105,3 +1105,93 @@ test("a client web_search defined after the server web_search is removed keeps i
   }, () => handleNativeMessages(config, { ...payload, tool_choice: { type: "tool", name: "web_search" } } as never, { requestId: "redefined-client-choice" }))
   assert.equal(pinned?.stop_reason, "end_turn")
 })
+
+test("native search history replays after the client drops a block before the search", async () => {
+  // The marker records search position 2 and result position 3 as the relay streamed them.
+  // The client saved the turn without one earlier block, so both moved up by one.
+  const id = "srvtoolu_relay_" + Buffer.from(JSON.stringify(["toolu_prior", "WebSearch", 3, 2])).toString("base64url")
+  const payload = {
+    model: "claude-opus-5.5", max_tokens: 32,
+    tools: [{ name: "WebSearch", input_schema: { type: "object" } }, { name: "Read", input_schema: { type: "object" } }],
+    messages: [
+      { role: "user", content: "Look it up." },
+      { role: "assistant", content: [
+        { type: "thinking", thinking: "", signature: "fixture-signature" },
+        { type: "server_tool_use", id, name: "web_search", input: { query: "earlier" } },
+        { type: "web_search_tool_result", tool_use_id: id, content: [] },
+        { type: "tool_use", id: "toolu_read", name: "Read", input: { path: "a" } },
+      ] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_read", content: "file" }] },
+    ],
+  }
+  let sent: any
+
+  await withRecordedTransport({
+    fetch: async (request) => {
+      sent = JSON.parse(request.body!)
+      return Response.json(message([{ type: "text", text: "Done." }]))
+    },
+    refresh: async () => {},
+  }, () => createNativeMessages(config, payload as never, { requestId: "native-dropped-block" }))
+
+  assert.deepEqual(sent.messages.map((turn: any) => turn.role), ["user", "assistant", "user", "assistant", "user"])
+  assert.deepEqual(sent.messages[1].content.map((block: any) => [block.type, block.id]), [
+    ["thinking", undefined], ["tool_use", "toolu_prior"],
+  ])
+  assert.deepEqual(sent.messages[2].content.map((block: any) => block.tool_use_id), ["toolu_prior"])
+  assert.deepEqual(sent.messages[3].content.map((block: any) => block.id), ["toolu_read"])
+  assert.equal(JSON.stringify(sent.messages).includes("server_tool_use"), false)
+})
+
+test("native search history still rejects a result that is missing or out of order", async () => {
+  const marker = (toolId: string) => "srvtoolu_relay_" + Buffer.from(JSON.stringify([toolId, "WebSearch", 2, 0])).toString("base64url")
+  const first = marker("toolu_first")
+  const second = marker("toolu_second")
+  const histories = [
+    [{ type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } }],
+    [
+      { type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } },
+      { type: "server_tool_use", id: second, name: "web_search", input: { query: "b" } },
+      { type: "web_search_tool_result", tool_use_id: second, content: [] },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+    ],
+    [
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+      { type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } },
+    ],
+    [
+      { type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+    ],
+    [
+      { type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } },
+      { type: "web_search_tool_result", tool_use_id: second, content: [] },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+    ],
+    [
+      { type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+      { type: "web_search_tool_result", tool_use_id: second, content: [] },
+    ],
+    [
+      { type: "text", text: "Both searches were dropped." },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+    ],
+  ]
+
+  const userTurn = [{ type: "web_search_tool_result", tool_use_id: first, content: [] }]
+  for (const [role, content] of [...histories.map((history) => ["assistant", history] as const), ["user", userTurn] as const]) {
+    await assert.rejects(
+      withRecordedTransport({
+        fetch: async () => Response.json(message([{ type: "text", text: "unreachable" }])),
+        refresh: async () => {},
+      }, () => createNativeMessages(config, {
+        model: "claude-opus-5.5", max_tokens: 32,
+        tools: [{ name: "WebSearch", input_schema: { type: "object" } }],
+        messages: [{ role: "user", content: "Look it up." }, { role, content }, { role: "user", content: "Next" }],
+      } as never, { requestId: "native-bad-history" })),
+      (error: Error) => /bridge (search history|decision boundary)/.test(error.message),
+    )
+  }
+})
