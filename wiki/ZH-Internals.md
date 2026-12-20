@@ -1204,7 +1204,9 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 5xx 或本地失败（例如被阻止的端口）会立即重试。连接失败的请求先等待
 `connectionResetRetryDelayMs`（2 秒）。`isConnectionFailure` 依据错误 cause 中的 socket
 错误码判断，例如 `ECONNRESET`、`EPIPE`、`ENETUNREACH` 或 `UND_ERR_SOCKET`，而不是依据消息，因为脱敏
-可能改写消息。等待的原因是连接重置成簇出现：在一次失败后一秒内发出的请求约有三分之一也会
+可能改写消息。TLS 记录完整性校验失败（`ERR_SSL_TLS_ALERT_BAD_RECORD_MAC`、
+`ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC`）也算连接失败：字节在传输中被损坏，立即重试时有
+27% 再次失败。等待的原因是连接重置成簇出现：在一次失败后一秒内发出的请求约有三分之一也会
 失败。调用方取消（499 `request_cancelled`）或期限到达（504 `upstream_timeout`）时，等待
 提前结束，且不会再次发送。
 

@@ -125,6 +125,10 @@ const connectionFailureCodes = new Set([
   "ETIMEDOUT",
   "UND_ERR_CONNECT_TIMEOUT",
   "UND_ERR_SOCKET",
+  // A TLS record that failed its integrity check, reported by Copilot or seen locally. The
+  // network path damaged the bytes; like a reset, the next send right after often fails too.
+  "ERR_SSL_TLS_ALERT_BAD_RECORD_MAC",
+  "ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC",
 ])
 
 const isConnectionFailure = (error: unknown): boolean => {

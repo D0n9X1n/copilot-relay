@@ -475,7 +475,11 @@ debug request_id=3b241101-e2bb-4255-8caf-4136c566a962 Copilot POST /responses ->
 
 瞬时 5xx 的重试会在 `error` 级别连同重试上下文记录。连接失败也是如此：先记录
 `request failed; retrying (1/2)`，等待 2 秒后再次尝试；重试也失败时记录
-`request failed after N attempts`。N 为 2；若先用掉一次尝试刷新 token，则为 3。翻译路径的非 2xx 错误会用单行
+`request failed after N attempts`。N 为 2；若先用掉一次尝试刷新 token，则为 3。
+
+`cause` 为 `ERR_SSL_TLS_ALERT_BAD_RECORD_MAC` 表示 Copilot 收到的字节通过了 TCP 校验，却未通过
+TLS 完整性校验。该错误不说明字节在哪里损坏。如果大请求最常失败、`curl` 同样失败，而经回环地址的
+TLS 不失败，网络路径很可能是原因：换一个网络，或换一个 Wi-Fi 频段。翻译路径的非 2xx 错误会用单行
 `error` 条目保留有界上游上下文。上游 `response` 位于 `request` 之前，因此过长的请求不会
 把上游正文挤出这条有界条目：
 

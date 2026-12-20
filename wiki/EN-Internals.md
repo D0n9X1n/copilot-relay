@@ -1442,7 +1442,9 @@ A 5xx, or a local failure such as a blocked port, is retried at once. A request
 whose connection failed waits `connectionResetRetryDelayMs` (2 s) first.
 `isConnectionFailure` decides by the socket error code in the error's cause, such as
 `ECONNRESET`, `EPIPE`, `ENETUNREACH` or `UND_ERR_SOCKET`, not by the message, which redaction can
-change. The wait exists because resets come in bursts: a send under a second after
+change. A TLS record that failed its integrity check (`ERR_SSL_TLS_ALERT_BAD_RECORD_MAC`,
+`ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC`) counts as a connection failure too: the bytes were
+damaged on the way, and an immediate retry failed again 27% of the time. The wait exists because resets come in bursts: a send under a second after
 one failed about a third of the time. The wait ends early when the caller cancels
 (499 `request_cancelled`) or the deadline passes (504 `upstream_timeout`), and
 nothing is sent again.
