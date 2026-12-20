@@ -278,3 +278,30 @@ for (const code of ["ENETUNREACH", "EHOSTUNREACH"]) {
     assert.ok(sent[1] - sent[0] >= 2_000 - 50)
   })
 }
+
+for (const code of ["ERR_SSL_TLS_ALERT_BAD_RECORD_MAC", "ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"]) {
+  test(`a TLS record that fails its integrity check (${code}) waits before its retry`, async () => {
+    // Damaged uploads come in bursts like resets: an immediate retry failed again 27% of the
+    // time, while retries after the wait failed about 5% of the time.
+    const sent: number[] = []
+    const response = await withRecordedTransport({
+      fetch: async () => {
+        sent.push(performance.now())
+        if (sent.length === 1) {
+          throw new TypeError("fetch failed", { cause: Object.assign(new Error("tls alert bad record mac"), { code }) })
+        }
+
+        return new Response("{}", { headers: { "content-type": "application/json" } })
+      },
+      refresh: async () => {},
+    }, () => fetchCopilot(
+      { baseUrl: "https://fixture.invalid", token: "test-token", vsCodeVersion: "1.99.3" },
+      "/chat/completions",
+      { method: "POST", body: "{}" },
+    ))
+    await response.text()
+
+    assert.equal(sent.length, 2)
+    assert.ok(sent[1] - sent[0] >= 2_000 - 50)
+  })
+}
