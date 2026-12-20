@@ -558,9 +558,10 @@ attempt, or `request failed after N attempts` when the retry failed too. N is 2,
 or 3 when a token refresh used an attempt first.
 
 A `cause` of `ERR_SSL_TLS_ALERT_BAD_RECORD_MAC` means Copilot received bytes that
-passed TCP checks but failed TLS integrity. The network path damaged them, not the
-relay: large uploads fail most often, and other clients such as `curl` fail the same
-way. Check the network: try another network, or another Wi-Fi band. On translated
+passed TCP checks but failed TLS integrity. The error does not say where they were
+damaged. When large uploads fail most often, `curl` fails the same way, and TLS over
+loopback does not, the network path is the likely cause: try another network, or
+another Wi-Fi band. On translated
 non-2xx failures, an `error` entry retains bounded upstream context on one line. The upstream
 `response` comes before the `request`, so a long request cannot push the upstream body out of
 the bounded entry:
