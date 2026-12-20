@@ -1169,6 +1169,15 @@ test("native search history still rejects a result that is missing or out of ord
       { type: "web_search_tool_result", tool_use_id: second, content: [] },
       { type: "web_search_tool_result", tool_use_id: first, content: [] },
     ],
+    [
+      { type: "server_tool_use", id: first, name: "web_search", input: { query: "a" } },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+      { type: "web_search_tool_result", tool_use_id: second, content: [] },
+    ],
+    [
+      { type: "text", text: "Both searches were dropped." },
+      { type: "web_search_tool_result", tool_use_id: first, content: [] },
+    ],
   ]
 
   for (const content of histories) {

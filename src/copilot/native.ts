@@ -107,7 +107,13 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
     const content = message.content as NativeBlock[]
     const placeholderIndexes = content.flatMap((block, index) =>
       block.type === "server_tool_use" && block.name === "web_search" ? [index] : [])
+    const resultCount = content.filter((block) => block.type === "web_search_tool_result").length
     if (placeholderIndexes.length === 0) {
+      // A relay result whose search was dropped would reach upstream with nothing to answer.
+      if (content.some((block) => block.type === "web_search_tool_result" && String(block.tool_use_id).startsWith(bridgePrefix))) {
+        throw invalidRequest("Incomplete bridge search history.")
+      }
+
       return [message]
     }
 
@@ -163,12 +169,13 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
       throw invalidRequest("Invalid bridge decision boundary.")
     }
 
-    // A second copy of a result would reach upstream with no search left to answer.
-    const markerIds = new Set(calls.map((call) => content[call.placeholderIndex]!.id))
-    const after = decisionLength + calls.length
-    if (content.slice(after).some((block) => block.type === "web_search_tool_result" && markerIds.has(block.tool_use_id as string | undefined))) {
-      throw invalidRequest("Invalid bridge search history.")
+    // Each search has exactly one result. Any other result would reach upstream with no
+    // search left to answer.
+    if (resultCount !== calls.length) {
+      throw invalidRequest("Incomplete bridge search history.")
     }
+
+    const after = decisionLength + calls.length
 
     const resultTurn: ClaudeMessage = {
       role: "user",
