@@ -159,8 +159,15 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
         const call = replacements.get(blockIndex)
         return call ? { ...block, type: "tool_use", id: call.id, name: call.name } : block
       })
-    if (decision.some((block) => block.type === "server_tool_use")) {
+    if (decision.some((block) => block.type === "server_tool_use" || block.type === "web_search_tool_result")) {
       throw invalidRequest("Invalid bridge decision boundary.")
+    }
+
+    // A second copy of a result would reach upstream with no search left to answer.
+    const markerIds = new Set(calls.map((call) => content[call.placeholderIndex]!.id))
+    const after = decisionLength + calls.length
+    if (content.slice(after).some((block) => block.type === "web_search_tool_result" && markerIds.has(block.tool_use_id as string | undefined))) {
+      throw invalidRequest("Invalid bridge search history.")
     }
 
     const resultTurn: ClaudeMessage = {
@@ -170,7 +177,6 @@ function normalizeNativeHistory(messages: ClaudeMessage[]): ClaudeMessage[] {
     generatedResults.add(resultTurn)
 
     const turns: ClaudeMessage[] = [{ ...message, content: decision } as ClaudeMessage, resultTurn]
-    const after = decisionLength + calls.length
     if (content.length > after) {
       turns.push({ ...message, content: content.slice(after) } as ClaudeMessage)
     }
