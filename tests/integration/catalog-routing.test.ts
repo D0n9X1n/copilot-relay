@@ -156,6 +156,118 @@ const assertReply = async (response: Response, id: string, stream: boolean) => {
   }
 }
 
+const readFileCall = (id: string, file_path: string) => ({ type: "tool_use" as const, id, name: "Read", input: { file_path } })
+
+async function sendToolHistory(model: string, payload: Partial<ClaudeMessagesPayload>, retry = false) {
+  runtimeState.modelRouting = { models: [model] }
+  const endpoints = retry ? ["/chat/completions", "/responses"] : ["/chat/completions"]
+  const config = configFor(model, { supportedEndpoints: endpoints })
+  const seen: RecordedRequest[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      seen.push(request)
+      if (retry && request.path === "/chat/completions") {
+        return Response.json({ error: { code: "unsupported_api_for_model" } }, { status: 400 })
+      }
+
+      return reply(request)
+    },
+    refresh: async () => assert.fail("Unexpected refresh"),
+  }, async () => assertReply(await post(config, payload), model, payload.stream ?? false))
+
+  assert.deepEqual(seen.map((request) => request.path), endpoints)
+  return seen.map((request) => JSON.parse(request.body!))
+}
+
+test("Neon chat keeps parallel reads in call order without swapping file contents", async () => {
+  const [{ messages }] = await sendToolHistory("gemini-4-neon", {
+    stream: true,
+    tools: [{ name: "Read", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }],
+    messages: [
+      { role: "user", content: "Match filenames to functions." },
+      { role: "assistant", content: [readFileCall("z", "workers.py"), readFileCall("a", "dashboard.py")] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "a", content: "def report():" },
+        { type: "tool_result", tool_use_id: "z", content: "def publish(worker, offset):" },
+        { type: "text", text: "Quote the definitions." },
+      ] },
+    ],
+  })
+
+  assert.deepEqual(messages[1].tool_calls, [
+    { id: "z", type: "function", function: { name: "Read", arguments: '{"file_path":"workers.py"}' } },
+    { id: "a", type: "function", function: { name: "Read", arguments: '{"file_path":"dashboard.py"}' } },
+  ])
+  assert.deepEqual(messages.slice(2), [
+    { role: "tool", tool_call_id: "z", content: "def publish(worker, offset):" },
+    { role: "tool", tool_call_id: "a", content: "def report():" },
+    { role: "user", content: "Quote the definitions." },
+  ])
+})
+
+test("Neon chat orders each complete batch before moving images and leaves the Responses retry untouched", async () => {
+  const read = (id: string) => readFileCall(id, `${id}.png`)
+  const image = (id: string, data: string) => ({
+    type: "tool_result" as const,
+    tool_use_id: id,
+    content: [{ type: "image" as const, source: { type: "base64" as const, media_type: "image/png" as const, data } }],
+  })
+  const marked = { ...image("b", "BBBB"), cache_control: { type: "ephemeral" } }
+  const [{ messages }, { input }] = await sendToolHistory("gemini-4-neon", {
+    messages: [
+      { role: "user", content: "Compare the images." },
+      { role: "assistant", content: [read("a"), read("b"), read("c")] },
+      { role: "user", content: [marked, image("c", "CCCC"), image("a", "AAAA")] },
+      { role: "assistant", content: [read("d"), read("e")] },
+      { role: "user", content: [image("e", "EEEE"), image("d", "DDDD")] },
+    ],
+  }, true)
+
+  assert.deepEqual(messages.map((message: { role: string; tool_call_id?: string }) => message.tool_call_id ?? message.role),
+    ["user", "assistant", "a", "b", "c", "user", "assistant", "d", "e", "user"])
+  assert.deepEqual(messages[3].copilot_cache_control, { type: "ephemeral" })
+  assert.deepEqual(messages[5].content, [
+    { type: "text", text: "Image output of tool call a:" },
+    { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+    { type: "text", text: "Image output of tool call b:" },
+    { type: "image_url", image_url: { url: "data:image/png;base64,BBBB" } },
+    { type: "text", text: "Image output of tool call c:" },
+    { type: "image_url", image_url: { url: "data:image/png;base64,CCCC" } },
+  ])
+  const outputs = input.filter((item: { type: string }) => item.type === "function_call_output")
+  assert.deepEqual(outputs.map((item: { call_id: string }) => item.call_id), ["b", "c", "a", "e", "d"])
+})
+
+test("Neon chat leaves ambiguous or interrupted batches alone and other models keep client order", async () => {
+  const read = (id: string) => readFileCall(id, `${id}.txt`)
+  const result = (id: string) => ({ type: "tool_result" as const, tool_use_id: id, content: `file ${id}` })
+  for (const [model, calls, results] of [
+    ["gemini-4-neon", ["a", "b"], ["a", "b"]],
+    ["gemini-4-neon", ["a", "b", "c"], ["b", "a"]],
+    ["gemini-4-neon", ["a", "b"], ["b", "a", "c"]],
+    ["gemini-4-neon", ["a", "b"], ["b", "x"]],
+    ["gemini-4-neon", ["a", "b"], ["b", "b"]],
+    ["gemini-4-neon", ["a", "a"], ["b", "a"]],
+    ["gemini-4-neon", ["a", ""], ["", "a"]],
+    ["gemini-4-neon", ["a", "b"], ["b", "pause", "a"]],
+    ["gemini-4-carbon", ["a", "b"], ["b", "a"]],
+    ["grok-4.7", ["a", "b"], ["b", "a"]],
+  ] as const) {
+    const [{ messages }] = await sendToolHistory(model, {
+      messages: [
+        { role: "user", content: "Read the files." },
+        { role: "assistant", content: calls.map(read) },
+        ...results.map((id) => ({ role: "user" as const, content: id === "pause" ? "pause" : [result(id)] })),
+        { role: "user", content: "Continue." },
+      ],
+    })
+
+    assert.deepEqual(messages.slice(2, -1), results.map((id) => id === "pause"
+      ? { role: "user", content: "pause" }
+      : { role: "tool", tool_call_id: id, content: `file ${id}` }), `${model}: ${calls} / ${results}`)
+  }
+})
+
 const geminiChatModels = ["gemini-4-neon", "gemini-4-carbon"]
 
 for (const model of geminiChatModels) {
