@@ -12,7 +12,7 @@ import {
 } from "~/lib/models"
 import { boundModelOutputTokens, getCachedCopilotModel, resolveModelReasoningEffort } from "~/copilot/models"
 import { requireCopilotEndpoint } from "~/copilot/endpoint"
-import { buildChatRequestPayload, type ChatCompletionsRequestPayload } from "./chat-payload"
+import { buildChatRequestPayload, orderNeonToolResults, type ChatCompletionsRequestPayload } from "./chat-payload"
 import { markDiscardedResponse } from "~/lib/request-trace"
 import { collectChatCompletionStream, normalizeChatCompletionStream, type ChatStreamEvent } from "~/copilot/stream"
 import {
@@ -251,10 +251,10 @@ export const createChatCompletions = async (
     stream: bufferResponse ? true : payload.stream,
   }
   const useResponsesApi = selection.endpoint === "/responses"
-  // /responses carries tool-result images in function_call_output; only the chat route moves them.
-  const compatiblePayload = withOutputSchemaInstruction(
-    useResponsesApi ? upstreamPayload : normalizeFinalAssistantPrefill(moveToolImagesToUserMessages(upstreamPayload)),
-  )
+  // Responses carries images in function_call_output and must retry with the original history.
+  const routedPayload = useResponsesApi ? upstreamPayload
+    : normalizeFinalAssistantPrefill(moveToolImagesToUserMessages(orderNeonToolResults(upstreamPayload)))
+  const compatiblePayload = withOutputSchemaInstruction(routedPayload)
 
   const provider = getCopilotProviderContext(config)
   const enableVision = messagesIncludeImage(compatiblePayload.messages)
