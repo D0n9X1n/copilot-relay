@@ -153,6 +153,9 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
       import { promisify } from "node:util";
       import { redirectGitHubTo, refuseExternalConnections } from "./tests/fixtures/network.ts";
       const listenerLookups = [];
+      for (const [key, value] of Object.entries(${JSON.stringify({ ...testHomeEnv(home), CODEX_HOME: codexHome })})) {
+        assert.equal(process.env[key], value, key);
+      }
       if (${args[0] === "status"}) {
         childProcess.execFile = () => { throw new Error("Unexpected process inspection"); };
         childProcess.execFile[promisify.custom] = async (file, args) => {
@@ -355,13 +358,28 @@ test("whole review starts from the saved picks and an empty confirmation stays e
 test("status rechecks both shared Codex files against confirmed setup without changing historical setup JSON", async (t) => {
   const f = await fixture(t)
   await fs.unlink(f.client)
+  const pid = path.join(f.home, ".copilot-relay", "copilot-relay.pid")
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "parent-profile-"))
+  const overrides = testHomeEnv(outside)
+  const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]))
+  Object.assign(process.env, overrides)
+  t.after(async () => {
+    Object.assign(process.env, previous)
+    await fs.rm(outside, { recursive: true, force: true })
+  })
+  await assert.rejects(fs.lstat(pid), { code: "ENOENT" })
   const applied = await f.run(["setup", "codex-cli", "codex-app"])
   assert.equal(applied.code, 0, applied.output)
+  await assert.rejects(fs.lstat(pid), { code: "ENOENT" })
   const status = async (codexHome?: string) => {
     const result = await f.run(["status", "--json"], undefined, undefined, false, codexHome)
     assert.equal(result.code, 1, result.output)
     assert.doesNotMatch(result.output, /requestedPath|resolvedPath|ownerOnly|digest|fixture-rotated-key/)
-    const { setup, clientSetup } = JSON.parse(result.output)
+    const { setup, clientSetup, running } = JSON.parse(result.output)
+    assert.equal(running, false)
+    await assert.rejects(fs.lstat(pid), { code: "ENOENT" })
+    assert.deepEqual(await fs.readdir(outside), [])
+    assert.equal(clientSetup.choice, "saved")
     assert.deepEqual(setup, {
       "claude-code-cli": "unknown", "claude-code-app": "unknown", "codex-cli": "current", "codex-app": "current", "copilot-cli": "unknown", "copilot-app": "unknown",
     })

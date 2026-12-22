@@ -8,6 +8,7 @@ import { assertFileSnapshotUnchanged, decodeFileText, type FileSnapshot } from "
 import { sameFile, sameOpenedFile } from "./file-identity"
 import { paths } from "./paths"
 import type { VerifiedFile } from "./setup-files"
+import { readStableFile } from "./stable-read"
 
 const posix = process.platform !== "win32"
 const safeRead = fs.constants.O_RDONLY | (posix ? fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK : 0)
@@ -143,17 +144,10 @@ const readVerified = async (parents: Directory[], file: string, expectedDigest: 
   await checkParents(parents)
   const before = await fs.lstat(file)
   requireSafe(privateFile(before))
-  const handle = await fs.open(file, safeRead)
-  try {
-    const opened = await handle.stat()
-    requireSafe(privateFile(opened) && sameOpenedFile(before, opened))
-    requireSafe(digest(decodeFileText(await handle.readFile())) === expectedDigest)
-    checkVerifiedFile(before, await fs.lstat(file))
-    await checkParents(parents)
-    return before
-  } finally {
-    await handle.close()
-  }
+  const { stat } = await readStableFile(file, before, () => checkParents(parents), (bytes) => {
+    requireSafe(digest(decodeFileText(bytes)) === expectedDigest)
+  })
+  return stat
 }
 
 const publish = async (parents: Directory[], file: string, content: string, acceptExisting: boolean) => {
