@@ -9,9 +9,9 @@ import type { AppConfig } from "./app-config"
 import { FileConflictError, writeFileSnapshot, type FileSnapshot } from "./atomic-file"
 import { isSetupTarget, setupTargets, type SetupOutcome, type SetupTarget } from "./client-setup"
 import { getClaudeConfigPath, getCodexHome, getCopilotProvidersPath } from "./defaults"
-import { sameOpenedFile } from "./file-identity"
 import { paths } from "./paths"
 import type { SetupSelectionState } from "./setup-receipt"
+import { readStableFile } from "./stable-read"
 
 export interface ClientPicksDocument {
   targets: SetupTarget[] | undefined
@@ -67,39 +67,19 @@ const localPath = async (file: string, privateStore = false): Promise<string> =>
   return path.join(await fs.realpath(home), relative)
 }
 
-// Open the canonical name once and check the handle before reading. Never reopen a link to read its bytes.
-const readChecked = async (requested: string, resolved: string, before: Stats) => {
-  if (!before.isFile()) {
-    throw unsafe()
-  }
-
-  const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
-  const handle = await fs.open(resolved, flags)
-  try {
-    const opened = await handle.stat()
-    if (!opened.isFile() || !sameOpenedFile(before, opened) || await fs.realpath(requested) !== resolved) {
+const readChecked = (requested: string, resolved: string, before: Stats, store?: "private" | "import") =>
+  readStableFile(resolved, before, async () => {
+    if (store && await localPath(requested, store === "private") !== resolved || await fs.realpath(requested) !== resolved) {
       throw unsafe()
     }
-
-    const bytes = await handle.readFile()
-    const after = await fs.lstat(resolved)
-    if (!sameOpenedFile(after, opened) || after.ctimeMs !== before.ctimeMs || after.size !== bytes.length
-      || await fs.realpath(requested) !== resolved) {
-      throw unsafe()
-    }
-
-    return bytes
-  } finally {
-    await handle.close()
-  }
-}
+  })
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const privateSnapshot = async (requestedPath: string): Promise<FileSnapshot> => {
   const resolvedPath = await localPath(requestedPath, true)
-  let stat: Stats
+  let before: Stats
   try {
-    stat = await fs.lstat(resolvedPath)
+    before = await fs.lstat(resolvedPath)
   } catch (error) {
     if (!missing(error)) {
       throw error
@@ -108,7 +88,8 @@ const privateSnapshot = async (requestedPath: string): Promise<FileSnapshot> => 
     return { requestedPath, resolvedPath, raw: null, identity: null, mode: 0o600 }
   }
 
-  const raw = utf8.decode(await readChecked(requestedPath, resolvedPath, stat))
+  const { bytes, stat } = await readChecked(requestedPath, resolvedPath, before, "private")
+  const raw = utf8.decode(bytes)
   if (await localPath(requestedPath, true) !== resolvedPath) {
     throw unsafe()
   }
@@ -329,8 +310,7 @@ const validBytes = (role: Destination["role"], bytes: Buffer): boolean => {
 }
 
 const inspectFile = async (dest: Destination, resolved: string): Promise<Observation> => {
-  const stat = await fs.lstat(resolved)
-  const bytes = await readChecked(dest.path, resolved, stat)
+  const { bytes, stat } = await readChecked(dest.path, resolved, await fs.lstat(resolved), dest.role === "import" ? "import" : undefined)
   // A verified digest already proves the bytes were validated. Decode and parse only if a
   // target needs a new check, sharing that result between the CLI and app for this report.
   let valid: boolean | undefined
