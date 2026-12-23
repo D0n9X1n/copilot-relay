@@ -105,6 +105,13 @@ persistent inconsistency fail closed. Publication checks may reacquire a read,
 but still compare its full identity (including `ctime`) against the caller's
 original snapshot. Stale writes are never retried.
 
+`readStableFile` in `src/lib/stable-read.ts` applies the same `ctime`-only retry
+rule to saved client choices, verification receipts, client files inspected by
+`status`, Claude Desktop imports and first-original backups. Each retry reopens
+the file, checks the handle against the path and compares the bytes with the
+first read. The function returns the bytes and final file metadata from the same
+stable attempt. Write checks still compare `ctime`.
+
 > Once a key is materialized, its saved value wins over a new shipped default.
 
 No default migration is added. A user's pin belongs to the user; the old
