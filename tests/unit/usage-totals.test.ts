@@ -126,6 +126,19 @@ test("a second flush, a second read and a restart never count a call twice", asy
   assert.deepEqual((await readUsageTotals()).map((total) => [total.requests, total.estimatedCostUsd]), [[2, 0.5]])
 })
 
+test("the last save is tried again when another relay wrote the file in between", async (t) => {
+  startUsageTotals(never)
+  recordUsage(call())
+  const mkdir = t.mock.method(fs, "mkdir", async () => {
+    mkdir.mock.restore()
+    const other = { day: "2026-10-03", model: "claude-opus-5.5", route: "/v1/messages", ...countCall(call()) }
+    await fs.writeFile(paths.usagePath, JSON.stringify({ version: 1, totals: [other] }))
+  })
+
+  await stopUsageTotals()
+  assert.deepEqual((await readUsageTotals()).map((total) => total.requests), [2])
+})
+
 test("the running relay writes on its own within the interval", async () => {
   startUsageTotals(10)
   recordUsage(call())

@@ -235,5 +235,9 @@ export const startUsageTotals = (intervalMs = flushIntervalMs): void => {
 export const stopUsageTotals = async (): Promise<void> => {
   clearInterval(flushTimer)
   flushTimer = undefined
-  await flushUsageTotals()
+  // Relays of several sessions share the file. Nothing retries after this, so a write that lost to
+  // another relay is tried again here.
+  for (let attempt = 0; attempt < 5 && (attempt === 0 || waiting.size > 0); attempt++) {
+    await flushUsageTotals()
+  }
 }
