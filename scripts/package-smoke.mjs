@@ -107,6 +107,15 @@ try {
     const lock = JSON.parse(await fs.readFile(path.join(root, "package-lock.json"), "utf8"))
     // packages[""] is the root project; every other key is an installed path.
     assert.deepEqual(manifest.dependencies, lock.packages[""].dependencies)
+
+    // dist/ holds the gpt-tokenizer encodings the relay loads. An install must not download that
+    // package too, and its MIT license must travel with the copied code.
+    assert.equal(manifest.dependencies["gpt-tokenizer"], undefined)
+    assert.equal(
+      await fs.readFile(path.join(installed, "dist", "gpt-tokenizer-LICENSE"), "utf8"),
+      await fs.readFile(path.join(root, "node_modules", "gpt-tokenizer", "LICENSE"), "utf8"),
+    )
+
     for (const [location, dependency] of Object.entries(lock.packages)) {
       if (!location || dependency.dev) {
         continue
@@ -332,15 +341,16 @@ try {
         response.end(JSON.stringify({
           // The live catalog's endpoint shapes: the default GPT model on Responses only, Opus on native
           // Messages and Chat Completions, so the packed relay picks each route from the catalog.
+          // Different tokenizers make the packed relay load two of its bundled encoding files.
           data: [
-            { id: "gpt-6.2-astra", endpoints: ["/responses", "ws:/responses"] },
-            { id: "claude-opus-5.5", endpoints: ["/v1/messages", "/chat/completions"] },
-          ].map(({ id, endpoints }) => ({
+            { id: "gpt-6.2-astra", tokenizer: "o200k_base", endpoints: ["/responses", "ws:/responses"] },
+            { id: "claude-opus-5.5", tokenizer: "cl100k_base", endpoints: ["/v1/messages", "/chat/completions"] },
+          ].map(({ id, tokenizer, endpoints }) => ({
             id,
             supported_endpoints: endpoints,
             capabilities: {
               type: "chat",
-              tokenizer: "o200k_base",
+              tokenizer,
               limits: {
                 max_context_window_tokens: 32768,
                 max_prompt_tokens: 16384,
@@ -479,16 +489,21 @@ try {
     assert.deepEqual((await discovery.json()).data.map(({ id }) => id), ["gpt-6.2-astra", "claude-opus-5.5"])
 
     const beforeTokens = requests.length
-    const counted = await request("/v1/messages/count_tokens", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "gpt-6.2-astra",
-        messages: [{ role: "user", content: "Count the tokens in this offline packaged smoke request." }],
-      }),
-    })
-    assert.equal(counted.status, 200)
-    assert.ok((await counted.json()).input_tokens > 1, "real dynamic tokenizer must not fall back to 1")
+    // Exact counts for text the two encodings split differently: a failed count answers 1, and a
+    // damaged or wrong encoding table answers another number.
+    for (const [model, expected] of [["gpt-6.2-astra", 31], ["claude-opus-5.5", 43]]) {
+      const counted = await request("/v1/messages/count_tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "Count these tokens offline: 敏捷的棕色狐狸 👩‍👩‍👧‍👦" }],
+        }),
+      })
+      assert.equal(counted.status, 200)
+      assert.deepEqual(await counted.json(), { input_tokens: expected }, model)
+    }
+
     assert.equal(requests.length, beforeTokens, "token counting must remain local")
 
     for (const model of ["gpt-6.2-astra", "claude-opus-5.5"]) {
@@ -528,7 +543,7 @@ try {
     }
 
     const startup = stripVTControlCharacters(output)
-    const loaded = startup.indexOf("Tokenizers loaded: o200k_base")
+    const loaded = startup.indexOf("Tokenizers loaded: o200k_base, cl100k_base")
     assert.ok(
       loaded !== -1 && loaded < startup.indexOf("SMOKE_LISTENING"),
       `tokenizers must load before the server listens:\n${startup}`,
