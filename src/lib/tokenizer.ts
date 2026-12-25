@@ -124,22 +124,19 @@ const calculateTokens = (
   return numTokens
 }
 
+// Text that spells a special token, such as <|endoftext|>, is ordinary text in a message. The
+// encoder throws on it unless told so.
+const asPlainText = { disallowedSpecial: new Set<string>() }
+
 const getEncodeChatFunction = async (encoding: string): Promise<Encoder> => {
-  if (encodingCache.has(encoding)) {
-    const cached = encodingCache.get(encoding)
-    if (cached) {
-      return cached
-    }
+  const cached = encodingCache.get(encoding)
+  if (cached) {
+    return cached
   }
 
   // count_tokens is advisory, so an unknown tokenizer falls back to o200k_base instead of failing.
-  if (!isSupportedTokenizer(encoding)) {
-    const fallback = (await encodingMap.o200k_base()) as Encoder
-    encodingCache.set(encoding, fallback)
-    return fallback
-  }
-
-  const encoder = (await encodingMap[encoding]()) as Encoder
+  const { encode } = await encodingMap[isSupportedTokenizer(encoding) ? encoding : "o200k_base"]()
+  const encoder: Encoder = { encode: (text) => encode(text, asPlainText) }
   encodingCache.set(encoding, encoder)
   return encoder
 }
