@@ -36,32 +36,6 @@ interface FollowerRun {
   stop: (signal?: NodeJS.Signals) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
 }
 
-const forceStopTree = (child: ChildProcess): void => {
-  if (process.platform === "win32") {
-    if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
-    }
-
-    return
-  }
-
-  // The CLI's tail child shares its stdout pipe, so the pipe can stay open after the CLI itself has
-  // exited, and "close" never fires. The CLI leads its own process group; kill the whole group
-  // even when the CLI is already gone.
-  if (child.pid !== undefined) {
-    try {
-      process.kill(-child.pid, "SIGKILL")
-      return
-    } catch {
-      // The group already exited; fall through to the child itself.
-    }
-  }
-
-  if (child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL")
-  }
-}
-
 const spawnLogsCli = (
   home: string,
   extraArgs: Array<string> = [],
@@ -69,8 +43,6 @@ const spawnLogsCli = (
 ): FollowerRun => {
   const child = spawn(process.execPath, ["--import", "tsx", entry, "logs", ...extraArgs], {
     cwd,
-    // Its own process group on POSIX, so a forced stop reaches the tail child too.
-    detached: process.platform !== "win32",
     env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1", ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -174,23 +146,13 @@ const spawnLogsCli = (
       return exitResult
     }
 
-    // The CLI has exited but its pipe is still open, so only a child it left behind can hold it.
-    if (child.exitCode !== null || child.signalCode !== null) {
-      forceStopTree(child)
-      return await waitForExit(5_000)
-    }
-
-    if (process.platform === "win32") {
-      forceStopTree(child)
-      return await waitForExit()
-    }
-
+    // On Windows kill() ends the process at once, whatever the signal.
     child.kill(signal)
 
     try {
       return await waitForExit(5_000)
     } catch {
-      forceStopTree(child)
+      child.kill("SIGKILL")
       return await waitForExit(5_000)
     }
   }
@@ -208,40 +170,6 @@ const spawnLogsCli = (
   }
 }
 
-test("stopping the logs command ends even when the CLI died and left its tail holding stdout", { skip: process.platform === "win32", timeout: 30_000 }, async (t) => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-orphan-"))
-  const logFile = todayLogPath(home)
-  await fs.mkdir(path.dirname(logFile), { recursive: true })
-  await fs.writeFile(logFile, "2026-12-07T00:00:00.000Z info first\n", "utf8")
-
-  const follower = spawnLogsCli(home)
-  // This test orphans tail on purpose, so its teardown does not rely on the stop() it checks: it
-  // kills the follower's process group directly and removes the fixture even if that fails.
-  t.after(async () => {
-    try {
-      if (!follower.exited() && follower.child.pid !== undefined) {
-        process.kill(-follower.child.pid, "SIGKILL")
-      }
-    } catch {
-      // The process group already exited.
-    } finally {
-      await fs.rm(home, { recursive: true, force: true })
-    }
-  })
-
-  await follower.waitForOutput((output) => output.includes("first"))
-
-  // Kill only the CLI, as a crash would, and wait until the process itself is gone. Its tail child
-  // still holds the stdout pipe, so the pipe has not closed.
-  const leaderGone = new Promise<void>((resolve) => follower.child.once("exit", () => resolve()))
-  follower.child.kill("SIGKILL")
-  await leaderGone
-  assert.equal(follower.exited(), false)
-
-  await follower.stop("SIGTERM")
-  assert.equal(follower.exited(), true)
-})
-
 test("logs prints the last ten lines of today's log and follows appended lines", { timeout: process.platform === "win32" ? 60_000 : 30_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-cmd-"))
   const logFile = todayLogPath(home)
@@ -257,8 +185,8 @@ test("logs prints the last ten lines of today's log and follows appended lines",
     await fs.rm(home, { recursive: true, force: true })
   })
 
-  // Allow the first Windows CLI/PowerShell launch its own bounded startup budget. Appends below
-  // keep the normal 15-second deadline; this does not relax byte or line-count assertions.
+  // The first CLI launch on Windows has its own startup budget. Appends below keep the normal
+  // 15-second deadline.
   await follower.waitForOutput((output) => splitLines(output).length >= 10, process.platform === "win32" ? 45_000 : 15_000)
   if (process.platform === "win32") {
     t.diagnostic(`Initial log follower output after ${Math.round(performance.now() - started)}ms`)
@@ -285,8 +213,8 @@ test("logs delivers consecutive immediate appends without extra wakeup writes an
   const logFile = todayLogPath(home)
   await fs.mkdir(path.dirname(logFile), { recursive: true })
 
-  // Place a 3-byte UTF-8 character across byte offset 65536 of the emitted last ten lines so both
-  // reverse scanning and 64 KiB chunk streaming split its bytes without corrupting raw output.
+  // Place a 3-byte UTF-8 character across byte offset 65536 of the emitted last ten lines so
+  // reading in 64 KiB pieces splits its bytes without corrupting raw output.
   const padding = "a".repeat(7_000)
   const earlierLines = [
     "2026-12-06T00:00:00.000Z info skipped-1",
@@ -456,7 +384,7 @@ test("logs exits 0 on POSIX when the downstream stdout pipe closes", { skip: pro
   assert.equal(follower.stderr(), "")
 })
 
-test("logs exits 0 on parent-only SIGINT even when stdout pipe is backpressured", { skip: process.platform === "win32", timeout: 20_000 }, async (t) => {
+test("logs exits 0 on SIGINT even when the stdout pipe is full", { skip: process.platform === "win32", timeout: 20_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-backpressure-"))
   const logFile = todayLogPath(home)
   await fs.mkdir(path.dirname(logFile), { recursive: true })
@@ -464,7 +392,6 @@ test("logs exits 0 on parent-only SIGINT even when stdout pipe is backpressured"
 
   const child = spawn(process.execPath, ["--import", "tsx", entry, "logs"], {
     cwd,
-    detached: true,
     env: { ...process.env, ...testHomeEnv(home), NO_COLOR: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -475,14 +402,7 @@ test("logs exits 0 on parent-only SIGINT even when stdout pipe is backpressured"
   })
 
   t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
-      try {
-        process.kill(-child.pid, "SIGKILL")
-      } catch {
-        // Process group already exited.
-      }
-    }
-
+    child.kill("SIGKILL")
     child.stdout?.destroy()
     child.stderr?.destroy()
     await fs.rm(home, { recursive: true, force: true })
@@ -516,9 +436,8 @@ test("logs exits 0 on parent-only SIGINT even when stdout pipe is backpressured"
     child.once("exit", onEarlyExit)
   })
 
-  assert.ok(child.pid !== undefined)
-  // Signal only the parent CLI process while keeping the pipe open and undrained.
-  process.kill(child.pid, "SIGINT")
+  // The pipe stays open and undrained, so the write in progress never completes.
+  child.kill("SIGINT")
 
   // Wait for process exit rather than stream close because stdout stays intentionally undrained.
   const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
@@ -541,7 +460,7 @@ test("logs exits 0 on parent-only SIGINT even when stdout pipe is backpressured"
   assert.equal(exit.signal, null)
 })
 
-test("logs reports nonzero on stdout EFBIG and exits 1 when follower is missing with closed stderr", { skip: process.platform === "win32", timeout: 25_000 }, async (t) => {
+test("logs exits 1 on stdout EFBIG, and when the log is missing and stderr is closed", { skip: process.platform === "win32", timeout: 25_000 }, async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-posix-edge-"))
   const logFile = todayLogPath(home)
   await fs.mkdir(path.dirname(logFile), { recursive: true })
@@ -575,7 +494,7 @@ test("logs reports nonzero on stdout EFBIG and exits 1 when follower is missing 
     "rd, wr = os.pipe()",
     "os.close(rd)",
     "try:",
-    "  p2 = subprocess.Popen([node, '--import', 'tsx', entry, 'logs'], stdout=subprocess.DEVNULL, stderr=wr, stdin=subprocess.DEVNULL, env={**env, 'PATH': str(pathlib.Path(tmp) / 'empty-path')}, start_new_session=True)",
+    "  p2 = subprocess.Popen([node, '--import', 'tsx', entry, 'logs'], stdout=subprocess.DEVNULL, stderr=wr, stdin=subprocess.DEVNULL, env={**env, 'HOME': str(pathlib.Path(tmp) / 'empty-home')}, start_new_session=True)",
     "  try:",
     "    code2 = p2.wait(timeout=10)",
     "  finally:",
@@ -598,4 +517,24 @@ test("logs reports nonzero on stdout EFBIG and exits 1 when follower is missing 
   assert.notEqual(parsed.err1.trim(), "")
   assert.equal(parsed.err1.includes("node:events"), false, parsed.err1)
   assert.equal(parsed.code2, 1)
+})
+
+test("logs --request prints a finished request and exits by itself", { timeout: 30_000 }, async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-logs-request-"))
+  const logFile = todayLogPath(home)
+  const id = "3b241101-e2bb-4255-8caf-4136c566a962"
+  const entry = `2026-12-06T00:00:01.000Z error request_id=${id} ${"日".repeat(20_000)}\n`
+  await fs.mkdir(path.dirname(logFile), { recursive: true })
+  await fs.writeFile(logFile, `2026-12-06T00:00:00.000Z info other\n${entry.repeat(8)}`)
+
+  const command = spawnLogsCli(home, ["--errors", "--request", id])
+  t.after(async () => {
+    await command.stop("SIGTERM")
+    await fs.rm(home, { recursive: true, force: true })
+  })
+
+  // More than a pipe holds, so an exit before the last write completed would lose the end.
+  assert.deepEqual(await command.waitForExit(), { code: 0, signal: null })
+  assert.equal(command.stdout(), entry.repeat(8))
+  assert.equal(command.stderr(), "")
 })

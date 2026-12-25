@@ -267,16 +267,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      issues: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.commit }}
+          # The moved-tag check reads the local tag.
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -292,9 +288,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VALIDATED_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
-          # The notes are rendered from the tag, and GitHub attaches the release to the tag on the
-          # remote, so both the checked-out tag and the remote one must still name the commit the
-          # assets were built from: before the notes, just before each write, and after the last.
+          # GitHub attaches the release to the tag on the remote, so both that tag and the checked-out
+          # one must still name the commit the assets were built from: first, just before each write,
+          # and after the last.
           # A failed check stops the job; nothing is deleted, since an unreadable tag is not proof
           # that it moved, and the release at the tag may no longer be the one this job wrote.
           remote_tag_commit() {
@@ -323,13 +319,13 @@ jobs:
           mkdir release
           cp candidates/npm/* release/
           tag="${RELEASE_TAG}"
-          notes_file="$(mktemp)"
           comparison="$(mktemp -d)"
-          trap 'rm -f "$notes_file"; rm -rf "$comparison"' EXIT
-          python3 scripts/release-notes.py "$tag" release > "$notes_file"
+          trap 'rm -rf "$comparison"' EXIT
           # A prerelease (a hyphen in the tag) is marked as one on GitHub too.
           prerelease=()
-          case "$tag" in *-*) prerelease=(--prerelease) ;; esac
+          case "$tag" in
+            *-*) prerelease=(--prerelease) ;;
+          esac
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" > "$comparison/state.json" 2> "$comparison/lookup.err"; then
             for file in release/*; do
               name="$(basename "$file")"
@@ -346,11 +342,11 @@ jobs:
               fi
             done
             tag_unmoved || refuse_moved_tag
-            gh release edit "$tag" --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
+            gh release edit "$tag" --title "copilot-relay ${tag}" "${prerelease[@]}"
           else
             grep -q '(HTTP 404)' "$comparison/lookup.err" || { printf '%s\n' 'GitHub release lookup failed; refusing publication.' >&2; exit 1; }
             tag_unmoved || refuse_moved_tag
-            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
+            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes "Documentation: https://github.com/${GITHUB_REPOSITORY}/wiki" "${prerelease[@]}"
           fi
           # A tag that moved during the last write fails the run, so a person checks the release.
           tag_unmoved || refuse_moved_tag

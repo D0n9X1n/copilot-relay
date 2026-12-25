@@ -18,7 +18,7 @@ let logRetentionDays = 3
 let nextLogCleanupCheckAt = 0
 
 // Matches the dated files getLogPath() writes, e.g. copilot-relay.2026-07-24.log.
-const datedLogFilePattern = new RegExp(
+export const datedLogFilePattern = new RegExp(
   `^${paths.logFileBaseName}\\.(\\d{4})-(\\d{2})-(\\d{2})\\.log$`,
 )
 
@@ -149,12 +149,9 @@ export const setLogLevel = (level: LogLevelName): void => {
 /**
  * Render one logged value with bounded, compact object inspection.
  *
- * `breakLength: Infinity` matters as much as the depth cap. The previous
- * `inspect(value, { depth: null })` pretty-printed each payload across
- * thousands of physical lines, which was both the dominant source of log volume
- * and the reason the `grep` recipes in wiki/EN-Logging-Troubleshooting.md
- * returned a fragment of an object instead of the matching entry. Raw line
- * separators must survive until redaction; wrapFileLog then escapes them.
+ * `breakLength: Infinity` matters as much as the depth cap: without it a payload spans thousands
+ * of physical lines, which fills the log and gives a line search a fragment instead of the entry.
+ * Raw line separators must survive until redaction; wrapFileLog then escapes them.
  */
 const formatLogValue = (value: unknown): string =>
   (typeof value === "string" ? value :
@@ -592,13 +589,14 @@ export const cleanupLogs = async (retentionDays: number): Promise<void> => {
   const entries = await fs.readdir(paths.logsDir, { withFileTypes: true })
   await Promise.all(
     entries
-      // Only the relay's legacy/dated names are ours. Service-manager stderr
-      // files and saved diagnostics may share this directory but are not swept.
-      .filter((entry) =>
-        entry.isFile()
-        && (entry.name === `${paths.logFileBaseName}.log` || datedLogFilePattern.test(entry.name)),
-      )
+      // Only a dated name is a log file of ours. Anything else in this directory stays.
+      .filter((entry) => entry.isFile())
       .map(async (entry) => {
+        const fileDate = parseLogFileDate(entry.name)
+        if (!fileDate || fileDate.getTime() >= cutoff) {
+          return
+        }
+
         const filePath = `${paths.logsDir}/${entry.name}`
         const current = await fs.lstat(filePath).catch((error: unknown) => {
           if (!isMissing(error)) {
@@ -608,14 +606,7 @@ export const cleanupLogs = async (retentionDays: number): Promise<void> => {
           return undefined
         })
 
-        if (!current?.isFile() || current.nlink !== 1) {
-          return
-        }
-
-        // The legacy undated file has no stamp, so it ages by mtime instead.
-        const fileDate = parseLogFileDate(entry.name)
-        const timestamp = fileDate?.getTime() ?? current.mtimeMs
-        if (timestamp < cutoff) {
+        if (current?.isFile() && current.nlink === 1) {
           await fs.rm(filePath, { force: true })
         }
       }),

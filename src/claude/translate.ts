@@ -40,11 +40,11 @@ import {
   type ClaudeToolNameMapper,
 } from "~/claude/tool-names"
 
-export function translateModelName(model: string): string {
+function translateModelName(model: string): string {
   return routeModelId(model)
 }
 
-export interface TranslateToOpenAIOptions {
+interface TranslateToOpenAIOptions {
   // The first upstream attempt determines the wire hints. The possibility of a Responses
   // retry separately determines whether it is safe to change Claude's system-message roles.
   endpoint?: CopilotEndpoint
@@ -106,10 +106,10 @@ export function translateToOpenAI(
 
 // Opus 5.5 on Chat Completions has no typed thinking history, so its earlier thinking is left out
 // rather than sent as assistant speech.
-export const omitsReplayedThinking = (model: string, endpoint: CopilotEndpoint | undefined): boolean =>
+const omitsReplayedThinking = (model: string, endpoint: CopilotEndpoint | undefined): boolean =>
   endpoint === "/chat/completions" && normalizeCopilotModelId(model).toLowerCase() === "claude-opus-5.5"
 
-export interface ThinkingReplay {
+interface ThinkingReplay {
   thinking_history: number
   thinking_unsigned: number
   assistant_text_chars: number
@@ -220,7 +220,7 @@ const strictUnsupportedKeys = ["allOf", "oneOf", "not", "if", "then", "else", "d
 // `additionalProperties: false`. Anthropic accepts optional properties, so any other schema is sent
 // with strict off and left unchanged: making a property required would change the reply the
 // client asked for.
-export function isStrictCompatibleSchema(schema: Record<string, unknown>): boolean {
+function isStrictCompatibleSchema(schema: Record<string, unknown>): boolean {
   return schema.type === "object" && schema.anyOf === undefined && isStrictCompatibleNode(schema)
 }
 

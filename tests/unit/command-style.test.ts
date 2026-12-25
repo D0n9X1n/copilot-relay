@@ -25,6 +25,7 @@ const config = toStatusConfig({
   port: 4142,
   thinkEffort: "max",
   upstreamTimeoutSeconds: 180,
+  updateCheck: true,
   youngGenerationMiB: 4,
   webSearchBackend: undefined,
 })

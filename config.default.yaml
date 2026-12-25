@@ -36,6 +36,11 @@ copilotBaseUrl: https://api.githubcopilot.com
 # percent-encode reserved characters in the user name and password.
 upstreamProxy:
 
+# Let copilot-relay status ask npm, at most once a day, whether a newer version
+# exists. The request goes through upstreamProxy and says nothing about you or
+# this install. Nothing is ever updated by itself. Only true/false accepted.
+updateCheck: true
+
 # Log verbosity:
 #   error - startup/preflight/request failures only
 #   info  - errors plus status, model/effort and semantic completion summaries
@@ -82,6 +87,11 @@ webSearchBackend:
 # Claude upstream protocol: auto uses native Messages when the catalog advertises it,
 # else the translated route the catalog advertises. Alternatives: messages, chat-completions.
 claudeUpstreamApi: auto
+
+# Log a warning when a local day's estimated cost in USD passes this amount, such
+# as 25 or 7.50. Empty sets no budget. The cost is an estimate, so requests are
+# never blocked. See copilot-relay usage --by day.
+dailyBudgetUsd:
 
 # Ordered upstream Copilot model IDs. The first is the default.
 models:

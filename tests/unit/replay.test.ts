@@ -231,7 +231,7 @@ test("UUID lookup skips a missing debug root but rejects symlinked failure roots
   }
 })
 
-test("complete failed count_tokens captures replay offline while Responses remain inspection-only", async () => {
+test("complete failed count_tokens and Responses captures replay offline", async () => {
   const { paths } = await import("../../src/lib/paths")
   const { formatLogDate } = await import("../../src/lib/paths")
   const config = { host: "localhost", port: 0, copilotBaseUrl: "http://127.0.0.1:1", copilotToken: "fixture-token", upstreamTimeoutMs: 1000, vsCodeVersion: "test" }
@@ -249,7 +249,7 @@ test("complete failed count_tokens captures replay offline while Responses remai
     assert.equal(manifest.captureState, "complete")
     assert.equal(manifest.status, 400)
     const result = await replayCapture(id)
-    assert.equal(result.verdict, route === "/v1/responses" ? "MALFORMED" : "MATCH")
+    assert.equal(result.verdict, "MATCH")
   }
 })
 

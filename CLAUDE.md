@@ -34,14 +34,13 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one 
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
 gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
-python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # read the notes first
 gh issue list --state open && gh pr list --state open   # both must be empty
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
 
-Release notes list one line per merged pull request — its title and `#N` — plus any commit pushed directly to `main`, so the PR title is what readers see. Write it for them.
+**No release notes.** The repository keeps none, and the GitHub release only links to the wiki, which describes the current version. Pull requests hold the history.
 
-**Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you previewed and checked; never tag an implicit `HEAD` that another merge may have moved.
+**Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you checked; never tag an implicit `HEAD` that another merge may have moved.
 
 Then verify it actually shipped — `npm view copilot-relay version` and `gh release view vX.Y.Z` — and close the milestone.
 
@@ -52,7 +51,6 @@ CI runs Node 22 and 26 on `ubuntu-latest`, `macos-latest`, **and `windows-latest
 - One per release tag, same title.
 - **Membership is decided by commit ancestry, not close dates.** Use `git tag --contains <merge-sha>` and take the earliest tag. Close timestamps are misleading: an issue closed minutes after a tag ships in the *next* release, and three issues were assigned wrongly this way before being corrected.
 - Items closed `wontfix` / `NOT_PLANNED` get **no milestone** — they shipped nothing, and attaching them misrepresents the release.
-- Description links to the release notes for that tag.
 - Close the milestone when its release ships.
 
 ## Documentation
@@ -71,8 +69,8 @@ Both audiences live there. High-level architecture *and* precise technical detai
 - `EN-Prompt-Caching` / `ZH-Prompt-Caching` — how prompt caching works: what Claude Code marks, what the relay sends on each route, how to measure the hit rate.
 - `EN-Codex` / `ZH-Codex` — Codex CLI and Codex app setup, model choice, what the relay changes, limits.
 - `EN-Copilot-App` / `ZH-Copilot-App` — GitHub Copilot app and Copilot CLI custom-provider setup, which wire API reaches a relay route, limits.
-- `EN-Logging-Troubleshooting` / `ZH-Logging-Troubleshooting` — log format and operational recipes.
-- Per-platform service pages.
+- `EN-Logging-Troubleshooting` / `ZH-Logging-Troubleshooting` — what to do per symptom, log format, captures and replay.
+- `EN-Background` / `ZH-Background` — `start --background`, what it writes on each system, and moving from a hand-written job.
 
 Keep the split clean *within* the wiki: user-facing configuration stays in Configuration, deep mechanics stay in Internals, and pages cross-link rather than restating each other. Duplicated prose is how the two trees drifted in the first place.
 
@@ -116,9 +114,9 @@ Configuration-first rule: if behavior might reasonably vary per user, add a conf
 
 Two invariants, both learned from a log that reached 9.3 GB:
 
-**One entry, one physical line.** `formatLogValue` needs *both* `compact: true` and `breakLength: Infinity`. The Node docs read as though the default `compact: 3` suffices — it does not. The number counts inner elements united, not a threshold, so it only collapses payloads nesting no deeper than that count. On a real 4-level error payload: `compact: 3` → 10 lines, `compact: 1` → **22**, `compact: true` → 1. `tests/unit/log-format.test.ts` pins this; do not "simplify" it away. Multi-line dumps also break every `grep` recipe in `wiki/EN-Logging-Troubleshooting.md`.
+**One entry, one physical line.** `formatLogValue` needs *both* `compact: true` and `breakLength: Infinity`. The Node docs read as though the default `compact: 3` suffices — it does not. The number counts inner elements united, not a threshold, so it only collapses payloads nesting no deeper than that count. On a real 4-level error payload: `compact: 3` → 10 lines, `compact: 1` → **22**, `compact: true` → 1. `tests/unit/log-format.test.ts` pins this; do not "simplify" it away. Multi-line dumps also break `copilot-relay logs --errors`, `logs --request` and every line search.
 
-**Retention needs rotation.** The active file is `copilot-relay.<local-date>.log`, resolved for each entry when it is logged, so it rotates at local midnight with no timer. Retention ages files by the **filename date**, falling back to mtime for undated files. Before rotation existed, retention aged one never-rotated file by mtime, every append refreshed that mtime, and it was never once eligible for deletion. Local date, not UTC — `logRetentionDays` is a human "how many days" setting.
+**Retention needs rotation.** The active file is `copilot-relay.<local-date>.log`, resolved for each entry when it is logged, so it rotates at local midnight with no timer. Retention ages files by the **filename date**, never by mtime, which every append refreshes; a file without a valid date in its name is left alone. Local date, not UTC — `logRetentionDays` is a human "how many days" setting.
 
 Log volume is bounded by time, not size. Accepted (#25).
 
@@ -128,7 +126,7 @@ Write for the next human reader. Brace every `if`/`else`/`for`/`while`/`do` body
 
 The test cannot check judgment: blank lines between logical steps, names that say what a value is or does, and comments that state how the code works and why rather than restate the next line. The full rule table, the closest ESLint rules and the reasons are under "Code style" in `wiki/EN-Development.md` and `wiki/ZH-Development.md`.
 
-**Code states how it works, never its history.** Comments, test names and strings say what the code does, how it works and the facts it depends on. They never cite an issue or PR number (such as "See #34") or tell how a bug was found; the code-style test fails on an issue or PR number, except in the release scripts' test fixtures, which hold real ones as data. That history belongs in commit messages, PR descriptions and the wiki; a reader must not need the issue tracker to understand the code.
+**Code states how it works, never its history.** Comments, test names and strings say what the code does, how it works and the facts it depends on. They never cite an issue or PR number (such as "See #34") or tell how a bug was found; the code-style test fails on an issue or PR number. That history belongs in commit messages, PR descriptions and the wiki; a reader must not need the issue tracker to understand the code.
 
 Keep formatting-only commits apart from renames and logic changes, so a reviewer can confirm the formatting commit compiles to the same program.
 

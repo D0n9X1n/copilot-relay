@@ -19,6 +19,7 @@ const config: AppConfig = {
   captureFailures: true,
   models: ["private-alpha", "private-beta"], apiKey: "fixture-private-key", host: "localhost", port: 4321,
   copilotBaseUrl: "https://example.invalid", logLevel: "info", logRetentionDays: 3, thinkEffort: "max", upstreamTimeoutSeconds: 180,
+  updateCheck: true,
   youngGenerationMiB: 4,
 }
 const { getClaudeConfigPath, getCodexHome, getCopilotProvidersPath } = await import("../../src/lib/defaults")

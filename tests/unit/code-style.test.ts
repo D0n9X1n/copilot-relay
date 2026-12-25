@@ -619,7 +619,7 @@ test("the scan covers source, test, script and root config files", () => {
     assert.ok(scanned.includes(expected), `${expected} was not scanned`)
   }
 
-  assert.ok(pythonFiles.map(displayPath).includes("scripts/release-issues.py"))
+  assert.ok(pythonFiles.map(displayPath).includes("scripts/publish-wiki.py"))
 })
 
 test("the checker reports each mechanical rule at the offending line", () => {
@@ -779,14 +779,9 @@ test("declarations use const or let with one variable each", () => {
   assertNoViolations("declarations")
 })
 
-// The release scripts read issue references as data, so their tests hold real ones as fixtures.
-const issueReferenceFixtures = new Set(["scripts/release-issues_tests.py", "scripts/release-notes_tests.py"])
-
 test("no source, test or script cites an issue or PR number", () => {
   assertNoViolations("issueNumbers")
-
-  const pythonSources = pythonFiles.map(displayPath).filter((file) => !issueReferenceFixtures.has(file))
-  assert.deepEqual(pythonCitations(pythonSources), [])
+  assert.deepEqual(pythonCitations(pythonFiles.map(displayPath)), [])
 })
 
 test("the issue-number check reports citations and leaves other uses of # alone", () => {
@@ -944,6 +939,21 @@ test("the Python checker reports compound one-liners, continued ones and case cl
     `${sample}:11 compound statement on one line`,
     `${sample}:17 compound statement on one line`,
   ])
+})
+
+// An export that no other file names is either dead code or a needless keyword.
+test("every export in src is named in another file", () => {
+  const withoutComments = (text: string) => text.replace(/^\s*(?:\/\/|\/?\*).*$/gm, "")
+  const names = new Map(scriptFiles.map((file) => [file, new Set(withoutComments(fs.readFileSync(file, "utf8")).match(/[\w$]+/g))]))
+  const exported = /^export (?:async )?(?:const|function|class|type|interface)\s*\*?\s*([\w$]+)/gm
+
+  const unused = scriptFiles.filter((file) => displayPath(file).startsWith("src/")).flatMap((file) => {
+    return [...fs.readFileSync(file, "utf8").matchAll(exported)]
+      .filter(([, name]) => !scriptFiles.some((other) => other !== file && names.get(other)?.has(name ?? "")))
+      .map(([, name]) => `${displayPath(file)} ${name}`)
+  })
+
+  assert.deepEqual(unused, [])
 })
 
 test("Python scripts keep one simple statement per line", () => {

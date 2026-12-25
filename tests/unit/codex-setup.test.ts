@@ -2,10 +2,53 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import test from "node:test"
+import test, { type TestContext } from "node:test"
 
-import { buildCodexCatalog, readCodexVendorFiles } from "../../src/codex/catalog"
-import { applyCodexSetup, CodexConfigError, editCodexConfig } from "../../src/codex/setup"
+import { buildCodexCatalog } from "../../src/codex/catalog"
+import { readInstalledCodexModels } from "../../src/codex/installed-models"
+import { CodexConfigError, editCodexConfig, planCodexSetup } from "../../src/codex/setup"
+import { findWindowsCommand } from "../../src/lib/windows-command"
+
+// No Codex is on PATH unless a test installs a fake one, so a real one never answers here.
+process.env.PATH = await fs.mkdtemp(path.join(os.tmpdir(), "no-codex-"))
+
+// An entry as Codex prints it, including a field the relay does not know.
+const astraEntry = {
+  slug: "gpt-6-astra",
+  display_name: "Codex Name",
+  visibility: "hide",
+  priority: 9,
+  context_window: 272_000,
+  max_context_window: 272_000,
+  model_messages: { instructions_template: "Codex's tuned instructions" },
+  later_codex_field: true,
+}
+const bundled = new Map<string, Record<string, unknown>>([[astraEntry.slug, astraEntry]])
+
+// The line of npm's codex.cmd that starts Codex; the lines before it only locate node.exe.
+const npmShim = "@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+
+/** Puts a `codex` running this Node script on PATH, laid out as npm installs it on this platform. */
+const installFakeCodex = async (t: TestContext, script: string): Promise<void> => {
+  const bin = await fs.mkdtemp(path.join(os.tmpdir(), "fake-codex-"))
+  if (process.platform === "win32") {
+    const target = path.join(bin, "node_modules", "@openai", "codex", "bin", "codex.js")
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, script)
+    await fs.writeFile(path.join(bin, "codex.cmd"), npmShim)
+  } else {
+    await fs.writeFile(path.join(bin, "codex"), `#!${process.execPath}\n${script}`, { mode: 0o755 })
+  }
+
+  const original = process.env.PATH
+  process.env.PATH = bin
+  t.after(async () => {
+    process.env.PATH = original
+    await fs.rm(bin, { recursive: true, force: true, maxRetries: 3 })
+  })
+}
+
+const applySetup = async (setup: Parameters<typeof planCodexSetup>[0]) => (await planCodexSetup(setup)).apply()
 
 const input = {
   baseUrl: "http://127.0.0.1:4142",
@@ -92,8 +135,7 @@ test("editCodexConfig ignores header-like lines inside multi-line strings", () =
   assert.match(text, /notes = """\n\[model_providers\.copilot-relay\]\n"""/)
 })
 
-test("buildCodexCatalog keeps Codex's own entry for a model it ships and builds one for any other", async () => {
-  const vendor = await readCodexVendorFiles()
+test("buildCodexCatalog keeps Codex's own entry for a model it ships and builds one for any other", () => {
   const catalog = buildCodexCatalog([
     { id: "gpt-6-astra", capabilities: { name: "Astra Catalog Name" } },
     {
@@ -105,14 +147,12 @@ test("buildCodexCatalog keeps Codex's own entry for a model it ships and builds 
       },
     },
     { id: "gpt-6-astra" },
-  ], vendor) as { models: Array<Record<string, any>> }
+  ], bundled) as { models: Array<Record<string, any>> }
 
   assert.deepEqual(catalog.models.map((model) => model.slug), ["gpt-6-astra", "claude-opus-5.5"])
 
   const [astra, opus] = catalog.models
-  const bundled = vendor.bundled.get("gpt-6-astra")!
-  assert.deepEqual(astra, { ...bundled, display_name: "Astra Catalog Name", priority: 1 })
-  assert.equal(astra!.priority, 1)
+  assert.deepEqual(astra, { ...astraEntry, display_name: "Astra Catalog Name", visibility: "list", priority: 1 })
 
   assert.equal(opus!.display_name, "Claude Opus 5.5")
   assert.equal(opus!.apply_patch_tool_type, "freeform")
@@ -122,11 +162,11 @@ test("buildCodexCatalog keeps Codex's own entry for a model it ships and builds 
   assert.deepEqual(opus!.supported_reasoning_levels.map((level: { effort: string }) => level.effort), ["low", "medium", "high", "xhigh", "max"])
   assert.equal(opus!.context_window, 936_000)
   assert.equal(opus!.max_context_window, 1_000_000)
-  assert.equal(opus!.model_messages.instructions_template, vendor.prompt)
+  // Codex rejects the whole catalog when an entry has no instructions.
+  assert.match(opus!.model_messages.instructions_template, /AGENTS\.md[^]*apply_patch/)
 })
 
-test("buildCodexCatalog gives every model the whole window Copilot allows, a bundled one included", async () => {
-  const vendor = await readCodexVendorFiles()
+test("buildCodexCatalog gives every model the whole window Copilot allows, a bundled one included", () => {
   const catalog = buildCodexCatalog([
     {
       id: "gpt-6-astra",
@@ -136,19 +176,17 @@ test("buildCodexCatalog gives every model the whole window Copilot allows, a bun
       id: "gpt-5.3-codex",
       capabilities: { limits: { max_prompt_tokens: 272_000, max_output_tokens: 128_000, max_context_window_tokens: 400_000 } },
     },
-  ], vendor) as { models: Array<Record<string, any>> }
+  ], bundled) as { models: Array<Record<string, any>> }
 
   const [astra, codex] = catalog.models
-  const bundled = vendor.bundled.get("gpt-6-astra")!
   assert.equal(astra!.context_window, 922_000)
   assert.equal(astra!.max_context_window, 1_050_000)
-  assert.deepEqual(astra!.model_messages, bundled.model_messages)
+  assert.deepEqual(astra!.model_messages, astraEntry.model_messages)
   assert.equal(codex!.context_window, 272_000)
   assert.equal(codex!.max_context_window, 272_000)
 })
 
-test("buildCodexCatalog keeps a window below Copilot's input limit and never publishes an empty one", async () => {
-  const vendor = await readCodexVendorFiles()
+test("buildCodexCatalog keeps a window below Copilot's input limit and never publishes an empty one", () => {
   const catalog = buildCodexCatalog([
     {
       id: "input-limited",
@@ -159,7 +197,7 @@ test("buildCodexCatalog keeps a window below Copilot's input limit and never pub
       capabilities: { limits: { max_prompt_tokens: 1_000_000, max_output_tokens: 1_000_000, max_context_window_tokens: 1_000_000 } },
     },
     { id: "unknown-limits" },
-  ], vendor) as { models: Array<Record<string, any>> }
+  ], bundled) as { models: Array<Record<string, any>> }
 
   const [inputLimited, replyFillsWindow, unknownLimits] = catalog.models
   assert.equal(inputLimited!.context_window, 100_000)
@@ -169,25 +207,128 @@ test("buildCodexCatalog keeps a window below Copilot's input limit and never pub
   assert.equal(Object.hasOwn(unknownLimits!, "max_context_window"), false)
 })
 
-test("applyCodexSetup skips a machine without Codex and writes both files when Codex is installed", async (t) => {
+test("setup skips a machine without Codex and writes both files when Codex is installed", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "relay-codex-setup-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const codexHome = path.join(root, ".codex")
   const catalogPath = path.join(root, ".copilot-relay", "codex-models.json")
   const setup = { baseUrl: "http://127.0.0.1:4142", catalogPath, codexHome, models: [{ id: "gpt-6-astra" }, { id: "claude-opus-5.5" }] }
 
-  const skipped = await applyCodexSetup(setup)
-  assert.equal(skipped.skipped, true)
+  const skipped = await applySetup(setup)
+  assert.equal(skipped.status, "skipped")
   await assert.rejects(fs.stat(catalogPath))
 
   await fs.mkdir(codexHome)
-  const first = await applyCodexSetup(setup)
-  const second = await applyCodexSetup(setup)
-  assert.deepEqual([first.skipped, first.changed, second.changed], [false, true, false])
+  const first = await applySetup(setup)
+  const second = await applySetup(setup)
+  assert.deepEqual([first.status, second.status], ["applied", "unchanged"])
 
   const catalog = JSON.parse(await fs.readFile(catalogPath, "utf8")) as { models: Array<{ slug: string }> }
   assert.deepEqual(catalog.models.map((model) => model.slug), ["gpt-6-astra", "claude-opus-5.5"])
   assert.match(await fs.readFile(path.join(codexHome, "config.toml"), "utf8"), /model_provider = "copilot-relay"/)
+})
+
+const temporarySetup = async (t: TestContext) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "relay-codex-ask-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const codexHome = path.join(root, ".codex")
+  await fs.mkdir(codexHome)
+  return {
+    baseUrl: input.baseUrl,
+    catalogPath: path.join(root, "codex-models.json"),
+    codexHome,
+    models: [{ id: "gpt-6-astra" }, { id: "claude-opus-5.5" }],
+  }
+}
+
+const readEntries = async (catalogPath: string): Promise<Array<Record<string, any>>> =>
+  JSON.parse(await fs.readFile(catalogPath, "utf8")).models
+
+test("setup asks the installed Codex for its own entry, away from the user's Codex home", async (t) => {
+  const callPath = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "codex-call-")), "call.json")
+  // The second entry makes the list several megabytes long, as many entries with long instructions do.
+  await installFakeCodex(t, `
+    const fs = require("node:fs")
+    const home = process.env.CODEX_HOME
+    fs.writeFileSync(require("node:path").join(home, "written-by-codex"), "")
+    fs.writeFileSync(${JSON.stringify(callPath)}, JSON.stringify({ args: process.argv.slice(2), home }))
+    const long = { slug: "other-model", instructions: "x".repeat(3 * 1024 * 1024) }
+    process.stdout.write(JSON.stringify({ models: [${JSON.stringify(astraEntry)}, long] }) + "\\n")
+  `)
+  const setup = await temporarySetup(t)
+  const plan = await planCodexSetup(setup)
+  assert.equal(plan.detail, undefined)
+  assert.deepEqual(await fs.readdir(setup.codexHome), [])
+  await assert.rejects(fs.stat(setup.catalogPath), { code: "ENOENT" })
+
+  const call = JSON.parse(await fs.readFile(callPath, "utf8"))
+  assert.deepEqual(call.args, ["debug", "models", "--bundled"])
+  await assert.rejects(fs.stat(call.home), { code: "ENOENT" })
+
+  assert.equal((await plan.apply()).status, "applied")
+  const [astra, opus] = await readEntries(setup.catalogPath)
+  assert.deepEqual(astra, { ...astraEntry, display_name: "gpt-6-astra", visibility: "list", priority: 1 })
+  assert.match(opus!.description, /through copilot-relay/)
+})
+
+test("setup builds every entry itself and says why when Codex gives no usable list", async (t) => {
+  const print = (text: string) => `process.stdout.write(${JSON.stringify(text)})`
+  const cases: Array<[string | undefined, RegExp]> = [
+    [undefined, /not found on PATH/],
+    ["process.exit(2)", /failed.*too old/],
+    ["setInterval(() => {}, 1000)", /in time/],
+    ["setInterval(() => process.stdout.write('x'.repeat(1024 * 1024)), 0)", /failed/],
+    [print("{\"models\":["), /could not read/],
+    [print("{\"models\":[]}"), /could not read/],
+    [print("{\"models\":[{\"display_name\":\"no slug\"}]}"), /could not read/],
+  ]
+  for (const [script, reason] of cases) {
+    await t.test(String(reason), async (t) => {
+      if (script !== undefined) {
+        await installFakeCodex(t, script)
+      }
+
+      const setup = await temporarySetup(t)
+      // Only the script that never answers may meet the short limit.
+      const limit = reason.source === "in time" ? 500 : 30_000
+      const outcome = await (await planCodexSetup(setup, () => readInstalledCodexModels(limit))).apply()
+      assert.equal(outcome.status, "applied")
+      assert.match(outcome.detail ?? "", reason)
+      assert.match(outcome.detail ?? "", /entry built by the relay\.$/)
+      const entries = await readEntries(setup.catalogPath)
+      assert.deepEqual(entries.map((entry) => entry.slug), ["gpt-6-astra", "claude-opus-5.5"])
+      assert.ok(entries.every((entry) => entry.model_messages.instructions_template.length > 0))
+    })
+  }
+})
+
+test("on Windows the first codex on PATH is found as a program or as the script its shim starts", async () => {
+  const find = (searchPath: string, files: Record<string, string>) => findWindowsCommand("codex", searchPath, {
+    exists: async (file) => Object.hasOwn(files, file),
+    readText: async (file) => {
+      if (!Object.hasOwn(files, file)) {
+        throw new Error("missing")
+      }
+
+      return files[file]!
+    },
+  })
+  const npm = "C:\\Users\\Me You\\AppData\\Roaming\\npm"
+  const script = { file: process.execPath, args: [`${npm}\\node_modules\\@openai\\codex\\bin\\codex.js`] }
+
+  assert.deepEqual(await find(`C:\\Windows;"${npm}"`, { [`${npm}\\codex.cmd`]: npmShim }), script)
+  assert.deepEqual(await find(`${npm};D:\\codex`, { "D:\\codex\\codex.exe": "", [`${npm}\\codex.cmd`]: npmShim }), script)
+  assert.deepEqual(await find(`D:\\codex;${npm}`, { "D:\\codex\\codex.exe": "", [`${npm}\\codex.cmd`]: npmShim }), { file: "D:\\codex\\codex.exe", args: [] })
+
+  // pnpm and a local node_modules\.bin name the script relative to a parent of the shim.
+  const parentShim = "@\"%~dp0\\node.exe\"  \"%~dp0\\..\\@openai\\codex\\bin\\codex.js\" %*"
+  assert.deepEqual(await find("C:\\app\\node_modules\\.bin", { "C:\\app\\node_modules\\.bin\\codex.cmd": parentShim }), {
+    file: process.execPath, args: ["C:\\app\\node_modules\\@openai\\codex\\bin\\codex.js"],
+  })
+
+  // A relative PATH entry would run a program from whatever folder setup was started in.
+  assert.equal(await find(".;", { "codex.exe": "", ".\\codex.exe": "" }), undefined)
+  assert.equal(await find(npm, { [`${npm}\\codex.cmd`]: "@echo a shim of another kind" }), undefined)
 })
 
 test("editCodexConfig replaces a quoted top-level key instead of adding a second one", () => {
@@ -245,7 +386,7 @@ test("editCodexConfig refuses an edit it cannot make without changing other valu
   assert.throws(() => editCodexConfig(existing, input), CodexConfigError)
 })
 
-test("applyCodexSetup makes a config.toml holding the apiKey owner-only again", { skip: process.platform === "win32" }, async (t) => {
+test("setup makes a config.toml holding the apiKey owner-only again", { skip: process.platform === "win32" }, async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "relay-codex-mode-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const codexHome = path.join(root, ".codex")
@@ -259,12 +400,12 @@ test("applyCodexSetup makes a config.toml holding the apiKey owner-only again", 
   }
   const configPath = path.join(codexHome, "config.toml")
 
-  await applyCodexSetup(setup)
+  await applySetup(setup)
   assert.equal((await fs.stat(configPath)).mode & 0o777, 0o600)
 
   await fs.chmod(configPath, 0o644)
-  const again = await applyCodexSetup(setup)
-  assert.equal(again.changed, true)
+  const again = await applySetup(setup)
+  assert.equal(again.status, "applied")
   assert.equal((await fs.stat(configPath)).mode & 0o777, 0o600)
 })
 
@@ -287,7 +428,7 @@ test("a malformed Codex config leaves the catalog and its directory untouched", 
   const configPath = path.join(codexHome, "config.toml")
   await fs.writeFile(configPath, "not valid TOML")
   const catalogDir = path.join(codexHome, "catalog")
-  await assert.rejects(applyCodexSetup({ ...input, codexHome, catalogPath: path.join(catalogDir, "models.json"), models: [{ id: "model" }] }), CodexConfigError)
+  await assert.rejects(applySetup({ ...input, codexHome, catalogPath: path.join(catalogDir, "models.json"), models: [{ id: "model" }] }), CodexConfigError)
   assert.deepEqual(await fs.readdir(codexHome), ["config.toml"])
   assert.equal(await fs.readFile(configPath, "utf8"), "not valid TOML")
 })
@@ -298,7 +439,6 @@ test("a provider using the relay ID but not written by setup is not overwritten"
 })
 
 test("a prepared Codex setup detects edits to either original before publishing either file", async () => {
-  const { planCodexSetup } = await import("../../src/codex/setup")
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "codex-preview-"))
   const codexHome = path.join(root, "codex")
   const catalogPath = path.join(root, "catalog.json")
@@ -320,20 +460,19 @@ test("an unclaimed catalog or malformed known TOML key leaves every related file
   const catalogPath = path.join(codexHome, "catalog.json")
   const setup = { ...input, codexHome, catalogPath, models: [{ id: "alpha" }] }
   await fs.writeFile(catalogPath, '{"private":"keep"}')
-  await assert.rejects(applyCodexSetup(setup), /catalog/i)
+  await assert.rejects(applySetup(setup), /catalog/i)
   assert.equal(await fs.readFile(catalogPath, "utf8"), '{"private":"keep"}')
   await assert.rejects(fs.stat(configPath), { code: "ENOENT" })
   await fs.rm(catalogPath)
   for (const key of ["model", "model_provider", "model_catalog_json"]) {
     await fs.writeFile(configPath, `${key} = 123`)
-    await assert.rejects(applyCodexSetup(setup), /string/)
+    await assert.rejects(applySetup(setup), /string/)
     assert.equal(await fs.readFile(configPath, "utf8"), `${key} = 123`)
     await assert.rejects(fs.stat(catalogPath), { code: "ENOENT" })
   }
 })
 
 test("a failed second publication reports the partial state and never loses the user's TOML", async (t) => {
-  const { planCodexSetup } = await import("../../src/codex/setup")
   const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "partial-codex-"))
   const configPath = path.join(codexHome, "config.toml")
   const catalogPath = path.join(codexHome, "catalog.json")
@@ -359,7 +498,6 @@ test("a failed second publication reports the partial state and never loses the 
 })
 
 test("an active Codex profile that overrides the relay is preserved and reported", async () => {
-  const { planCodexSetup } = await import("../../src/codex/setup")
   const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "profile-codex-"))
   const configPath = path.join(codexHome, "config.toml")
   const original = 'profile = "work"\n[profiles.work]\nmodel_provider = "private-name"\n'
@@ -367,7 +505,7 @@ test("an active Codex profile that overrides the relay is preserved and reported
   const plan = await planCodexSetup({ ...input, codexHome, catalogPath: path.join(codexHome, "catalog.json"), models: [{ id: "alpha" }] })
   const result = await plan.apply()
   assert.equal(result.status, "overridden")
-  assert.match(result.detail ?? "", /profile.*model_provider/i)
+  assert.match(result.detail ?? "", /profile.*model_provider.*not found on PATH/i)
   assert.doesNotMatch(JSON.stringify(result), /private-name/)
   assert.match(await fs.readFile(configPath, "utf8"), /\[profiles.work\]\nmodel_provider = "private-name"/)
 })

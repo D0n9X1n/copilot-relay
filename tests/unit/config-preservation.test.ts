@@ -30,10 +30,12 @@ const completeValues: Record<keyof AppConfig, string> = {
   captureFailures: "true",
   thinkEffort: "high",
   upstreamTimeoutSeconds: "90",
+  updateCheck: "true",
   youngGenerationMiB: "4",
   webSearchBackend: "search-fixture",
   models: "\n  - gpt-fixture\n  - opus-fixture",
   claudeUpstreamApi: "chat-completions",
+  dailyBudgetUsd: "12.50",
 }
 
 const completeDocument = (

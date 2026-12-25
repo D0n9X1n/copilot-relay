@@ -38,11 +38,14 @@ export interface AppConfig {
   models: string[]
   port: number
   thinkEffort: ConfiguredReasoningEffort
+  updateCheck: boolean
   upstreamTimeoutSeconds: number
   youngGenerationMiB: number
   webSearchBackend?: string
   upstreamProxy?: string
   claudeUpstreamApi?: "auto" | "messages" | "chat-completions"
+  // The estimated cost per local day above which the relay logs a warning; it never blocks a request.
+  dailyBudgetUsd?: number
 }
 
 /**
@@ -63,6 +66,7 @@ const defaultConfig: AppConfig = {
   models: [...defaultModelRouting.models],
   port: 4142,
   thinkEffort: defaultReasoningEffort,
+  updateCheck: true,
   upstreamTimeoutSeconds: 180,
   youngGenerationMiB: 4,
   webSearchBackend: undefined,
@@ -70,9 +74,10 @@ const defaultConfig: AppConfig = {
   // install with an unrelated HTTPS_PROXY set must not silently change its route.
   upstreamProxy: undefined,
   claudeUpstreamApi: "auto",
+  dailyBudgetUsd: undefined,
 }
 
-export const isLogLevelName = (value: unknown): value is LogLevelName =>
+const isLogLevelName = (value: unknown): value is LogLevelName =>
   typeof value === "string"
   && logLevels.includes(value.toLowerCase() as LogLevelName)
 
@@ -99,7 +104,7 @@ export const normalizeLogLevel = (value: unknown): LogLevelName | undefined => {
   return normalized
 }
 
-const normalizeCaptureFailures = (value: unknown): boolean | undefined => {
+const normalizeBoolean = (value: unknown, key: string): boolean | undefined => {
   if (value === undefined) {
     return undefined
   }
@@ -112,7 +117,7 @@ const normalizeCaptureFailures = (value: unknown): boolean | undefined => {
     return false
   }
 
-  throw new ConfigValidationError("Invalid captureFailures: expected true or false")
+  throw new ConfigValidationError(`Invalid ${key}: expected true or false`)
 }
 
 const normalizeClaudeUpstreamApi = (value: unknown): AppConfig["claudeUpstreamApi"] => {
@@ -414,6 +419,22 @@ export const normalizeUpstreamTimeoutSeconds = (
   return timeout
 }
 
+// Zero is refused rather than read as "no budget" or "no spending". The value is never repeated, for
+// the reason given in normalizeLogLevel.
+export const normalizeDailyBudgetUsd = (value: unknown): number | undefined => {
+  const text = typeof value === "string" ? value.trim() : value
+  if (text === undefined || text === "") {
+    return undefined
+  }
+
+  const amount = typeof text === "string" && /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new ConfigValidationError("Invalid dailyBudgetUsd: expected empty, or an amount above 0 such as 25 or 7.50")
+  }
+
+  return amount
+}
+
 const readDefaultConfigTemplate = async (): Promise<string> => {
   let currentDir = dirname(fileURLToPath(import.meta.url))
 
@@ -447,10 +468,12 @@ const configAliases: Record<string, string> = {
   log_level: "logLevel",
   log_retention_days: "logRetentionDays",
   think_effort: "thinkEffort",
+  update_check: "updateCheck",
   upstream_proxy: "upstreamProxy",
   upstream_timeout_seconds: "upstreamTimeoutSeconds",
   web_search_backend: "webSearchBackend",
   claude_upstream_api: "claudeUpstreamApi",
+  daily_budget_usd: "dailyBudgetUsd",
 }
 
 const configKeys = Object.keys(defaultConfig) as Array<keyof AppConfig>
@@ -660,6 +683,9 @@ const serializeConfig = (config: AppConfig): string =>
     "# HTTPS_PROXY, HTTP_PROXY and NO_PROXY; or a URL such as http://proxy.example:3128.",
     `upstreamProxy: ${config.upstreamProxy ?? ""}`,
     "",
+    "# Let status ask npm once a day whether a newer copilot-relay exists. Nothing updates by itself.",
+    `updateCheck: ${config.updateCheck}`,
+    "",
     "# Log verbosity:",
     "#   error - startup/preflight/request failures only",
     "#   info  - errors plus status, model/effort and semantic completion summaries",
@@ -690,6 +716,10 @@ const serializeConfig = (config: AppConfig): string =>
     "# Claude upstream protocol: auto, messages, or chat-completions.",
     `claudeUpstreamApi: ${config.claudeUpstreamApi ?? "auto"}`,
     "",
+    "# Log a warning when a day's estimated cost in USD passes this amount. Empty sets none;",
+    "# requests are never blocked.",
+    `dailyBudgetUsd: ${config.dailyBudgetUsd ?? ""}`,
+    "",
     "# Ordered upstream Copilot model IDs. The first is the default.",
     "models:",
     ...config.models.map((id) => `  - ${id}`),
@@ -698,7 +728,7 @@ const serializeConfig = (config: AppConfig): string =>
 
 const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   apiKey: normalizeApiKey(raw.apiKey) ?? defaultConfig.apiKey,
-  captureFailures: normalizeCaptureFailures(raw.captureFailures) ?? defaultConfig.captureFailures,
+  captureFailures: normalizeBoolean(raw.captureFailures, "captureFailures") ?? defaultConfig.captureFailures,
   copilotBaseUrl: normalizeCopilotBaseUrl(
     normalizeRequiredString(raw.copilotBaseUrl, "copilotBaseUrl"),
   ) ?? defaultConfig.copilotBaseUrl,
@@ -709,6 +739,7 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   models: raw.models === undefined ? [...defaultConfig.models] : normalizeModels(raw.models),
   port: normalizeInteger(raw.port, "port", 1, 65_535) ?? defaultConfig.port,
   thinkEffort: normalizeThinkEffort(raw.thinkEffort) ?? defaultConfig.thinkEffort,
+  updateCheck: normalizeBoolean(raw.updateCheck, "updateCheck") ?? defaultConfig.updateCheck,
   upstreamTimeoutSeconds: normalizeUpstreamTimeoutSeconds(raw.upstreamTimeoutSeconds)
     ?? defaultConfig.upstreamTimeoutSeconds,
   youngGenerationMiB: normalizeInteger(raw.youngGenerationMiB, "youngGenerationMiB", 0, 64)
@@ -716,6 +747,7 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   webSearchBackend: normalizeString(raw.webSearchBackend),
   upstreamProxy: normalizeUpstreamProxy(raw.upstreamProxy),
   claudeUpstreamApi: normalizeClaudeUpstreamApi(raw.claudeUpstreamApi) ?? defaultConfig.claudeUpstreamApi,
+  dailyBudgetUsd: normalizeDailyBudgetUsd(raw.dailyBudgetUsd),
 })
 
 // Replace the first old field with the list. A validated old scalar cannot contain a literal
@@ -787,7 +819,7 @@ export const readExistingAppConfig = async (): Promise<AppConfig | undefined> =>
   return resolveConfig(parseConfigYaml(snapshot.raw))
 }
 
-export interface SelectionDocument {
+interface SelectionDocument {
   config: AppConfig
   snapshot: FileSnapshot
 }

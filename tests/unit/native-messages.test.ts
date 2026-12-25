@@ -11,7 +11,7 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
-const { createNativeMessages, shouldUseNativeMessages, handleNativeMessages } = await import("../../src/copilot/native")
+const { createNativeMessages, shouldUseNativeMessages, handleNativeMessages, streamNativeMessages } = await import("../../src/copilot/native")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 type ProxyConfig = import("../../src/lib/config").ProxyConfig
@@ -1286,4 +1286,138 @@ test("native search history still rejects a result that is missing or out of ord
       (error: Error) => /bridge (search history|decision boundary)/.test(error.message),
     )
   }
+})
+
+for (const client of ["claude", "codex"] as const) {
+  test(`streamed tool arguments reach a ${client} client exactly as Copilot sent them`, async () => {
+    // Parsing this would round the number and drop the spaces.
+    const text = '{ "id": 9007199254740993, "rate": 1.0 }'
+    const received: string[] = []
+    await withRecordedTransport({
+      fetch: async () => streamResponse([
+        { type: "message_start", message: { ...message([]), stop_reason: null } },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_big", name: "read", input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: text.slice(0, 9) } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: text.slice(9) } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ]),
+      refresh: async () => {},
+    }, () => handleNativeMessages(
+      config,
+      { model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Read" }] },
+      { requestId: "exact-arguments", client },
+      async (event) => {
+        if (event.type === "content_block_delta" && event.delta.type === "input_json_delta") {
+          received.push(event.delta.partial_json)
+        }
+      },
+    ))
+    assert.equal(received.join(""), text)
+  })
+}
+
+// Runs one search whose request to Copilot fails, and returns the paths sent and Claude's reply.
+const withFailingSearch = async (fail: () => never, signal?: AbortSignal) => {
+  const paths: string[] = []
+  const reply = await withRecordedTransport({
+    fetch: async (request) => {
+      paths.push(request.path)
+      if (request.path === "/responses") {
+        return fail()
+      }
+
+      return Response.json(paths.length === 1
+        ? message([{ type: "tool_use", id: "toolu_lost", name: "web_search", input: { query: "relay" } }], "tool_use")
+        : message([{ type: "text", text: "I could not search." }]))
+    },
+    refresh: async () => {},
+  }, () => handleNativeMessages(config, {
+    model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Search" }],
+    tools: [{ type: "web_search_20250305", name: "web_search" }],
+  } as never, { requestId: "10000000-0000-4000-8000-000000000001", client: "codex", signal }))
+  return { paths, reply }
+}
+
+for (const [failure, error] of [
+  ["a connection reset", Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } })],
+  ["a timeout", new DOMException("Timed out", "TimeoutError")],
+] as const) {
+  test(`${failure} during a search is a failed search, and Claude still answers`, { timeout: 10_000 }, async () => {
+    const { paths, reply } = await withFailingSearch(() => {
+      throw error
+    })
+    assert.equal(paths.at(-1), "/v1/messages")
+    const blocks = reply!.content as Array<Record<string, any>>
+    assert.deepEqual(blocks.map((block) => block.type), ["server_tool_use", "web_search_tool_result", "text"])
+    assert.equal(blocks[1].content.error_code, "unavailable")
+  })
+}
+
+test("a client that cancels during a search ends the request, with no answer pass", async () => {
+  const controller = new AbortController()
+  let paths = 0
+  await assert.rejects(withFailingSearch(() => {
+    paths++
+    controller.abort()
+    throw controller.signal.reason
+  }, controller.signal), /cancelled/)
+  assert.equal(paths, 1)
+})
+
+const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+test("a stream of native events pings every 30 seconds while a tool call is held", { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const held = [
+    { type: "message_start", message: { ...message([]), stop_reason: null } },
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_long", name: "write", input: {} } },
+  ]
+  // The reply stays open after the tool call starts.
+  const body = new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(new TextEncoder().encode(held.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""))),
+  })
+  const events = await withRecordedTransport({
+    fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    refresh: async () => {},
+  }, () => streamNativeMessages(
+    config,
+    { model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Write" }] },
+    { requestId: "native-ping", client: "codex" },
+  ))
+  assert.equal((await events.next()).value?.type, "message_start")
+
+  for (let quiet = 0; quiet < 2; quiet++) {
+    const next = events.next()
+    await settled()
+    t.mock.timers.tick(30_000)
+    assert.equal((await next).value?.type, "ping")
+  }
+
+  await events.return(undefined)
+})
+
+test("a reader that leaves a stream of native events gets no follow-up request sent for it", { timeout: 10_000 }, async () => {
+  const paths: string[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      paths.push(request.path)
+      return request.path === "/responses"
+        ? Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "https://example.com/a" }] }] })
+        : Response.json(message([{ type: "tool_use", id: "toolu_left", name: "web_search", input: { query: "relay" } }], "tool_use"))
+    },
+    refresh: async () => {},
+  }, async () => {
+    const events = await streamNativeMessages(config, {
+      model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Search" }],
+      tools: [{ type: "web_search_20250305", name: "web_search" }],
+    } as never, { requestId: "native-left", client: "codex" })
+    assert.equal((await events.next()).value?.type, "message_start")
+    await events.return(undefined)
+    for (let turn = 0; turn < 20; turn++) {
+      await settled()
+    }
+  })
+  assert.equal(paths.filter((sent) => sent === "/v1/messages").length, 1)
 })

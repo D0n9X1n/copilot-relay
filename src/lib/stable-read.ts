@@ -3,7 +3,9 @@ import fs from "node:fs/promises"
 
 import { sameFile, sameOpenedFile } from "./file-identity"
 
-const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+// O_NOFOLLOW rejects a symlink swapped in after a check of the path, and O_NONBLOCK keeps a FIFO
+// swapped in from blocking the open. Windows defines neither flag.
+export const checkedReadFlags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
 const unchanged = (left: Stats, right: Stats) => right.isFile() && left.size === right.size
   && left.mtimeMs === right.mtimeMs && left.mode === right.mode && left.nlink === right.nlink
   && left.uid === right.uid && left.gid === right.gid
@@ -28,7 +30,7 @@ export const readStableFile = async (
       throw conflict()
     }
 
-    const handle = await fs.open(file, flags)
+    const handle = await fs.open(file, checkedReadFlags)
     try {
       const opened = await handle.stat()
       if (!sameOpenedFile(before, opened) || !unchanged(before, opened) || first && !sameFile(first.opened, opened)) {

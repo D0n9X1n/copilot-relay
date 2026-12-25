@@ -6,8 +6,7 @@ import { redactedMarker } from "./redact"
 import { prepareFiles, staticSetup, type PreparedSetup } from "./setup-files"
 import { printableCell } from "./terminal"
 
-interface ClaudeSettingsInput {
-  configPath: string
+interface ClaudeConnection {
   baseUrl: string
   apiKey?: string
   models: CatalogModel[]
@@ -44,13 +43,25 @@ const descriptionsKey = "COPILOT_RELAY_MANAGED_DESCRIPTIONS"
 const descriptionStamp = (id: string, description: string): string =>
   createHash("sha256").update(JSON.stringify([id, description])).digest("hex")
 
-const catalogDescription = (capabilities: CatalogModel["capabilities"]): string => {
+const modelCost = (capabilities: CatalogModel["capabilities"]): string | undefined => {
   const { price, multiplier } = capabilities ?? {}
   if (price !== undefined) {
-    return `${provenance} · $${price.input} input / $${price.output} output per 1M tokens`
+    return `$${price.input} input / $${price.output} output per 1M tokens`
   }
 
-  return multiplier === undefined ? provenance : `${provenance} · ${multiplier}× premium request multiplier`
+  return multiplier === undefined ? undefined : `${multiplier}× premium request multiplier`
+}
+
+const catalogDescription = (capabilities: CatalogModel["capabilities"]): string =>
+  [provenance, modelCost(capabilities)].filter(Boolean).join(" · ")
+
+// Titles and quick exploration need no strong model, so Claude Code gets the cheapest priced one for
+// them: by output price, as `models` ranks cost, then by input price. Without prices, the first.
+const cheapestIndex = (models: CatalogModel[]): number => {
+  const [cheapest] = models
+    .flatMap(({ capabilities }, index) => capabilities?.price ? [{ index, ...capabilities.price }] : [])
+    .sort((a, b) => a.output - b.output || a.input - b.input)
+  return cheapest?.index ?? 0
 }
 
 const catalogContextTag = /\s*(?:\(\d[\d,.]*(?:[KM](?: context)?| context)\)|\[1m\])/gi
@@ -86,9 +97,14 @@ const buildPicker = (models: CatalogModel[], saved: SavedOption[], previousStamp
 }
 
 const modelKeys = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]
+// Claude Code reads this for background work and its haiku alias. The marker holds the value setup
+// wrote, so a later run can tell its own choice from the user's.
+const backgroundKey = "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+const backgroundMarker = "COPILOT_RELAY_MANAGED_BACKGROUND_MODEL"
+const foreignCredentialKeys = ["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"]
 const providerKeys = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
 
-export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: ClaudeSettingsInput): Promise<PreparedSetup> => {
+export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: ClaudeConnection & { configPath: string }): Promise<PreparedSetup> => {
   const snapshot = await readFileSnapshot(configPath)
   const failed = (detail: string) => staticSetup({ path: configPath, status: "failed", detail })
   let parsed: unknown
@@ -102,10 +118,10 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
     return failed("Settings contain an unexpected value type; left unchanged.")
   }
 
-  const env = { ...(parsed.env as Record<string, unknown> | undefined) }
-  const picker = { ...(parsed.modelPicker as Record<string, unknown> | undefined) }
+  const env = parsed.env ?? {}
+  const picker = parsed.modelPicker ?? {}
   const saved = picker.options === undefined ? [] : picker.options
-  const managedEnv = [...modelKeys, descriptionsKey, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
+  const managedEnv = [...modelKeys, descriptionsKey, backgroundMarker, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
   if (
     !Array.isArray(saved) || !saved.every(validOption)
     || (picker.replaceBuiltInOptions !== undefined && typeof picker.replaceBuiltInOptions !== "boolean")
@@ -118,7 +134,7 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
   const conflicting = [
     ...(process.env.ANTHROPIC_BASE_URL && process.env.ANTHROPIC_BASE_URL !== baseUrl ? ["ANTHROPIC_BASE_URL"] : []),
     ...(process.env.ANTHROPIC_AUTH_TOKEN && process.env.ANTHROPIC_AUTH_TOKEN !== token ? ["ANTHROPIC_AUTH_TOKEN"] : []),
-    ...["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", ...providerKeys].filter((key) => process.env[key]),
+    ...[...foreignCredentialKeys, ...providerKeys].filter((key) => process.env[key]),
   ]
   if (conflicting.length) {
     return staticSetup({ path: configPath, status: "overridden", summary: "Your shell selects a different provider.", action: "Use --details to see which shell settings to clear, then run setup again.", detail: `Clear conflicting environment settings before setup: ${conflicting.join(", ")}. No files written.` })
@@ -144,12 +160,33 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
     return failed("A selected model identifier is unsafe; left unchanged.")
   }
 
-  const previousStamps = typeof env[descriptionsKey] === "string" ? env[descriptionsKey] : ""
-  const { options, stamps } = buildPicker(models, saved, previousStamps, plain)
-  if (!options.length) {
+  if (!models.length) {
     return staticSetup({ path: configPath, status: "skipped", detail: "No eligible models selected." })
   }
 
+  const { settings, overrides, backgroundNote } = mergeSettings(parsed, { baseUrl, apiKey, models }, plain)
+  return prepareFiles(configPath, [{ snapshot, content: `${JSON.stringify(settings, null, 2)}\n`, ownerOnly: true }], overrides.length ? {
+    status: "overridden", summary: `Other model settings can override your picks. ${backgroundNote}`.trim(), action: "Use --details to check those settings before restarting Claude Code.", detail: `Settings that may override this picker or its budgets: ${overrides.join(", ")}.`,
+  } : { summary: backgroundNote })
+}
+
+/**
+ * The whole settings for one session, for `claude --settings`. An empty value turns off what the
+ * shell or the user's own settings file, which stays unread, would otherwise add: another
+ * provider, its credentials, or a model the relay does not offer.
+ */
+export const sessionClaudeSettings = (connection: ClaudeConnection): Record<string, unknown> => {
+  const cleared = [...providerKeys, ...foreignCredentialKeys, ...modelKeys.filter((key) => key !== backgroundKey)]
+  const env = Object.fromEntries(cleared.map((key) => [key, ""]))
+  return mergeSettings({ env }, connection, (value = "") => printableCell(value).trim()).settings
+}
+
+// Adds the relay connection and its models to validated settings. `plain` cleans text for a picker.
+const mergeSettings = (parsed: Record<string, unknown>, { baseUrl, apiKey, models }: ClaudeConnection, plain: (value?: string) => string) => {
+  const env = { ...(parsed.env as Record<string, unknown> | undefined) }
+  const picker = { ...(parsed.modelPicker as { options?: SavedOption[] } | undefined) }
+  const previousStamps = typeof env[descriptionsKey] === "string" ? env[descriptionsKey] : ""
+  const { options, stamps } = buildPicker(models, picker.options ?? [], previousStamps, plain)
   if (stamps) {
     env[descriptionsKey] = stamps
   } else {
@@ -157,9 +194,25 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
   }
 
   env.ANTHROPIC_BASE_URL = baseUrl
-  env.ANTHROPIC_AUTH_TOKEN = token
+  env.ANTHROPIC_AUTH_TOKEN = apiKey || "dummy"
   env.CLAUDE_CODE_AUTO_MODE_SERVER ??= "0"
-  const overrides = modelKeys.filter((key) => env[key] || process.env[key])
+  const cheapest = cheapestIndex(models)
+  const background = options[cheapest]!.model
+  let backgroundNote = ""
+  if (env[backgroundKey] === undefined || env[backgroundKey] === env[backgroundMarker]) {
+    const { id, capabilities } = models[cheapest]!
+    const cost = modelCost(capabilities)
+    backgroundNote = `Background model: ${plain(capabilities?.name) || id}${cost ? ` (${cost})` : ""}.`
+    env[backgroundKey] = background
+    env[backgroundMarker] = background
+  } else {
+    delete env[backgroundMarker]
+  }
+
+  const overrides = modelKeys.filter((key) => {
+    const written = key === backgroundKey && backgroundNote ? background : undefined
+    return [env[key], process.env[key]].some((value) => value && value !== written)
+  })
   if (parsed.availableModels !== undefined) {
     overrides.push("availableModels")
   }
@@ -198,8 +251,6 @@ export const planClaudeConfig = async ({ configPath, baseUrl, apiKey, models }: 
     delete env[marker]
   }
 
-  const next = { ...parsed, model: options[0]!.model, modelPicker: { ...picker, replaceBuiltInOptions: true, options }, env }
-  return prepareFiles(configPath, [{ snapshot, content: `${JSON.stringify(next, null, 2)}\n`, ownerOnly: true }], overrides.length ? {
-    status: "overridden", summary: "Other model settings can override your picks.", action: "Use --details to check those settings before restarting Claude Code.", detail: `Settings that may override this picker or its budgets: ${overrides.join(", ")}.`,
-  } : undefined)
+  const settings = { ...parsed, model: options[0]!.model, modelPicker: { ...picker, replaceBuiltInOptions: true, options }, env }
+  return { settings, overrides, backgroundNote }
 }

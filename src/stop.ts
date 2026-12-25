@@ -4,6 +4,7 @@ import { defineCommand } from "citty"
 import { readSelectionDocument } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
 import { cleanupLogs, log, setLogLevel } from "~/lib/log"
+import { BackgroundJobError, unloadBackgroundJob } from "~/lib/background-job"
 import { stopExistingRelay } from "~/lib/lifecycle"
 
 // The outcome line. When nothing was stopped there is none: the search has already said it found
@@ -37,10 +38,22 @@ export const stop = defineCommand({
       })
     }
 
+    // The job goes first, or the system would start the relay again. A job that will not go must not
+    // keep the relays from being stopped.
+    const removed = await unloadBackgroundJob(true).catch((error: unknown) => {
+      log.error(error instanceof BackgroundJobError ? error.message : "Could not remove the background job:", ...(error instanceof BackgroundJobError ? [] : [error]))
+      process.exitCode = 1
+      return false
+    })
+
     const stopped = await stopExistingRelay(appConfig ? readProxyConfig(appConfig) : {})
     const outcome = describeStopped(stopped)
     if (outcome !== undefined) {
       log.info(outcome)
+    }
+
+    if (removed) {
+      log.info("Removed the background job. To bring it back: copilot-relay start --background")
     }
   },
 })

@@ -59,7 +59,7 @@ interface ResponsesWebSearchResponse extends Record<string, unknown> {
 
 type SearchProvenance = "completed_call" | "call_unreported" | "structured_only" | "text_only"
 
-export interface WebSearchResult {
+interface WebSearchResult {
   title: string
   url: string
 }
@@ -75,11 +75,11 @@ export interface WebSearchExecutionResult {
   text: string
   provenance?: SearchProvenance
   correlation?: { requestId: string; upstreamResponseId: string }
-  // Not run because the turn already reached maxSearchesPerTurn; it reached no upstream.
-  skipped?: boolean
+  // Why the search was not run, as the error code of its result; it reached no upstream.
+  skipped?: "max_uses_exceeded" | "invalid_input"
 }
 
-export interface ClaudeWebSearchToolCall {
+interface ClaudeWebSearchToolCall {
   query: string
   toolCall: ToolCall
   // The declared search tool the call runs, whose max_uses it counts against.
@@ -106,7 +106,7 @@ export const hasClaudeWebSearch = (payload: ClaudeMessagesPayload): boolean =>
 export const isClaudeWebSearchToolName = (name: string): boolean =>
   name === "web_search" || name === claudeCodeWebSearchToolName
 
-export interface WebSearchResolver {
+interface WebSearchResolver {
   // The declared search tool a call to this name runs, or undefined when the call is not a search.
   resolve(name: string): ClaudeTool | undefined
   isSearch(name: string): boolean
@@ -238,8 +238,8 @@ const getQueryFromToolArguments = (value: string | undefined): string | undefine
   }
 }
 
-export const logSearchWithoutQuery = (requestId: string | undefined, toolName: string): void => {
-  log.info(`request_id=${requestId ?? "unknown"} ${sanitizeTerminalString(toolName)} call has no query; returned to the client`)
+export const logSearchWithoutQuery = (requestId: string | undefined, toolName: string, returnedTo = "client"): void => {
+  log.info(`request_id=${requestId ?? "unknown"} ${sanitizeTerminalString(toolName)} call has no query; returned to the ${returnedTo}`)
 }
 
 /**
@@ -290,6 +290,7 @@ const getSystemText = (system: ClaudeMessagesPayload["system"]): string => {
 const buildSearchInput = (
   payload: ClaudeMessagesPayload,
   requestedQuery: string,
+  toolType: string,
 ): string => {
   const systemText = getSystemText(payload.system)
   const messages = payload.messages
@@ -319,7 +320,7 @@ const buildSearchInput = (
 
   return [
     "You are fulfilling an Anthropic web_search server tool request for Claude Code.",
-    "Search the web using the provided web_search_preview tool.",
+    `Search the web using the provided ${toolType} tool.`,
     `Requested web search query: ${requestedQuery}`,
     "Return useful search results as plain text lines in this exact shape:",
     "1. Title - https://example.com/page",
@@ -331,15 +332,23 @@ const buildSearchInput = (
     .join("\n\n")
 }
 
+// Codex says on its tool whether a search may read live pages. That setting goes to Copilot as Codex
+// sends it for a GPT model; no other client sends it.
+const backendSearchTool = (tool: (ClaudeTool & { external_web_access?: unknown }) | undefined) =>
+  typeof tool?.external_web_access === "boolean" ?
+    { type: "web_search", external_web_access: tool.external_web_access }
+  : { type: "web_search_preview" }
+
 const buildWebSearchRequestPayload = (
   payload: ClaudeMessagesPayload,
   requestedQuery: string,
   model: string,
   effort: string | undefined,
+  tool: ReturnType<typeof backendSearchTool>,
 ) => ({
   model,
-  input: buildSearchInput(payload, requestedQuery),
-  tools: [{ type: "web_search_preview" }],
+  input: buildSearchInput(payload, requestedQuery, tool.type),
+  tools: [tool],
   reasoning: effort === undefined ? undefined : { effort },
   max_output_tokens: Math.max(256, Math.min(payload.max_tokens ?? 1024, 1200)),
   temperature: payload.temperature,
@@ -746,7 +755,7 @@ export const createClaudeWebSearchExecution = async (
   config: ProxyConfig,
   payload: ClaudeMessagesPayload,
   requestedQuery: string,
-  options: { requestId?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { requestId?: string; signal?: AbortSignal; timeoutMs?: number; tool?: ClaudeTool } = {},
 ): Promise<WebSearchExecutionResult> => {
   const backendModel = getWebSearchBackendModel(config)
   const signal = createCopilotRequestSignal(options.signal)
@@ -777,7 +786,18 @@ export const createClaudeWebSearchExecution = async (
     return createFailedSearchExecution(payload, requestedQuery, backendModel, error.message)
   }
 
-  const request = buildWebSearchRequestPayload(payload, requestedQuery, backendModel, effort)
+  const request = buildWebSearchRequestPayload(payload, requestedQuery, backendModel, effort, backendSearchTool(options.tool))
+  // A search that cannot reach Copilot fails alone. A cancelled request, or one past its deadline,
+  // has no time left for an answer either, so it ends.
+  const failUnlessEnded = (error: unknown): WebSearchExecutionResult => {
+    if (signal?.aborted) {
+      throw error
+    }
+
+    const reason = error instanceof HTTPError ? error.message : "The connection to Copilot failed."
+    return createFailedSearchExecution(payload, requestedQuery, backendModel, `Copilot web search failed. ${reason}`)
+  }
+
   const response = await fetchCopilot(
     getCopilotProviderContext(config),
     "/responses",
@@ -796,7 +816,11 @@ export const createClaudeWebSearchExecution = async (
       signal,
       timeoutMs: options.timeoutMs,
     },
-  )
+  ).catch(failUnlessEnded)
+
+  if (!(response instanceof Response)) {
+    return response
+  }
 
   if (!response.ok) {
     const body = await readCopilotText(
@@ -825,7 +849,7 @@ export const createClaudeWebSearchExecution = async (
     upstream = await readCopilotJson<unknown>(response, signal, options.timeoutMs)
   } catch (error) {
     if (!(error instanceof SyntaxError)) {
-      throw error
+      return failUnlessEnded(error)
     }
   }
 
@@ -851,19 +875,24 @@ const toolSearchLimit = (tool: ClaudeTool): number => {
     : maxSearchesPerTurn
 }
 
-const createSkippedSearchExecution = (query: string, model: string, limit: number): WebSearchExecutionResult => ({
+const createSkippedSearchExecution = (
+  query: string,
+  model: string,
+  skipped: NonNullable<WebSearchExecutionResult["skipped"]>,
+  reason: string,
+): WebSearchExecutionResult => ({
   id: `msg_${randomUUID().replaceAll("-", "")}`,
   inputTokens: 0,
   model,
   outputTokens: 0,
   query,
   results: [],
-  text: `Not searched: this turn allows at most ${limit} web searches.`,
-  skipped: true,
+  text: `Not searched: ${reason}`,
+  skipped,
 })
 
 // A search call: its query and the declared search tool it called, whose max_uses it counts against.
-export interface ClaudeWebSearchCall {
+interface ClaudeWebSearchCall {
   query: string
   tool: ClaudeTool
 }
@@ -871,7 +900,7 @@ export interface ClaudeWebSearchCall {
 /**
  * Runs the searches of one turn in parallel, in the order they were asked for. Each call counts
  * against the max_uses of the tool it called, and the turn against maxSearchesPerTurn; a call past
- * either limit is not run and comes back as a skipped result with no sources.
+ * either limit, or with an empty query, is not run and comes back as a skipped result with no sources.
  */
 export const runClaudeWebSearches = async (
   config: ProxyConfig,
@@ -882,30 +911,39 @@ export const runClaudeWebSearches = async (
   const runsPerTool = new Map<ClaudeTool, number>()
   let runsThisTurn = 0
   const plans = calls.map(({ query, tool }) => {
+    if (query === "") {
+      return { query, tool, skippedAt: undefined }
+    }
+
     const toolLimit = toolSearchLimit(tool)
     const toolRuns = runsPerTool.get(tool) ?? 0
     if (toolRuns >= toolLimit || runsThisTurn >= maxSearchesPerTurn) {
-      return { query, skippedAt: toolRuns >= toolLimit ? toolLimit : maxSearchesPerTurn }
+      return { query, tool, skippedAt: toolRuns >= toolLimit ? toolLimit : maxSearchesPerTurn }
     }
 
     runsPerTool.set(tool, toolRuns + 1)
     runsThisTurn += 1
-    return { query, skippedAt: undefined }
+    return { query, tool, skippedAt: undefined }
   })
 
-  return await Promise.all(plans.map(async ({ query, skippedAt }) => {
-    if (skippedAt !== undefined) {
-      return createSkippedSearchExecution(query, getWebSearchBackendModel(config) ?? payload.model, skippedAt)
+  return await Promise.all(plans.map(async ({ query, tool, skippedAt }) => {
+    const model = getWebSearchBackendModel(config) ?? payload.model
+    if (query === "") {
+      return createSkippedSearchExecution(query, model, "invalid_input", "the call has no query.")
     }
 
-    return await createClaudeWebSearchExecution(config, payload, query, options)
+    if (skippedAt !== undefined) {
+      return createSkippedSearchExecution(query, model, "max_uses_exceeded", `this turn allows at most ${skippedAt} web searches.`)
+    }
+
+    return await createClaudeWebSearchExecution(config, payload, query, { ...options, tool })
   }))
 }
 
 const buildSearchResultBlock = (
   toolUseId: string,
   results: Array<WebSearchResult>,
-  skipped = false,
+  skipped?: WebSearchExecutionResult["skipped"],
 ): ClaudeWebSearchResultBlock => ({
   type: "web_search_tool_result",
   tool_use_id: toolUseId,
@@ -920,7 +958,7 @@ const buildSearchResultBlock = (
       }))
     : {
         type: "web_search_tool_result_error",
-        error_code: skipped ? "max_uses_exceeded" : "unavailable",
+        error_code: skipped ?? "unavailable",
       },
 })
 

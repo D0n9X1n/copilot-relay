@@ -29,7 +29,7 @@ const nodeOptionsToken = /^--max[-_]semi[-_]space[-_]size(?:=|$)/
 // caller can recover from.
 const execveThrowsSince: [number, number] = [26, 1]
 
-export type YoungGenerationPlan =
+type YoungGenerationPlan =
   | { kind: "relaunch"; nodeOptions: string }
   | { kind: "disabled" }
   | { kind: "already-set" }

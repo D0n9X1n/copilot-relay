@@ -224,6 +224,8 @@ test("release graph validates tags then gates immutable publishers on every plat
     assert.match(workflow, /node-version: \[22, 26\]/)
     assert.match(workflow, /os: \[ubuntu-latest, macos-latest, windows-latest\]/)
     assert.match(workflow, /npm ci/)
+    // The wiki publisher and code-style tests run Python.
+    assert.match(workflow, /actions\/setup-python@v5\r?\n +with:\r?\n +python-version: "3\.12"/)
     for (const gate of ["typecheck", "test:unit", "test:integration", "build"]) {
       assert.ok(workflow.includes(`npm run ${gate}`), gate)
     }
@@ -501,9 +503,6 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
           assert.deepEqual(args, ["rev-parse", "--verify", "--end-of-options", "refs/tags/" + state.tag + "^{commit}"]);
           console.log(state.commit);
         }
-      } else if (program === "python3") {
-        assert.deepEqual(args, ["scripts/release-notes.py", state.tag, "release"]);
-        console.log("Offline release notes fixture.");
       } else if (program === "gh") {
         if (args[0] === "api" && args[1].includes("/actions/workflows/ci.yml/runs?")) {
           assert.deepEqual(args, ["api", "repos/owner/copilot-relay/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=" + state.commit + "&per_page=100", "--jq", ".total_count"]);
@@ -554,7 +553,7 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       RELEASE_TAG: tag, VERSION: version, OWNER: "owner", CHECKED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
       VALIDATED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
     })
-    for (const program of ["npm", "gh", "git", "python3", "node"]) {
+    for (const program of ["npm", "gh", "git", "node"]) {
       const command = program === "node" ? 'exec "$FIXTURE_NODE" "$@"'
         : `exec "$FIXTURE_NODE" "$FIXTURE_CLI" ${program} "$@"`
       await fs.writeFile(path.join(bin, program), `#!/bin/bash\n${command}\n`, { mode: 0o700 })
@@ -776,7 +775,8 @@ for (const [job, directory, registry] of [
   })
 }
 
-const githubOperations = (result: Awaited<ReturnType<typeof offlineWorkflow>>) => result.operations.filter(op => op.program === "gh")
+const githubOperations = (result: Awaited<ReturnType<typeof offlineWorkflow>>) =>
+  result.operations.filter(op => op.program === "gh")
 const expectedReleaseAssets = { [fixtureTarball]: fixtureBytes.toString("base64"), SHA256SUMS: Buffer.from(fixtureChecksum).toString("base64") }
 
 test("offline GitHub release rerun compares existing assets without replacing them", async () => {
@@ -833,7 +833,9 @@ test("offline GitHub release 404 creates only the candidate archive and checksum
   const operations = githubOperations(result)
   assert.equal(operations.length, 2)
   assert.deepEqual(operations[1].args.slice(0, 6), ["release", "create", `v${fixtureVersion}`, `release/${fixtureTarball}`, "release/SHA256SUMS", "--verify-tag"])
-  assert.deepEqual(operations[1].args.slice(6, 8), ["--title", `copilot-relay v${fixtureVersion}`])
+  assert.deepEqual(operations[1].args.slice(6), [
+    "--title", `copilot-relay v${fixtureVersion}`, "--notes", "Documentation: https://github.com/owner/copilot-relay/wiki",
+  ])
   assert.ok(!operations[1].args.includes("--prerelease"), "a stable release is not a prerelease")
 })
 
@@ -853,12 +855,12 @@ for (const [label, release, command] of [
   })
 }
 
-test("offline GitHub release refuses a tag that moved after validation, before rendering or uploading", async () => {
+test("offline GitHub release refuses a tag that moved after validation, before uploading", async () => {
   const result = await offlineWorkflow("github-release", { release: "missing", checkedCommit: "b".repeat(40) })
 
   assert.notEqual(result.code, 0)
   assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
-  assert.ok(result.operations.every(op => op.program === "git"), "no notes, lookup or upload after a moved tag")
+  assert.ok(result.operations.every(op => op.program === "git"), "no lookup or upload after a moved tag")
 })
 
 test("offline GitHub release refuses when the remote tag names another commit than the checkout", async () => {
@@ -866,13 +868,13 @@ test("offline GitHub release refuses when the remote tag names another commit th
 
   assert.notEqual(result.code, 0)
   assert.match(result.stderr, /moved after validation, or could not be read; refusing/)
-  assert.ok(result.operations.every(op => op.program === "git"), "no notes, lookup or upload after a moved remote tag")
+  assert.ok(result.operations.every(op => op.program === "git"), "no lookup or upload after a moved remote tag")
 })
 
 const releaseWrites = (result: Awaited<ReturnType<typeof offlineWorkflow>>) =>
   result.operations.filter(op => op.program === "gh" && op.args[0] === "release" && op.args[1] !== "download").map(op => op.args[1])
 
-test("offline GitHub release creates nothing when the remote tag moves while the notes render", async () => {
+test("offline GitHub release creates nothing when the remote tag moves during the lookup", async () => {
   const result = await offlineWorkflow("github-release", { release: "missing", remoteTagCommits: [fixtureCommit, "b".repeat(40)] })
 
   assert.notEqual(result.code, 0)
@@ -881,7 +883,7 @@ test("offline GitHub release creates nothing when the remote tag moves while the
 })
 
 test("offline GitHub release uploads and edits nothing when the remote tag moves during the asset comparison", async () => {
-  // The tag holds through the notes and the lookup, then moves while the existing tarball downloads.
+  // The tag holds through the lookup, then moves while the existing tarball downloads.
   const result = await offlineWorkflow("github-release", { release: "missing-checksum", remoteTagAfterDownload: "b".repeat(40) })
 
   assert.notEqual(result.code, 0)
@@ -912,6 +914,12 @@ test("offline GitHub release reads only the exact remote tag, not a ref whose na
 
   assert.equal(result.code, 0, result.stderr)
   assert.ok(result.operations.some(op => op.program === "gh" && op.args[1] === "create"))
+})
+
+test("the GitHub release job checks out every tag, which the moved-tag check reads", async () => {
+  const jobs = workflowJobs(await fs.readFile(publishWorkflow, "utf8"))
+
+  assert.match(jobs["github-release"], /fetch-depth: 0/)
 })
 
 test("offline GitHub release non-404 lookup fails without uploads, creates or edits", async () => {

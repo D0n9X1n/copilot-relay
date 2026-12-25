@@ -5,7 +5,7 @@ import { basename, dirname } from "node:path"
 
 import { assertFileSnapshotUnchanged, FileConflictError, readFileSnapshot, writeFileSnapshot, type FileSnapshot } from "./atomic-file"
 
-export type SetupStatus = "applied" | "unchanged" | "manual" | "overridden" | "skipped" | "failed"
+type SetupStatus = "applied" | "unchanged" | "manual" | "overridden" | "skipped" | "failed"
 
 export interface FileOutcome {
   path: string
@@ -42,7 +42,7 @@ export interface PreparedSetup extends FileOutcome {
   apply(): Promise<FileOutcome>
 }
 
-export interface SetupFile {
+interface SetupFile {
   snapshot: FileSnapshot
   content: string
   ownerOnly?: boolean
@@ -96,7 +96,7 @@ export const verifySetupFiles = async (outcome: FileOutcome, files: readonly Set
   return withVerifiedFiles({ ...outcome }, verified)
 }
 
-export const prepareFiles = (path: string, files: SetupFile[], notice?: Omit<FileOutcome, "path">): PreparedSetup => {
+export const prepareFiles = (path: string, files: SetupFile[], notice?: Partial<Omit<FileOutcome, "path">>): PreparedSetup => {
   const outcome: FileOutcome = { path, status: files.some(needsWrite) ? "applied" : "unchanged", ...notice }
   return {
     ...outcome,

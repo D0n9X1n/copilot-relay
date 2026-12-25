@@ -675,7 +675,7 @@ test("both Models guides scope picker verification to real clients with syntheti
 
 test("active operational guides do not direct readers to retired client or model settings", () => {
   for (const language of ["EN", "ZH"]) {
-    for (const guide of ["Architecture", "Internals", "How-It-Works", "Commands", "Models", "Codex", "Copilot-App", "Logging-Troubleshooting", "macOS-LaunchAgent", "Linux-systemd", "Windows-Service"]) {
+    for (const guide of ["Architecture", "Internals", "How-It-Works", "Commands", "Models", "Codex", "Copilot-App", "Logging-Troubleshooting", "Background"]) {
       const page = `${language}-${guide}.md`
       assert.doesNotMatch(readPage(page), /\b(?:gptModel|opusModel|claudeSetup|codexSetup)\b/, page)
     }
@@ -704,15 +704,32 @@ test("both guides recommend a bounded auto-compact window with explicit limits",
   }
 })
 
-test("both Configuration guides document failure capture defaults, opt-out and runtime roots", () => {
+test("both guides document failure capture defaults, opt-out, folders and the keys that need a restart", () => {
   for (const language of ["EN", "ZH"]) {
     const name = `${language}-Configuration.md`
     const page = readPage(name)
     assert.match(page, /^captureFailures: true\r?$/m, `${name}: default in the config example`)
     assert.match(page, /^\| `captureFailures` \|[^\n]*`false`[^\n]*`debug`/m, `${name}: opt-out does not disable debug capture`)
-    assert.match(page, /^- `captureFailures`\r?$/m, `${name}: hot-reloaded key`)
+    const reload = page.split(/^### (?:Hot reload vs restart|热重载与重启)\r?$/m)[1]?.split(/^##/m)[0] ?? ""
+    for (const key of ["host", "port", "upstreamProxy", "youngGenerationMiB"]) {
+      assert.ok(reload.includes(`\`${key}\``), `${name}: ${key} needs a restart`)
+    }
+
+    const troubleshooting = readPage(`${language}-Logging-Troubleshooting.md`)
     for (const root of ["captures", "failures"]) {
-      assert.ok(page.includes(`${root}/<local-date>/<request-id>/`), `${name}: ${root} runtime directory`)
+      assert.ok(troubleshooting.includes(`${root}/<local-date>/<request-id>/`), `${language}: ${root} folder`)
+    }
+  }
+})
+
+test("both guides say what the update check sends, how often it asks and how to turn it off", () => {
+  for (const language of ["EN", "ZH"]) {
+    const configuration = readPage(`${language}-Configuration.md`)
+    assert.match(configuration, /^updateCheck: true\r?$/m)
+    assert.match(configuration, /^\| `updateCheck` \|[^\n]*`false`/m)
+    const status = commandSections(readPage(`${language}-Commands.md`)).get("status")!
+    for (const term of ["registry.npmjs.org", "`updateCheck: false`", "`upstreamProxy`", "`update`", "npm install -g copilot-relay@latest"]) {
+      assert.ok(status.includes(term), `${language} status: ${term}`)
     }
   }
 })
@@ -720,7 +737,7 @@ test("both Configuration guides document failure capture defaults, opt-out and r
 test("both troubleshooting guides distinguish probe evidence from private replay", () => {
   for (const name of ["EN-Logging-Troubleshooting.md", "ZH-Logging-Troubleshooting.md"]) {
     const page = readPage(name)
-    for (const text of ["models --deep --model claude-opus-5.5 --details", "request_id", "capture=off", "capture=incomplete", "MATCH", "NO_COLOR", "800K"]) {
+    for (const text of ["models --deep --model claude-opus-5.5 --details", "request_id", "capture=off", "capture=incomplete", "MATCH", "NO_COLOR", "800K", "`INCOMPLETE`", "`SKIPPED`", "`NOT_TESTED`"]) {
       assert(page.includes(text), `${name} must explain ${text}`)
     }
   }
@@ -877,13 +894,6 @@ test("Configuration documents live model discovery and simple updates", () => {
       "yq -i",
       "copilot-relay restart",
       "models --deep",
-      "--total-timeout",
-      "--details",
-      "MODEL",
-      "RESULT",
-      "NO_COLOR",
-      "NOT_TESTED",
-      "130",
       "[1m]",
     ]) {
       assert.ok(

@@ -1,5 +1,6 @@
 // `copilot-relay start`: loads config, validates upstream access, and starts the local Claude Code proxy.
 import { statSync } from "node:fs"
+import type { AddressInfo } from "node:net"
 
 import { type ServerType } from "@hono/node-server"
 import { defineCommand } from "citty"
@@ -21,8 +22,11 @@ import { runtimeState } from "~/lib/state"
 import { printableCell, terminalText } from "~/lib/terminal"
 import { loadedTokenizers, preloadTokenizers } from "~/lib/tokenizer"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
+import { setDailyBudget, startUsageTotals, stopUsageTotals } from "~/lib/usage-totals"
 import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
+import { startInBackground } from "./background"
+import { checkHealth } from "./status"
 
 /**
  * Narrows the server to one that can close connections directly.
@@ -124,6 +128,9 @@ export const prepareStartup = async (): Promise<{ appConfig: AppConfig; youngGen
 export async function startRelay(
   appConfig?: AppConfig,
   youngGeneration?: YoungGenerationOutcome,
+  // Makes the relay private to one launch: it gets the port instead of the pid file, so status, stop
+  // and start never take it for the main relay, and later config edits cannot cut its session off.
+  onPrivatePort?: (port: number) => void,
 ): Promise<void> {
   if (appConfig === undefined) {
     ({ appConfig, youngGeneration } = await prepareStartup())
@@ -191,6 +198,7 @@ export async function startRelay(
     // Admission reads this for every request, so a changed key applies to the next one.
     config.apiKey = nextConfig.apiKey
     config.captureFailures = nextConfig.captureFailures
+    setDailyBudget(nextConfig.dailyBudgetUsd)
     runtimeState.modelRouting = { models: nextConfig.models }
   }
 
@@ -222,6 +230,7 @@ export async function startRelay(
     await validateUpstream(config, appConfig.thinkEffort)
   } catch (error) {
     log.error("Startup preflight failed:", error)
+    await flushLogs()
     process.exit(1)
   }
 
@@ -237,8 +246,14 @@ export async function startRelay(
     log.error("Tokenizer preload failed; count_tokens loads tokenizers on first use:", error)
   }
 
+  startUsageTotals()
   const server = await startServer(config)
-  await writeRelayPidFile(config)
+  if (onPrivatePort) {
+    config.port = (server.address() as AddressInfo).port
+    onPrivatePort(config.port)
+  } else {
+    await writeRelayPidFile(config)
+  }
 
   log.info(`copilot-relay version: ${appVersion}`)
   // Logged whenever the lookup answers. Waiting for it here would hold back config watching and the
@@ -251,7 +266,7 @@ export async function startRelay(
     }
   })
 
-  const configWatcher = watchAppConfig((nextConfig) => {
+  const configWatcher = onPrivatePort ? undefined : watchAppConfig((nextConfig) => {
     const previousApiKey = config.apiKey
     applyRuntimeConfig(nextConfig)
     log.info(
@@ -320,6 +335,7 @@ export async function startRelay(
     clearInterval(configWatcher)
     await clearRelayPidFile()
     await flushCaptures()
+    await stopUsageTotals()
     await flushLogs()
   }
 }
@@ -329,7 +345,34 @@ export const start = defineCommand({
     name: "start",
     description: "Start the copilot-relay HTTP server.",
   },
-  async run() {
-    await startRelay()
+  args: {
+    background: {
+      description: "Run at every login and restart after a crash, instead of in this terminal. copilot-relay stop undoes it.",
+      type: "boolean",
+    },
+  },
+  async run({ args }) {
+    if (args.background) {
+      await startInBackground()
+      return
+    }
+
+    try {
+      const { appConfig, youngGeneration } = await prepareStartup()
+      // Asked before anything contacts GitHub or Copilot, so a relay that already runs is named at once.
+      const baseUrl = getRelayBaseUrl(appConfig.host, appConfig.port)
+      if ((await checkHealth(baseUrl)).version !== undefined) {
+        log.error(`A relay already runs on ${baseUrl}. See copilot-relay status, or end it with copilot-relay stop`)
+        await flushLogs()
+        process.exit(1)
+      }
+
+      await startRelay(appConfig, youngGeneration)
+    } catch (error) {
+      // A background job has no terminal, so the reason a start failed must be in the log.
+      log.error("copilot-relay could not start:", error)
+      await flushLogs()
+      process.exit(1)
+    }
   },
 })

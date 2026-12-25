@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test"
 import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 const secret = "upgrade-private-sentinel"
-const original = ["# saved settings", "gpt_model: GPT-manual[1m]", "opusModel: claude-opus-5.5", "claudeSetup: true", "codex_setup: TRUE", `apiKey: ${secret}`, "port: 4915"].join("\r\n")
+const original = ["# saved settings", "gpt_model: GPT-manual[1m]", "opusModel: claude-opus-5.5", "claudeSetup: true", "codex_setup: TRUE", `apiKey: ${secret}`, "updateCheck: false", "port: 4915"].join("\r\n")
 const invalid = original.replace("codex_setup: TRUE", `codex_setup: ${secret}`)
 const freshModels = ["gpt-6.2-astra", "claude-opus-5.5"]
 const originalClient = '{"theme":"dark"}\n'
@@ -43,6 +43,7 @@ const fixture = async (t: TestContext) => {
       childProcess.execFile = () => { throw new Error("UNEXPECTED_PROCESS"); };
       childProcess.execFile[promisify.custom] = async (file, args) => {
         console.error("FIXTURE_PROCESS", file, ...args);
+        if (file === "launchctl") throw Object.assign(new Error("no such job"), { code: 113 });
         return { stdout: "", stderr: "" };
       };
       process.kill = () => { throw new Error("UNEXPECTED_SIGNAL"); };

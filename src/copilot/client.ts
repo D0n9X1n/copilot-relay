@@ -20,7 +20,7 @@ const maxDeliverableSends = 2
 // A request that never arrived whole can be sent again safely, up to this many failed sends in all.
 // The one resend after a token refresh comes on top: Copilot refused that request without running it.
 const maxSends = 5
-export const copilotRequestTimeoutMs = 180_000
+const copilotRequestTimeoutMs = 180_000
 // Connection resets to Copilot come in bursts: a send less than a second after one failed about
 // a third of the time, and one two seconds later about as often as any other send. So a request
 // whose connection failed waits this long before it is sent again.
@@ -28,7 +28,7 @@ export const connectionResetRetryDelayMs = 2_000
 // The wait doubles after each further failed connection, up to this.
 const maxRetryDelayMs = 8_000
 
-export interface CopilotProviderContext {
+interface CopilotProviderContext {
   baseUrl: string
   token: string | undefined
   tokenGeneration?: number
@@ -50,7 +50,7 @@ export const getCopilotProviderContext = (
   vsCodeVersion: config.vsCodeVersion,
 })
 
-export interface FetchCopilotOptions {
+interface FetchCopilotOptions {
   /** Completion attribution only; never sent to the provider. */
   outboundModel?: string
   vision?: boolean
@@ -103,23 +103,6 @@ const isAbortLikeError = (error: unknown): boolean => {
   const name = getAbortName(error)
   return name === "AbortError" || name === "TimeoutError"
 }
-
-const getErrorCode = (value: unknown): string | undefined =>
-  typeof value === "object"
-  && value !== null
-  && "code" in value
-  && typeof value.code === "string" ?
-    value.code
-  : undefined
-
-export const isRetryableFetchError = (error: unknown): boolean =>
-  getErrorCode(error) === "ERR_HTTP2_INVALID_SESSION"
-  || (
-    typeof error === "object"
-    && error !== null
-    && "cause" in error
-    && getErrorCode(error.cause) === "ERR_HTTP2_INVALID_SESSION"
-  )
 
 export const toCopilotAbortHTTPError = (
   error: unknown,

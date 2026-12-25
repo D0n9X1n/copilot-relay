@@ -1,10 +1,7 @@
 // Mid-conversation tool changes: a role "system" message can carry tool_addition and tool_removal
 // blocks beside its text. Native Messages forwards them unchanged; the translated routes have no
 // such block, so a tool defined by value has to join the request's tools instead.
-import type { ClaudeMessagesPayload, ClaudeSystemContentBlock, ClaudeTool, ClaudeToolChangeBlock } from "./types"
-
-export const isClaudeToolChangeBlock = (block: ClaudeSystemContentBlock): block is ClaudeToolChangeBlock =>
-  block.type === "tool_addition" || block.type === "tool_removal"
+import type { ClaudeMessagesPayload, ClaudeTool } from "./types"
 
 // The tool list in effect for a translated request. Each tool defined by value replaces a tool of
 // the same name in place, or is appended in the order it first appears. References and removals

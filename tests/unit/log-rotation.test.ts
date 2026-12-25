@@ -75,51 +75,28 @@ test("prefers the filename date over a misleading mtime", async () => {
   ])
 })
 
-// Why: installs upgrading from a pre-rotation build have a large undated file.
-// It carries no filename date, so retention falls back to mtime and drains it
-// without asking the user to delete anything by hand.
-test("sweeps the legacy undated log via mtime fallback", async () => {
-  await seedLog("copilot-relay.log", daysAgo(9))
-  await seedLog(`copilot-relay.${formatLogDate(new Date())}.log`)
-
-  await cleanupLogs(3)
-
-  assert.deepEqual(await listLogs(), [
-    `copilot-relay.${formatLogDate(new Date())}.log`,
-  ])
-})
-
-// Why: a fresh legacy file is still the file being written to right now. Aging
-// it out by mtime would delete logs the user is actively tailing.
-test("keeps a legacy undated log while it is still fresh", async () => {
-  await seedLog("copilot-relay.log", daysAgo(1))
-
-  await cleanupLogs(3)
-
-  assert.deepEqual(await listLogs(), ["copilot-relay.log"])
-})
-
 // Why: retention must not reach outside its own file type. The logs directory is
 // user-visible and may hold saved samples or extracted error digests.
-test("ignores non-log files regardless of age", async () => {
+test("ignores files without a dated log name regardless of age", async () => {
   await seedLog("error-sample.txt", daysAgo(30))
   await seedLog("notes.md", daysAgo(30))
+  await seedLog("copilot-relay.log", daysAgo(30))
   await seedLog(`copilot-relay.${formatLogDate(daysAgo(30))}.log`)
 
   await cleanupLogs(3)
 
-  assert.deepEqual(await listLogs(), ["error-sample.txt", "notes.md"])
+  assert.deepEqual(await listLogs(), ["copilot-relay.log", "error-sample.txt", "notes.md"])
 })
 
 // Why: Date rolls impossible values forward, so 2026-13-45 would parse as a
-// real day and be judged against the cutoff instead of falling back to mtime.
-test("falls back to mtime for impossible date stamps", async () => {
-  await seedLog("copilot-relay.2026-13-45.log", daysAgo(9))
-  await seedLog("copilot-relay.2026-02-30.log", new Date())
+// real day and be judged against the cutoff. The relay never writes such a name.
+test("keeps a file with an impossible date stamp", async () => {
+  await seedLog("copilot-relay.2026-02-30.log", daysAgo(30))
+  await seedLog("copilot-relay.2026-13-45.log", daysAgo(30))
 
   await cleanupLogs(3)
 
-  assert.deepEqual(await listLogs(), ["copilot-relay.2026-02-30.log"])
+  assert.deepEqual(await listLogs(), ["copilot-relay.2026-02-30.log", "copilot-relay.2026-13-45.log"])
 })
 
 // Why: retentionDays counts calendar days including today, so 1 means today

@@ -236,6 +236,18 @@ test("an invalid youngGenerationMiB stops config loading", async () => {
   }
 })
 
+test("the daily budget is unset by default, and a set one is kept as written", async () => {
+  assert.equal((await readAppConfig()).dailyBudgetUsd, undefined)
+  assert.match(await readConfigFile(), /^dailyBudgetUsd: *$/m)
+
+  await writeConfigFile("daily_budget_usd: 12.50\n")
+  assert.equal((await readAppConfig()).dailyBudgetUsd, 12.5)
+  assert.match(await readConfigFile(), /^daily_budget_usd: 12\.50$/m)
+
+  await writeConfigFile("dailyBudgetUsd: 0\n")
+  await assert.rejects(readAppConfig(), /Invalid dailyBudgetUsd/)
+})
+
 test("failure capture defaults on and persists strict boolean settings and aliases", async () => {
   assert.equal((await readAppConfig()).captureFailures, true)
   assert.match(await readConfigFile(), /^captureFailures: true$/m)
@@ -253,6 +265,20 @@ test("failure capture defaults on and persists strict boolean settings and alias
     await assert.rejects(readAppConfig(), { message: "Invalid captureFailures: expected true or false" })
     assert.equal(await readConfigFile(), original)
   }
+})
+
+test("the update check defaults on, can be turned off under both spellings, and accepts only a boolean", async () => {
+  assert.equal((await readAppConfig()).updateCheck, true)
+  assert.match(await readConfigFile(), /^updateCheck: true$/m)
+
+  for (const key of ["updateCheck", "update_check"]) {
+    await writeConfigFile(`${key}: false\n`)
+    assert.equal((await readAppConfig()).updateCheck, false)
+    assert.match(await readConfigFile(), new RegExp(`^${key}: false$`, "m"))
+  }
+
+  await writeConfigFile("updateCheck: SYNTHETIC_SECRET\n")
+  await assert.rejects(readAppConfig(), { message: "Invalid updateCheck: expected true or false" })
 })
 
 test("failure capture reload applies only to future policy snapshots", async (t) => {

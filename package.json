@@ -1,6 +1,6 @@
 {
   "name": "copilot-relay",
-  "version": "0.9.12",
+  "version": "1.0.0",
   "description": "Yet, just another relay for Claude Code and Codex to use a GitHub Copilot subscription.",
   "keywords": [
     "github-copilot",
@@ -27,8 +27,7 @@
   },
   "files": [
     "config.default.yaml",
-    "dist",
-    "vendor"
+    "dist"
   ],
   "publishConfig": {
     "access": "public"

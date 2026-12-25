@@ -1,492 +1,264 @@
-// `copilot-relay logs`: follow today's local log file using the platform's native follower.
-import { spawn, type ChildProcess } from "node:child_process"
-import { writeSync } from "node:fs"
-import fs from "node:fs/promises"
+// `copilot-relay logs`: follow the relay's log across days, only its errors, or show one request.
+import { once } from "node:events"
+import fs, { type FileHandle } from "node:fs/promises"
+import path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { defineCommand } from "citty"
 
 import { sameOpenedFile } from "~/lib/file-identity"
+import { datedLogFilePattern } from "~/lib/log"
 import { getLogPath, homeRelative, paths } from "~/lib/paths"
-import { sanitizeTerminalString } from "~/lib/redact"
+import { checkedReadFlags } from "~/lib/stable-read"
+import { terminalText } from "~/lib/terminal"
 
-const forceKillDelayMs = 2_000
-const maxChildStderrBytes = 8 * 1024
-const maxErrorDetailLength = 240
-const windowsCtrlCExitUnsigned = 0xC000013A
-const windowsCtrlCExitSigned = -1073741510
-const hiddenCharacters = /[\x80-\x9f]|\p{Cf}|\p{Zl}|\p{Zp}/gu
+const shownLines = 10
+const pollIntervalMs = 250
 
-export const windowsLogPathEnvVar = "COPILOT_RELAY_LOG_PATH"
+// The relay cuts every entry to this size. It is also how much is read or written at once.
+const maxEntryBytes = 64 * 1024
 
-// Static PowerShell script: the log path is passed only via environment data so special characters
-// or PowerShell syntax in the path are never interpreted. Uses one shared FileStream handle to
-// snapshot the initial length, reverse-scan in bounded chunks for the last ten LF-delimited lines,
-// and stream raw bytes from that cursor through subsequent appends without re-encoding or seeking
-// to a fresh EOF.
-export const windowsFollowerScript = [
-  "$ErrorActionPreference = 'Stop';",
-  "$share = [System.IO.FileShare]([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete);",
-  "$stream = $null;",
-  "$stdout = $null;",
-  "try {",
-  `$stream = New-Object System.IO.FileStream($env:${windowsLogPathEnvVar}, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share);`,
-  "$stdout = [Console]::OpenStandardOutput();",
-  "$bufSize = 65536;",
-  "$buf = New-Object byte[] $bufSize;",
-  "$initialLength = $stream.Length;",
-  "$cursor = [int64]0;",
-  "if ($initialLength -gt 0) {",
-  "$scanPos = $initialLength;",
-  "$newlines = 0;",
-  "$found = $false;",
-  "while ($scanPos -gt 0 -and -not $found) {",
-  "$toRead = [int]([System.Math]::Min([int64]$bufSize, [int64]$scanPos));",
-  "$scanPos -= $toRead;",
-  "$stream.Position = $scanPos;",
-  "$filled = 0;",
-  "while ($filled -lt $toRead) {",
-  "$r = $stream.Read($buf, $filled, $toRead - $filled);",
-  "if ($r -le 0) { break };",
-  "$filled += $r;",
-  "};",
-  "$i = $filled - 1;",
-  "if ($filled -gt 0 -and ($scanPos + $filled) -eq $initialLength -and $buf[$i] -eq 10) { $i-- };",
-  "while ($i -ge 0) {",
-  "$idx = [System.Array]::LastIndexOf($buf, [byte]10, [int]$i);",
-  "if ($idx -lt 0) { break };",
-  "$newlines++;",
-  "if ($newlines -eq 10) { $cursor = $scanPos + $idx + 1; $found = $true; break };",
-  "$i = $idx - 1;",
-  "}",
-  "}",
-  "};",
-  "$stream.Position = $cursor;",
-  "$running = $true;",
-  "while ($running) {",
-  "$read = $stream.Read($buf, 0, $buf.Length);",
-  "if ($read -gt 0) {",
-  "try {",
-  "$stdout.Write($buf, 0, $read);",
-  "$stdout.Flush();",
-  "} catch [System.IO.IOException] {",
-  "$ex = $_.Exception;",
-  "while ($null -ne $ex.InnerException) { $ex = $ex.InnerException };",
-  "if ($ex.HResult -eq -2147024787 -or $ex.HResult -eq -2147024664 -or $ex.HResult -eq -2147024663) { $running = $false } else { throw }",
-  "}",
-  "} else {",
-  "[System.Threading.Thread]::Sleep(50);",
-  "}",
-  "}",
-  "} finally {",
-  "if ($null -ne $stdout) { try { $stdout.Flush() } catch {}; try { $stdout.Dispose() } catch {} };",
-  "if ($null -ne $stream) { try { $stream.Dispose() } catch {} }",
-  "}",
-].join(" ")
+/** Ends the command with exit code 1. The message is shown to the user as it is. */
+class LogsError extends Error {}
 
-export interface FollowerInvocation {
-  command: string
-  args: Array<string>
-  env?: NodeJS.ProcessEnv
-}
+type Write = (text: string) => Promise<void>
 
-export const buildFollowerInvocation = (
-  logPath: string,
-  platform: NodeJS.Platform = process.platform,
-  baseEnv: NodeJS.ProcessEnv = process.env,
-): FollowerInvocation => {
-  if (platform === "win32") {
-    return {
-      command: "powershell.exe",
-      args: ["-NoProfile", "-NonInteractive", "-Command", windowsFollowerScript],
-      env: {
-        ...baseEnv,
-        [windowsLogPathEnvVar]: logPath,
-      },
-    }
+const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code
+
+// The relay creates a day's file with that day's first entry, and retention can delete one at any time.
+const undefinedIfMissing = (error: unknown): undefined => {
+  if (errorCode(error) !== "ENOENT") {
+    throw error
   }
-
-  return {
-    command: "tail",
-    args: ["-n", "10", "-f", "--", logPath],
-  }
-}
-
-export type LogValidationResult =
-  | { ok: true }
-  | { ok: false; message: string }
-
-const errorCode = (error: unknown): string | undefined =>
-  typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
-    ? error.code
-    : undefined
-
-const sanitizeOneLine = (value: string, maxLength = maxErrorDetailLength): string => {
-  const firstLine = value
-    .split(/\r?\n/)
-    .map((line) => sanitizeTerminalString(line).replace(hiddenCharacters, "").replace(/\s+/g, " ").trim())
-    .find((line) => line !== "")
-
-  if (firstLine === undefined) {
-    return ""
-  }
-
-  return firstLine.length > maxLength ? `${firstLine.slice(0, maxLength - 3)}...` : firstLine
-}
-
-const displayLogPath = (target: string): string =>
-  sanitizeOneLine(homeRelative(target), 1024)
-
-const missingLogMessage = (logPath: string): string =>
-  `No log file for today yet: ${displayLogPath(logPath)}. Start the relay with: copilot-relay start`
-
-const unsafeLogDirectoryMessage = (directory: string): string =>
-  `Refusing to follow logs through an unsafe directory: ${displayLogPath(directory)}`
-
-const unsafeLogFileMessage = (logPath: string): string =>
-  `Refusing to follow a non-regular or symlink log file: ${displayLogPath(logPath)}`
-
-const unreadableLogMessage = (logPath: string, detail: string): string => {
-  const reason = sanitizeOneLine(detail.replaceAll(logPath, displayLogPath(logPath))) || "unreadable"
-  return `Could not read today's log file ${displayLogPath(logPath)}: ${reason}`
-}
-
-export interface ValidateLogFileOptions {
-  directories?: Array<string>
-  platform?: NodeJS.Platform
 }
 
 /**
- * Verifies that today's log file exists as a readable regular file inside non-symlink directories,
- * without creating any directory or file.
+ * An open log file and how far it was read. Text is latin1, also when it is written: that maps each
+ * byte to one character and back, so encoding and line endings survive unchanged.
  */
-export const validateLogFile = async (
-  logPath: string,
-  options: ValidateLogFileOptions = {},
-): Promise<LogValidationResult> => {
-  const directories = options.directories ?? [paths.appDir, paths.logsDir]
-  const platform = options.platform ?? process.platform
+class LogReader {
+  readonly handle: FileHandle
+  position = 0
+  unfinished = ""
 
-  for (const directory of directories) {
-    let observed
-    try {
-      observed = await fs.lstat(directory)
-    } catch (error) {
-      const code = errorCode(error)
-      if (code === "ENOENT") {
-        return { ok: false, message: missingLogMessage(logPath) }
+  constructor(handle: FileHandle) {
+    this.handle = handle
+  }
+
+  /** Everything between the position and the end of the file, or the given earlier end. */
+  async* pieces(end = Infinity): AsyncGenerator<string> {
+    const buffer = Buffer.allocUnsafe(maxEntryBytes)
+    while (true) {
+      const { bytesRead } = await this.handle.read(buffer, 0, Math.min(buffer.length, end - this.position), this.position)
+      if (bytesRead === 0) {
+        return
       }
 
-      if (code === "ENOTDIR") {
-        return { ok: false, message: unsafeLogDirectoryMessage(directory) }
-      }
-
-      const detail = error instanceof Error ? error.message : String(error)
-      return { ok: false, message: unreadableLogMessage(logPath, detail) }
-    }
-
-    if (observed.isSymbolicLink() || !observed.isDirectory()) {
-      return { ok: false, message: unsafeLogDirectoryMessage(directory) }
+      this.position += bytesRead
+      yield buffer.toString("latin1", 0, bytesRead)
     }
   }
 
-  let observed
+  /** The lines a piece completes, without their "\n". The start of the next one is kept for later. */
+  takeLines(piece: string): Array<string> {
+    const lines = (this.unfinished + piece).split("\n")
+    this.unfinished = lines.pop() ?? ""
+    return lines
+  }
+}
+
+const checkDirectories = async (): Promise<void> => {
+  for (const directory of [paths.appDir, paths.logsDir]) {
+    if (!(await fs.lstat(directory)).isDirectory()) {
+      throw new LogsError(`Refusing to read logs through an unsafe directory: ${homeRelative(directory)}`)
+    }
+  }
+}
+
+/**
+ * Opens a log file for reading, only as a regular file inside real directories. Undefined when the
+ * path still names the file that is already open.
+ */
+const openLog = async (logPath: string, alreadyOpen?: LogReader): Promise<LogReader | undefined> => {
+  await checkDirectories()
+
+  const unsafeFile = new LogsError(`Refusing to read a non-regular or symlink log file: ${homeRelative(logPath)}`)
+  const observed = await fs.lstat(logPath)
+  if (!observed.isFile()) {
+    throw unsafeFile
+  }
+
+  if (alreadyOpen !== undefined && sameOpenedFile(await alreadyOpen.handle.stat(), observed)) {
+    return undefined
+  }
+
+  const handle = await fs.open(logPath, checkedReadFlags)
   try {
-    observed = await fs.lstat(logPath)
-  } catch (error) {
-    const code = errorCode(error)
-    if (code === "ENOENT") {
-      return { ok: false, message: missingLogMessage(logPath) }
-    }
-
-    const detail = error instanceof Error ? error.message : String(error)
-    return { ok: false, message: unreadableLogMessage(logPath, detail) }
-  }
-
-  if (observed.isSymbolicLink() || !observed.isFile()) {
-    return { ok: false, message: unsafeLogFileMessage(logPath) }
-  }
-
-  // O_NOFOLLOW rejects a symlink swapped in after lstat, and O_NONBLOCK prevents opening a FIFO
-  // swapped in from blocking indefinitely. Windows defines neither flag.
-  const openFlags = fs.constants.O_RDONLY
-    | (platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
-
-  let handle
-  try {
-    handle = await fs.open(logPath, openFlags)
-  } catch (error) {
-    const code = errorCode(error)
-    if (code === "ENOENT") {
-      return { ok: false, message: missingLogMessage(logPath) }
-    }
-
-    if (code === "ELOOP") {
-      return { ok: false, message: unsafeLogFileMessage(logPath) }
-    }
-
-    const detail = error instanceof Error ? error.message : String(error)
-    return { ok: false, message: unreadableLogMessage(logPath, detail) }
-  }
-
-  try {
+    // Checked again on the open handle, in case the path was swapped between the lstat and the open.
     const opened = await handle.stat()
-    const current = await fs.lstat(logPath)
-
-    if (
-      !opened.isFile()
-      || current.isSymbolicLink()
-      || !sameOpenedFile(observed, opened, platform)
-      || !sameOpenedFile(opened, current, platform)
-    ) {
-      return { ok: false, message: unsafeLogFileMessage(logPath) }
+    if (!opened.isFile() || !sameOpenedFile(observed, opened) || !sameOpenedFile(opened, await fs.lstat(logPath))) {
+      throw unsafeFile
     }
+
+    return new LogReader(handle)
   } catch (error) {
-    const code = errorCode(error)
-    if (code === "ENOENT") {
-      return { ok: false, message: missingLogMessage(logPath) }
-    }
-
-    const detail = error instanceof Error ? error.message : String(error)
-    return { ok: false, message: unreadableLogMessage(logPath, detail) }
-  } finally {
-    await handle.close().catch(() => undefined)
-  }
-
-  return { ok: true }
-}
-
-const isWindowsCtrlCExit = (platform: NodeJS.Platform, code: number | null): boolean =>
-  platform === "win32" && (code === windowsCtrlCExitUnsigned || code === windowsCtrlCExitSigned)
-
-// Writes one diagnostic line directly to stderr without touching Node's SIGPIPE default or leaving
-// unhandled stream errors when stderr is already a closed pipe.
-const writeDiagnostic = (
-  line: string,
-  target?: Pick<NodeJS.WritableStream, "write">,
-): void => {
-  const payload = `${line}\n`
-  if (target !== undefined && target !== process.stderr) {
-    try {
-      target.write(payload)
-    } catch {
-      // Diagnostic output is best-effort.
-    }
-
-    return
-  }
-
-  const bytes = Buffer.from(payload, "utf8")
-  let offset = 0
-
-  while (offset < bytes.length) {
-    try {
-      const written = writeSync(2, bytes, offset, bytes.length - offset)
-      if (written <= 0) {
-        break
-      }
-
-      offset += written
-    } catch (error) {
-      if (errorCode(error) === "EINTR") {
-        continue
-      }
-
-      break
-    }
+    await handle.close()
+    throw error
   }
 }
 
-export interface RunLogsOptions {
-  now?: Date
-  platform?: NodeJS.Platform
-  spawnFollower?: typeof spawn
-  stderr?: Pick<NodeJS.WritableStream, "write">
-}
+const joinLines = (lines: Array<string>): string => lines.map((line) => `${line}\n`).join("")
 
-export const runLogsCommand = async (options: RunLogsOptions = {}): Promise<number> => {
-  const platform = options.platform ?? process.platform
-  const spawnFollower = options.spawnFollower ?? spawn
+// Every entry starts with its UTC time and its level.
+const isErrorEntry = (line: string): boolean => /^\S+ error /.test(line)
 
-  // Resolved once for today's local calendar date; does not roll over at midnight.
-  // Validation always checks the host filesystem using the host platform semantics.
-  const logPath = getLogPath(options.now ?? new Date())
-  const validation = await validateLogFile(logPath)
+// An entry names its own request first, as text or as a field of an inspected object. A later ID is
+// only quoted by the entry, such as in a logged payload.
+const entryRequestId = (line: string): string | undefined =>
+  /(?: request_id=|\brequestId: ')([0-9a-f-]{36})\b/.exec(line)?.[1]
 
-  if (!validation.ok) {
-    writeDiagnostic(validation.message, options.stderr)
-    return 1
+const follow = async (write: Write, errorsOnly: boolean, signal: AbortSignal): Promise<void> => {
+  let log = await openLog(getLogPath()).catch(undefinedIfMissing)
+  if (log === undefined) {
+    throw new LogsError(`No log file for today yet: ${homeRelative(getLogPath())}. Start the relay with: copilot-relay start`)
   }
 
-  const invocation = buildFollowerInvocation(logPath, platform)
-
-  // The follower can write to the shared stdout before spawn returns, so a Ctrl+C can arrive before
-  // the handlers below exist. Catch it from here on; Node's default handler would end the CLI by
-  // signal instead of stopping the follower and exiting 0.
-  let signalledBeforeFollower = false
-  const onEarlySignal = (): void => {
-    signalledBeforeFollower = true
-  }
-
-  const removeEarlySignalHandlers = (): void => {
-    process.off("SIGINT", onEarlySignal)
-    process.off("SIGTERM", onEarlySignal)
-  }
-
-  process.on("SIGINT", onEarlySignal)
-  process.on("SIGTERM", onEarlySignal)
-
-  let child: ChildProcess
   try {
-    child = spawnFollower(invocation.command, invocation.args, {
-      env: invocation.env,
-      shell: false,
-      stdio: ["ignore", "inherit", "pipe"],
-      windowsHide: true,
-    })
-  } catch (error) {
-    removeEarlySignalHandlers()
-    const rawDetail = error instanceof Error ? error.message : String(error)
-    const detail = sanitizeOneLine(rawDetail.replaceAll(logPath, displayLogPath(logPath))) || "spawn failed"
-    writeDiagnostic(`Could not start ${invocation.command} to follow ${displayLogPath(logPath)}: ${detail}`, options.stderr)
-    return 1
+    // The last ten lines of any level start within this much of the end; errors can be anywhere.
+    // Entries added meanwhile are left to the loop below, which prints every one of them.
+    const { size } = await log.handle.stat()
+    log.position = errorsOnly ? 0 : Math.max(0, size - (shownLines + 1) * maxEntryBytes)
+    let recent: Array<string> = []
+    for await (const piece of log.pieces(size)) {
+      const lines = log.takeLines(piece)
+      recent = [...recent, ...(errorsOnly ? lines.filter(isErrorEntry) : lines)].slice(-shownLines)
+    }
+
+    // An unfinished last line counts as one of the ten.
+    const unfinished = errorsOnly ? "" : log.unfinished
+    await write(joinLines(unfinished === "" ? recent : recent.slice(1 - shownLines)) + unfinished)
+
+    while (!signal.aborted) {
+      // Midnight or a replacement puts another file at today's path. It is looked up before the last
+      // read of the open one: the relay writes in order, so once a new day's file exists the old one
+      // is complete.
+      const successor: LogReader | undefined = await openLog(getLogPath(), log).catch(undefinedIfMissing)
+      for await (const piece of log.pieces()) {
+        await write(errorsOnly ? joinLines(log.takeLines(piece).filter(isErrorEntry)) : piece)
+      }
+
+      if (successor !== undefined) {
+        await log.handle.close()
+        log = successor
+      } else if ((await log.handle.stat()).size < log.position) {
+        // Cut short: read it again from its start.
+        log = new LogReader(log.handle)
+      } else {
+        await sleep(pollIntervalMs)
+      }
+    }
+  } finally {
+    await log.handle.close()
+  }
+}
+
+const showRequest = async (write: Write, request: string, errorsOnly: boolean): Promise<void> => {
+  const wanted = request.toLowerCase()
+  if (!/^[0-9a-f-]{8,36}$/.test(wanted)) {
+    throw new LogsError("--request needs a request ID or at least its first 8 characters.")
   }
 
-  return await new Promise<number>((resolve) => {
-    let stoppedBySignal = false
-    let forceKillTimer: ReturnType<typeof setTimeout> | undefined
-    let settled = false
-    const stderrChunks: Array<Buffer> = []
-    let stderrBytes = 0
-
-    const clearForceKillTimer = (): void => {
-      if (forceKillTimer !== undefined) {
-        clearTimeout(forceKillTimer)
-        forceKillTimer = undefined
-      }
+  const entries: Array<string> = []
+  await checkDirectories().catch(undefinedIfMissing)
+  const names = await fs.readdir(paths.logsDir).catch(undefinedIfMissing) ?? []
+  for (const name of names.filter((candidate) => datedLogFilePattern.test(candidate))) {
+    const log = await openLog(path.join(paths.logsDir, name)).catch(undefinedIfMissing)
+    if (log === undefined) {
+      continue
     }
 
-    const stopChild = (): void => {
-      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
-        return
-      }
-
-      try {
-        child.kill(platform === "win32" ? undefined : "SIGTERM")
-      } catch {
-        return
-      }
-
-      if (forceKillTimer === undefined) {
-        forceKillTimer = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) {
-            try {
-              child.kill("SIGKILL")
-            } catch {
-              // The child exited between the check and the kill call.
-            }
-          }
-        }, forceKillDelayMs)
-        forceKillTimer.unref()
-      }
+    for await (const piece of log.pieces()) {
+      entries.push(...log.takeLines(piece).filter((line) => line.includes(wanted) && entryRequestId(line)?.startsWith(wanted)))
     }
 
-    const onSignal = (): void => {
-      stoppedBySignal = true
-      stopChild()
+    await log.handle.close()
+  }
+
+  const ids = new Set(entries.map(entryRequestId))
+  if (ids.size > 1) {
+    throw new LogsError(`${wanted} matches ${ids.size} requests. Give more of the ID.`)
+  }
+
+  const shown = errorsOnly ? entries.filter(isErrorEntry) : entries
+  if (shown.length === 0) {
+    throw new LogsError(`No ${errorsOnly ? "error " : ""}entries for request ${wanted} in the retained logs.`)
+  }
+
+  // By time stamp, not by file: a change of time zone can put later entries in an earlier day's file.
+  const timeOf = (line: string): number => Date.parse(line.slice(0, line.indexOf(" ")))
+  await write(joinLines(shown.sort((left, right) => timeOf(left) - timeOf(right))))
+}
+
+/** Runs the command and resolves to its exit code. */
+export const runLogs = async (
+  options: { errors?: boolean; request?: string },
+  output: NodeJS.WritableStream = process.stdout,
+): Promise<number> => {
+  // write's callback reports the error; without a listener the stream would also throw it.
+  output.on("error", () => {})
+  const write: Write = async (text) => {
+    // A full disk takes part of a write without an error; only the next write reports it.
+    for (let start = 0; start < text.length; start += maxEntryBytes) {
+      await new Promise<void>((resolve, reject) => {
+        output.write(text.slice(start, start + maxEntryBytes), "latin1", (error) => error ? reject(error) : resolve())
+      })
+    }
+  }
+
+  const stopped = new AbortController()
+  const stop = (): void => stopped.abort()
+
+  try {
+    if (options.request !== undefined) {
+      await showRequest(write, options.request, options.errors === true)
+      return 0
     }
 
-    const settle = (code: number): void => {
-      if (settled) {
-        return
-      }
+    process.on("SIGINT", stop)
+    process.on("SIGTERM", stop)
 
-      settled = true
-      clearForceKillTimer()
-      child.stderr?.destroy()
-      process.off("SIGINT", onSignal)
-      process.off("SIGTERM", onSignal)
-      resolve(code)
+    // A write to a full pipe can wait forever, so a signal does not wait for it.
+    await Promise.race([follow(write, options.errors === true, stopped.signal), once(stopped.signal, "abort")])
+    return 0
+  } catch (error) {
+    // The reader of the pipe is gone, as after `| head`.
+    if (["EPIPE", "EOF"].includes(errorCode(error) ?? "")) {
+      return 0
     }
 
-    process.on("SIGINT", onSignal)
-    process.on("SIGTERM", onSignal)
-    removeEarlySignalHandlers()
-
-    if (signalledBeforeFollower) {
-      onSignal()
-    }
-
-    child.stderr?.on("error", () => {})
-
-    // Buffer a bounded slice of child stderr instead of forwarding raw multiline or ANSI-styled
-    // tool output directly to the user's terminal.
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      if (stderrBytes >= maxChildStderrBytes) {
-        return
-      }
-
-      const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk
-      const remaining = maxChildStderrBytes - stderrBytes
-      stderrChunks.push(bytes.length > remaining ? bytes.subarray(0, remaining) : bytes)
-      stderrBytes += Math.min(bytes.length, remaining)
-    })
-
-    child.once("exit", () => {
-      clearForceKillTimer()
-      if (stoppedBySignal) {
-        child.stderr?.destroy()
-      }
-    })
-
-    child.once("error", (error) => {
-      if (settled) {
-        return
-      }
-
-      const rawDetail = error instanceof Error ? error.message : String(error)
-      const detail = sanitizeOneLine(rawDetail.replaceAll(logPath, displayLogPath(logPath))) || "spawn failed"
-      writeDiagnostic(`Could not start ${invocation.command} to follow ${displayLogPath(logPath)}: ${detail}`, options.stderr)
-      settle(1)
-    })
-
-    child.once("close", (code, signal) => {
-      if (settled) {
-        return
-      }
-
-      if (stoppedBySignal || signal === "SIGINT" || signal === "SIGPIPE" || isWindowsCtrlCExit(platform, code)) {
-        settle(0)
-        return
-      }
-
-      if (code === 0 && signal === null) {
-        settle(0)
-        return
-      }
-
-      const rawSummary = Buffer.concat(stderrChunks).toString("utf8").replaceAll(logPath, displayLogPath(logPath))
-      const summary = sanitizeOneLine(rawSummary)
-      const fallback = signal !== null ? `terminated by ${signal}` : `exited with code ${code ?? 1}`
-      const detail = summary || fallback
-      writeDiagnostic(`Could not follow today's log file ${displayLogPath(logPath)}: ${detail}`, options.stderr)
-      settle(1)
-    })
-  })
+    // Not thrown: citty would log it, and this command must not write to the log it reads.
+    const { message } = error as Error
+    const directory = homeRelative(paths.logsDir)
+    console.error(terminalText(error instanceof LogsError
+      ? message
+      : `Could not read the logs in ${directory}: ${message.replaceAll(paths.logsDir, directory)}`))
+    return 1
+  } finally {
+    process.off("SIGINT", stop)
+    process.off("SIGTERM", stop)
+  }
 }
 
 export const logs = defineCommand({
   meta: {
     name: "logs",
-    description: "Follow today's local log file from its last ten lines.",
+    description: "Follow the relay's log from its last ten lines, or show one request.",
   },
-  async run() {
-    try {
-      process.exitCode = await runLogsCommand()
-    } catch (error) {
-      // Reported directly to stderr rather than thrown: citty logs thrown errors with consola.error,
-      // which src/lib/log.ts also writes to the log file, and this command only reads logs.
-      const detail = sanitizeOneLine(error instanceof Error ? error.message : String(error)) || "unexpected error"
-      writeDiagnostic(`Could not follow today's log file: ${detail}`)
-      process.exitCode = 1
-    }
+  args: {
+    errors: { type: "boolean", description: "Only error entries." },
+    request: { type: "string", description: "Print every retained entry of one request, by its ID or at least its first 8 characters, then exit." },
+  },
+  async run({ args }) {
+    // exit, not exitCode: after a signal, a write to a full pipe would keep the process alive.
+    process.exit(await runLogs(args))
   },
 })
