@@ -48,6 +48,7 @@ const chatResponse = (text = "PRIVATE_RESPONSE") => ({
 // Runs one relay request against a scripted upstream and writes its capture directory by hand:
 // meta.json plus the client and upstream body files that replayCapture reads.
 const fixture = async (options: {
+  path?: string
   payload?: unknown
   runtime?: RuntimeState
   respond?: (request: RecordedRequest, attempt: number) => Response
@@ -81,7 +82,7 @@ const fixture = async (options: {
 
   const manifest: CaptureManifest = {
     format: 2, relayVersion: "0.9.0", requestId,
-    method: "POST", path: "/v1/messages", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+    method: "POST", path: options.path ?? "/v1/messages", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
     startedAt: "2026-09-30T00:00:00.000Z", captureState: "complete", handlerSettled: true,
     request: await writeBody("client-request.bin", Buffer.from(payload)), exchanges: [], refreshes: [],
     config: { host: config.host, port: config.port, upstreamTimeoutMs: config.upstreamTimeoutMs, vsCodeVersion: config.vsCodeVersion },
@@ -138,7 +139,7 @@ const fixture = async (options: {
       }
     },
   }, async () => {
-    const response = await createServer(config).fetch(new Request("http://localhost/v1/messages", {
+    const response = await createServer(config).fetch(new Request(`http://localhost${manifest.path}`, {
       method: "POST",
       headers: manifest.headers,
       body: payload
@@ -154,7 +155,13 @@ const fixture = async (options: {
   const save = async () => fs.writeFile(path.join(directory, "meta.json"), JSON.stringify(manifest))
   await save()
 
-  return { directory, manifest, response, requests, save }
+  // Replaces the recorded client response, as if the relay had answered with this text.
+  const rewriteResponse = async (text: string) => {
+    manifest.response = await writeBody("client-response.bin", Buffer.from(text))
+    await save()
+  }
+
+  return { directory, manifest, response, requests, save, rewriteResponse }
 }
 
 test("a historical capture cannot use catalog membership to bypass the current allowlist", async () => {
@@ -419,6 +426,119 @@ test("CLI exits 0 MATCH, 1 missing/malformed, and 2 DIFF/INCOMPLETE without conf
   assert.equal(result.code, 1)
   assert.match(result.output, /MISSING/)
   assert.doesNotMatch(result.output, /PRIVATE_MISSING_DIRECTORY/)
+})
+
+const sse = (events: Array<Record<string, any>>): Response => new Response(
+  events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+  { headers: { "content-type": "text/event-stream" } },
+)
+
+// Copilot's /responses reply, with ids that change on every event as Copilot sends them.
+const gptReply = (stream: boolean): Response => {
+  const item = { type: "message", id: "item_done", role: "assistant", content: [{ type: "output_text", text: "PRIVATE_RESPONSE" }] }
+  const final = { id: "resp_1", created_at: 1, status: "completed", output: [item], usage: { input_tokens: 9, output_tokens: 2 } }
+  return stream
+    ? sse([
+        { type: "response.output_item.added", output_index: 0, item: { ...item, id: "item_added", content: [] } },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: final },
+      ])
+    : Response.json(final)
+}
+
+// A Claude model that searches once, then calls a client tool.
+const claudeReplies = [
+  { stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_search", name: "web_search", input: { query: "PRIVATE_QUERY" } }] },
+  { stop_reason: "tool_use", content: [{ type: "text", text: "PRIVATE_RESPONSE" }, { type: "tool_use", id: "toolu_ls", name: "exec_command", input: { cmd: "ls" } }] },
+]
+
+const codexFixture = (model: "gpt-test" | "claude-test", stream: boolean) => {
+  let pass = 0
+  return fixture({
+    path: "/v1/responses",
+    payload: {
+      model, stream, instructions: "PRIVATE_PROMPT", input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Go" }] }],
+      tools: [{ type: "function", name: "exec_command", parameters: { type: "object", properties: {} } }, { type: "web_search" }],
+    },
+    runtime: {
+      modelCatalog: { baseUrl, models: new Map([
+        ["gpt-test", { supportedEndpoints: ["/responses"] }],
+        ["claude-test", { supportedEndpoints: ["/v1/messages"] }],
+      ]) },
+    },
+    respond: (request) => {
+      if (request.path === "/v1/messages") {
+        return Response.json({ id: "msg_native", type: "message", role: "assistant", model, stop_sequence: null, usage: { input_tokens: 9, output_tokens: 2 }, ...claudeReplies[pass++] })
+      }
+
+      return JSON.parse(request.body!).tools?.[0]?.type === "web_search_preview"
+        ? Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "https://example.com/a" }] }] })
+        : gptReply(stream)
+    },
+  })
+}
+
+for (const model of ["gpt-test", "claude-test"] as const) {
+  for (const stream of [true, false]) {
+    test(`a captured Codex request for ${model} replays offline as MATCH, DIFF and INCOMPLETE, stream=${stream}`, async () => {
+      const capture = await codexFixture(model, stream)
+      const matched = await runCli(capture.directory)
+      assert.equal(matched.code, 0, matched.output)
+      assert.match(matched.output, /MATCH/)
+      assert.match(matched.output, model === "gpt-test" ? /blocks +message\n/ : /blocks +web_search_call, reasoning, message, function_call\n/)
+      assert.match(matched.output, model === "gpt-test" ? /0 tool calls/ : /2 tool calls/)
+      assert.doesNotMatch(matched.output, /PRIVATE_|NETWORK_OR_AUTH_FORBIDDEN/)
+
+      await capture.rewriteResponse(capture.response.replaceAll("PRIVATE_RESPONSE", "PRIVATE_OTHER"))
+      const changed = await runCli(capture.directory)
+      assert.equal(changed.code, 2)
+      assert.match(changed.output, /DIFF/)
+      assert.match(changed.output, stream ? /client\.body\[\d+\]\.data/ : /client\.body\.output\[\d\]\.content\[0\]\.text/)
+      assert.doesNotMatch(changed.output, /PRIVATE_/)
+
+      capture.manifest.captureState = "incomplete"
+      await capture.save()
+      assert.equal((await replayCapture(capture.directory)).verdict, "INCOMPLETE")
+    })
+  }
+}
+
+test("a translated Codex reply matches whatever the clock was when it was recorded", async () => {
+  const progress = (events: string) => events.match(/event: response\.in_progress\n.*\n\n/)![0]
+  for (const stream of [true, false]) {
+    const capture = await codexFixture("claude-test", stream)
+    let recorded = capture.response.replaceAll(/"created_at":\d+/g, '"created_at":1700000000')
+    if (stream) {
+      // The relay repeats this event while Claude is silent for long.
+      recorded = recorded.replace("event: response.completed", `${progress(recorded)}event: response.completed`)
+    }
+
+    await capture.rewriteResponse(recorded)
+    assert.deepEqual((await replayCapture(capture.directory)).differences, [])
+
+    await capture.rewriteResponse(recorded.replaceAll(/"created_at":\d+/g, '"created_at":"now"'))
+    assert.equal((await replayCapture(capture.directory)).verdict, "DIFF")
+  }
+
+  // A forwarded reply carries Copilot's own time, which the relay must not change.
+  const forwarded = await codexFixture("gpt-test", true)
+  await forwarded.rewriteResponse(forwarded.response.replaceAll('"created_at":1', '"created_at":2'))
+  assert.equal((await replayCapture(forwarded.directory)).verdict, "DIFF")
+})
+
+test("a captured request to a route replay cannot run is UNSUPPORTED, not MALFORMED", async () => {
+  const capture = await fixture()
+  capture.manifest.path = "/v1/chat/completions"
+  await capture.save()
+  const result = await runCli(capture.directory)
+
+  assert.equal(result.code, 1)
+  assert.match(result.output, /UNSUPPORTED/)
+  assert.doesNotMatch(result.output, /MALFORMED/)
+
+  capture.manifest.path = "/not-a-relay-route"
+  await capture.save()
+  assert.equal((await replayCapture(capture.directory)).verdict, "MALFORMED")
 })
 
 test("only intentional discarded retry bodies can be replayed when cancelled", async () => {

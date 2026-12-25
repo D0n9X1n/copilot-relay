@@ -190,8 +190,8 @@ request is often logged with `body=cancelled` next to
 - Default `captureFailures: true` retains failed/indeterminate Codex requests;
   `logLevel: debug` retains all admitted captures. Bodies are unredacted, including
   temporary recordings; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
-  `copilot-relay replay` still accepts only Messages/count-tokens: `/v1/responses`
-  captures are inspection-only and report `MALFORMED`.
+  `copilot-relay replay` runs them again offline, for GPT and Claude models. A GPT
+  stream Codex closed before Copilot ended the body reports `INCOMPLETE`.
 - The relay was checked with Codex CLI 0.164.0 and its app server. Later Codex
   versions can change what they send.
 

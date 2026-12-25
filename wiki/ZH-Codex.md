@@ -166,8 +166,8 @@ GPT 请求常被记录为 `body=cancelled`，同时带有 `response_status=compl
 - `upstreamTimeoutSeconds` 限制每个请求的时长，包括较长的流式回答。
 - 默认的 `captureFailures: true` 保留失败/无法确定结果的 Codex 请求；`logLevel: debug`
   保留全部已接入捕获。包括临时记录在内，正文均不脱敏，见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
-  `copilot-relay replay` 仍只接受 Messages/token 计数；`/v1/responses` 捕获只供查看，
-  重放报告 `MALFORMED`。
+  `copilot-relay replay` 可以离线重放它们，GPT 和 Claude 模型都支持。如果 Codex 在 Copilot
+  结束正文前就关闭了 GPT 流，重放报告 `INCOMPLETE`。
 - 中继已用 Codex CLI 0.164.0 及其 app server 验证。之后的 Codex 版本可能改变发送的内容。
 
 ## 问题排查

@@ -318,8 +318,8 @@ models:
 擦除。保留的失败路径及捕获状态在结束后以 `info` 记录。元数据 header 使用允许列表，
 不包含认证 header。正文不经过日志渲染或脱敏：提示词、工具 payload 和上游回显本身都可能包含密钥。**绝不要整份分享捕获。**
 取消、队列过载或写入失败不会被悄悄当作完整捕获。UUID 查找搜索两个根目录，拒绝重复
-ID。离线重放只通过当前 handler 检查 Messages/token 计数，不验证实时上游可用性；
-Responses/未知路径只供查看（重放报告 `MALFORMED`）。限制、退出码及处理方法见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+ID。离线重放通过当前 handler 检查 Messages、token 计数和 Responses，不验证实时上游可用性；
+其他路径只供查看（重放报告 `UNSUPPORTED`）。限制、退出码及处理方法见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## 测试策略
 

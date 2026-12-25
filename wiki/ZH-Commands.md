@@ -392,8 +392,8 @@ copilot-relay replay /absolute/path/to/capture-directory
 可以不在 `~/.copilot-relay` 之内。重放不打开 socket，不使用真实凭据，不写入 token、配置
 或新捕获，不读取 `config.yaml`，也不运行保留期清理。
 
-现有路径允许列表只接受 `/v1/messages` 和 `/v1/messages/count_tokens`。
-`/v1/responses` 及未知路径的捕获只供查看：重放报告 `MALFORMED`，不会重新调用上游。
+重放支持 `/v1/messages`、`/v1/messages/count_tokens` 和 `/v1/responses` 的捕获。
+其他路径的捕获只供查看：重放报告 `UNSUPPORTED`，不会重新调用上游。
 部分记录不能产生 `MATCH`；对支持路径的未完成捕获，重放报告 `INCOMPLETE`。
 
 结果用一个标记给出结论及其含义，然后是记录的请求，以及每个上游交换一行：状态、结果和 token 数。`DIFF`
@@ -411,7 +411,7 @@ Replay · POST /v1/messages
   1  /chat/completions     200  stop      7    3       5        –
 ```
 
-`MATCH` 以 `0` 退出，`DIFF` 或 `INCOMPLETE` 以 `2` 退出，`MISSING` 或 `MALFORMED` 以 `1` 退出。
+`MATCH` 以 `0` 退出，`DIFF` 或 `INCOMPLETE` 以 `2` 退出，`MISSING`、`UNSUPPORTED` 或 `MALFORMED` 以 `1` 退出。
 每种结论的含义，以及为什么不能整份分享捕获，见
 [日志与问题排查](ZH-Logging-Troubleshooting.md)中的“Debug 捕获与离线重放”。
 

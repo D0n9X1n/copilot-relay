@@ -1710,9 +1710,9 @@ pending captures during graceful shutdown; it cannot rescue a crash or SIGKILL.
 `failures/` date directories, rejecting duplicates across roots or dates as
 ambiguous; an explicit directory remains supported. It validates metadata/schema,
 fixed body filenames, chunk totals, paths and size limits before running
-`createServer(config).fetch` in process. The existing client path allowlist accepts
-only `/v1/messages` and `/v1/messages/count_tokens`; `/v1/responses` and unknown
-paths are inspection-only and return `MALFORMED`. `withRecordedTransport` supplies
+`createServer(config).fetch` in process. The client path allowlist accepts
+`/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses`; other `/v1/`
+paths are inspection-only and return `UNSUPPORTED`. `withRecordedTransport` supplies
 only recorded upstream responses, errors and refresh outcomes in their original order. No listener/socket, device
 auth, token refresh exchange, config write or new capture is created. It compares
 actual current outgoing JSON and final JSON/SSE with the recording; unused or
@@ -1726,7 +1726,10 @@ passed during that wait, it sent no second request, and replay reports the retry
 replay makes as an unexpected operation.
 
 Comparison ignores transport chunk boundaries and normalizes only known freshly
-generated bridge IDs while protecting provider IDs and literal content. Diff
+generated bridge IDs while protecting provider IDs and literal content. For a Codex
+reply translated from Claude it also ignores what depends on the clock (`withoutClock`):
+the value of `created_at` and each repeated `response.in_progress`. A forwarded GPT
+reply is compared in full. Diff
 output prints structural paths and fixed reasons, never values or payload-derived
 property names. `MATCH` is local transformation agreement, not a new model run,
 a cache benchmark, or proof of a historical refusal's cause. Incomplete/aborted

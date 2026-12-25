@@ -334,9 +334,8 @@ copilot-relay replay /absolute/path/to/capture-directory
 
 两种形式统称 `copilot-relay replay <request-id|directory>`。UUID 会搜索 `captures/`
 和 `failures/` 下的本地日期目录；跨根目录或日期重复的 ID 存在歧义，会被拒绝。
-显式目录可位于默认 home 之外。重放只接受 `/v1/messages` 和
-`/v1/messages/count_tokens` 捕获；`/v1/responses` 及未知路径只供查看，现有重放
-允许列表对它们报告 `MALFORMED`。重放使用记录的有序上游/刷新传输，运行**当前真正的进程内
+显式目录可位于默认 home 之外。重放接受 `/v1/messages`、`/v1/messages/count_tokens` 和
+`/v1/responses` 捕获；其他路径只供查看，重放报告 `UNSUPPORTED`。重放使用记录的有序上游/刷新传输，运行**当前真正的进程内
 handler**，不创建 socket、不做真实认证、不写 token/config 或新捕获。它比较实际出站
 请求与最终 JSON/SSE，不是仅比较两个已保存文件。输出是一个标题、结论，以及一张表格，列出每次交换的
 状态、已知完成原因和 token/缓存数字，以及客户端 block 类型和工具调用数（见 [命令](ZH-Commands.md)中的
@@ -349,6 +348,7 @@ handler**，不创建 socket、不做真实认证、不写 token/config 或新�
 | `MATCH` | `0` | 当前转换和有序操作与记录一致，不证明实时上游健康、答案正确或缓存效率。 |
 | `DIFF` | `2` | 出站/下游结构或传输顺序不同。Diff 只输出路径和固定原因，**不含 payload 文本**。 |
 | `INCOMPLETE` | `2` | 捕获未完整结束，不声称匹配。 |
+| `UNSUPPORTED` | `1` | 请求发往重放无法运行的路由。仍可查看录制的文件。 |
 | `MISSING` / `MALFORMED` | `1` | 捕获不存在、存在歧义、不安全、无效或超过重放限制。 |
 
 重放最多接受 **16 MiB 元数据**和 **256 MiB 合计正文字节**。它会校验固定文件名、

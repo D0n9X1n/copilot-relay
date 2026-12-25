@@ -1407,8 +1407,8 @@ Responses 的失败/取消或非 token 上限导致的未完成也算失败。�
 `src/replay.ts` 的 `replayCapture` 在 `captures/` 和 `failures/` 的日期目录中查找
 UUID，跨根目录或日期的重复 ID 因歧义被拒绝；仍支持显式目录。进程内调用
 `createServer(config).fetch` 前会校验元数据/schema、固定正文文件名、chunk 总长、路径
-与大小限制。现有客户端路径允许列表只接受 `/v1/messages` 和
-`/v1/messages/count_tokens`；`/v1/responses` 及未知路径只供查看，返回 `MALFORMED`。
+与大小限制。客户端路径允许列表接受 `/v1/messages`、`/v1/messages/count_tokens` 和
+`/v1/responses`；其他 `/v1/` 路径只供查看，返回 `UNSUPPORTED`。
 `withRecordedTransport` 只按原顺序提供记录的上游响应、错误和刷新结果。不创建监听器/socket，不执行设备认证、
 token 交换，不写配置或新捕获。它比较当前 handler 实际生成的出站 JSON 与最终 JSON/SSE；
 未消费或意外的操作被标为差异，不回退到网络。已校验 manifest 的请求 ID 通过内部
@@ -1419,7 +1419,8 @@ recorded transport 传入，以准确复现本地错误关联文本；客户端 
 意外操作。
 
 比较忽略传输 chunk 分界，仅规范化已知的新生成 bridge ID，并保护 provider ID 和字面
-内容。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示
+内容。对从 Claude 翻译的 Codex 回复，还忽略取决于时钟的部分（`withoutClock`）：`created_at` 的值和重复的
+`response.in_progress`。转发的 GPT 回复会完整比较。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示
 本地转换一致，不是新的模型执行、缓存基准，也不能证明历史拒答的原因。未完成/中止
 捕获不能得到匹配；CLI 结果表见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 

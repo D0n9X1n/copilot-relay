@@ -766,7 +766,7 @@ test("a streamed reply reaches Codex with one id per output item", async (t) => 
 })
 
 for (const streaming of [false, true]) {
-  test(`Responses refusal capture preserves inspection bytes without enabling replay, stream=${streaming}`, async (t) => {
+  test(`a refused Responses reply is captured byte for byte and replays offline, stream=${streaming}`, async (t) => {
     const { withTraceObserver } = await import("../../src/lib/request-trace")
     const { replayCapture } = await import("../../src/replay")
     let trace: import("../../src/lib/request-trace").RequestTrace | undefined
@@ -787,6 +787,6 @@ for (const streaming of [false, true]) {
     assert.equal(trace.diagnosticSnapshot().capture.state, "complete")
     assert.equal(path.basename(path.dirname(path.dirname(trace.captureDirectory!))), "failures")
     assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "client-response.bin"), "utf8"), body)
-    assert.equal((await replayCapture(trace.requestId)).verdict, "MALFORMED")
+    assert.equal((await replayCapture(trace.requestId)).verdict, "MATCH")
   })
 }

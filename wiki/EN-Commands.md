@@ -446,9 +446,9 @@ are ambiguous and refused. An explicit directory can be outside `~/.copilot-rela
 Replay opens no socket, uses no real credentials, writes no token, config or new
 capture, and does not read `config.yaml` or run retention cleanup.
 
-The existing path allowlist accepts only `/v1/messages` and
-`/v1/messages/count_tokens`. `/v1/responses` and unknown paths are inspection-only
-captures: replay reports `MALFORMED`, not a new provider call. Partial recordings
+Replay runs captures of `/v1/messages`, `/v1/messages/count_tokens` and
+`/v1/responses`. A capture of any other path is inspection-only: replay reports
+`UNSUPPORTED`, not a new provider call. Partial recordings
 cannot produce `MATCH`; replay reports `INCOMPLETE` for unfinished supported captures.
 
 The result names the verdict with a mark and what it means, the recorded request,
@@ -469,8 +469,8 @@ Replay · POST /v1/messages
   1  /chat/completions     200  stop      7    3       5        –
 ```
 
-It exits `0` for `MATCH`, `2` for `DIFF` or `INCOMPLETE`, and `1` for `MISSING` or
-`MALFORMED`. What each verdict means, and why a capture must not be shared whole,
+It exits `0` for `MATCH`, `2` for `DIFF` or `INCOMPLETE`, and `1` for `MISSING`,
+`UNSUPPORTED` or `MALFORMED`. What each verdict means, and why a capture must not be shared whole,
 are under "Debug captures and offline replay" in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
