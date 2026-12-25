@@ -967,6 +967,11 @@ tokenizer the configured models report before it listens, so the first
 `count_tokens` request does not wait for an encoder to be built. A model swapped
 in by hot reload loads its tokenizer on first use.
 
+`gpt-tokenizer` is a dev dependency, so an install does not download it. The build
+bundles the five encodings `src/lib/tokenizer.ts` imports into `dist/`. Encoding
+tables are separate files, read only when their tokenizer loads.
+`tsdown.config.ts` copies the package's MIT license to `dist/gpt-tokenizer-LICENSE`.
+
 `src/lib/tokenizer.ts` assigns **4096 advisory tokens per image** before any
 text encoder call. It never tokenizes base64/URL text, decodes an image or fetches
 its URL. Text still uses the selected tokenizer; other message/tool heuristics

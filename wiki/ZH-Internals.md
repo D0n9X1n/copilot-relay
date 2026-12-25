@@ -798,6 +798,10 @@ Preflight 之后、开始监听之前，`start` 会加载回退用的 `o200k_bas
 每个受支持 tokenizer，因此第一个 `count_tokens` 请求不必等待构建编码器。热重载换入的
 模型在首次使用时加载它的 tokenizer。
 
+`gpt-tokenizer` 是开发依赖，因此安装时不会下载它。构建把 `src/lib/tokenizer.ts` 导入的
+五种编码打包进 `dist/`。编码表是独立文件，只在加载对应 tokenizer 时读取。
+`tsdown.config.ts` 把该包的 MIT 许可证复制到 `dist/gpt-tokenizer-LICENSE`。
+
 `src/lib/tokenizer.ts` 在任何文本编码调用之前，为**每张图片分配 4096 个估算 token**。
 不会把 base64/URL 文本送入 tokenizer，不解码图片，也不拉取 URL。文本继续使用所选
 tokenizer，消息/工具启发式及适用的旧余量仍保留。这是客户端预算估算，**不是上游计费**，

@@ -232,8 +232,8 @@ All **Node 22/26 × Linux/macOS/Windows** legs run source typecheck/unit/integra
 build and download those exact candidates. `scripts/package-smoke.mjs` checks
 checksums, package name/version, then runs only packed JavaScript in an isolated
 home with production dependencies from that leg's lockfile install. It exercises
-help, the running version, the dynamically loaded tokenizer (which `start` loads
-before its server listens) and both translated model routes against a guarded
+help, the running version, exact token counts from two bundled tokenizers (which
+`start` loads before its server listens) and both translated model routes against a guarded
 local mock. It checks the ordered defaults in the packed template, asserts startup
 probes only the first model and compares isolated client profiles before and after serving. It cannot call real Copilot or the installed relay, and it cleans up
 only its own child, sockets and temporary files.
