@@ -710,7 +710,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 对比 `requested_model`（Claude Code 发来的）和 `upstream_model`（copilot-relay 发给
-Copilot 的）。准确 ID 必须在 `models` 中；只规范大小写、首尾空白和 `[1m]`。未选中或格式错误的模型现在返回 HTTP 400，不会换用其他模型。Responses 使用 `relay_model_not_allowed`（格式错误时为 `missing_model`），Messages/count_tokens 使用 `invalid_request_error`。也要检查后台标题/Explore/Haiku/子代理请求：setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请对齐客户端 ID 或允许列表。被拒请求的 `error` 条目以 `requested_model="<名称>"` 结尾；count_tokens 的条目把它放在错误详情之前。名称带引号，去掉控制字符并截到 100 个字符；回复中不会重复它。可用 `copilot-relay logs --errors` 查找。拒绝不会调用上游，启用失败捕获时仍按普通规则保留。见[选择模型](ZH-Models.md)。
+Copilot 的）。准确 ID 必须在 `models` 中；只规范大小写、首尾空白和 `[1m]`。未选中或格式错误的模型现在返回 HTTP 400，不会换用其他模型。Responses 使用 `relay_model_not_allowed`（格式错误时为 `missing_model`），Messages/count_tokens 使用 `invalid_request_error`。也要检查后台请求：setup 会把 `ANTHROPIC_DEFAULT_HAIKU_MODEL` 设为一个已选模型，但保留你自己的值，也从不设置 `ANTHROPIC_SMALL_FAST_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请对齐客户端 ID 或允许列表。被拒请求的 `error` 条目以 `requested_model="<名称>"` 结尾；count_tokens 的条目把它放在错误详情之前。名称带引号，去掉控制字符并截到 100 个字符；回复中不会重复它。可用 `copilot-relay logs --errors` 查找。拒绝不会调用上游，启用失败捕获时仍按普通规则保留。见[选择模型](ZH-Models.md)。
 
 ## think effort 不对
 

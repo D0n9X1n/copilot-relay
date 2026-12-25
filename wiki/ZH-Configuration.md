@@ -141,7 +141,7 @@ native 从缓存读取了 94.78% 的提示 token，chat 为 94.11%；在结果�
 
 ## 选择模型和 thinking effort
 
-客户端请求必须使用 `models` 中的准确 ID。大小写、首尾空白和 `[1m]` 仅用于规范拼写；系列名称、其他版本及仅在目录中的 ID 都不能准入。即使没有缓存目录，也没有默认模型或 `codex-auto-review` 回退。拒绝会在上游 I/O 或流式响应开始前返回 HTTP 400。这次有意的兼容性变化、Claude Code 后台标题/Explore/Haiku/子代理请求，以及 setup 不设置的客户端环境项，见[选择模型](ZH-Models.md)。显式 `webSearchBackend` 是独立的内部选择，不赋予客户端访问权限。
+客户端请求必须使用 `models` 中的准确 ID。大小写、首尾空白和 `[1m]` 仅用于规范拼写；系列名称、其他版本及仅在目录中的 ID 都不能准入。即使没有缓存目录，也没有默认模型或 `codex-auto-review` 回退。拒绝会在上游 I/O 或流式响应开始前返回 HTTP 400。这次有意的兼容性变化、Claude Code 后台标题/Explore/Haiku/子代理请求，以及 setup 设置的后台模型，见[选择模型](ZH-Models.md)。显式 `webSearchBackend` 是独立的内部选择，不赋予客户端访问权限。
 
 ### 列出可用模型
 
@@ -763,11 +763,17 @@ ANTHROPIC_AUTH_TOKEN=<apiKey，或未要求密钥时的 dummy>
 CLAUDE_CODE_MAX_CONTEXT_TOKENS=<已验证的共用窗口上限>
 CLAUDE_CODE_MAX_OUTPUT_TOKENS=<已验证的共用输出上限>
 CLAUDE_CODE_AUTO_MODE_SERVER=0
+ANTHROPIC_DEFAULT_HAIKU_MODEL=<所选模型中最便宜的一个>
 ```
 
 setup 将配置的 `apiKey` 写为 `ANTHROPIC_AUTH_TOKEN`；不要求密钥时写占位值 `dummy`，不会写入上游 token。POSIX 上设置文件仅所有者可读。若环境变量或其他提供方会改变请求目标或凭据，请根据冲突提示处理后再试；不会覆盖损坏的文件。
 
 Claude 的预算变量是全局设置：所有兼容模型都公布限制时，setup 取其中**最小的**上下文和输出预算。显式预算会保留并提示覆盖；信息不全时不猜测容量。中继仍按实际路由模型的限制处理每个请求。也可不运行 setup，自行设置这些变量。
+
+`ANTHROPIC_DEFAULT_HAIKU_MODEL` 是标题等后台工作使用的模型。setup 选择目录中输出价格最低的
+所选模型，相同时比较输入价格；没有任何价格时使用第一个。结果会显示所选模型和价格。再次运行
+setup 只更新它自己写入的值，并把该值记录在 `COPILOT_RELAY_MANAGED_BACKGROUND_MODEL` 中；
+你自己设置的值保持不变。
 
 `CLAUDE_CODE_AUTO_MODE_SERVER=0` 同样只在缺少该键时写入。auto mode 下，Claude Code
 会请服务器检查 shell 命令等操作。经过 relay 时，这些检查在 `chat-completions` 和

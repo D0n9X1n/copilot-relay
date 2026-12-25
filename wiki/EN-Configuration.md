@@ -158,7 +158,7 @@ original route, or begin a new conversation after switching. See
 
 ## Choose models and thinking effort
 
-Client requests must use exact IDs in `models`. Case, surrounding whitespace and `[1m]` only normalize spelling; family names, other versions and catalog-only IDs do not qualify. There is no default or `codex-auto-review` fallback, even without a cached catalog. Rejection is HTTP 400 before upstream I/O or streaming. See [Models](EN-Models.md) for the intentional compatibility break, including Claude Code background title/Explore/Haiku/subagent requests and the client environment settings setup does not set. An explicit `webSearchBackend` is a separate internal selection, not a client permission.
+Client requests must use exact IDs in `models`. Case, surrounding whitespace and `[1m]` only normalize spelling; family names, other versions and catalog-only IDs do not qualify. There is no default or `codex-auto-review` fallback, even without a cached catalog. Rejection is HTTP 400 before upstream I/O or streaming. See [Models](EN-Models.md) for the intentional compatibility break, including Claude Code background title/Explore/Haiku/subagent requests and the background model setup sets. An explicit `webSearchBackend` is a separate internal selection, not a client permission.
 
 ### List available models
 
@@ -888,6 +888,7 @@ ANTHROPIC_AUTH_TOKEN=<apiKey, or dummy if no key is required>
 CLAUDE_CODE_MAX_CONTEXT_TOKENS=<common verified context limit>
 CLAUDE_CODE_MAX_OUTPUT_TOKENS=<common verified output limit>
 CLAUDE_CODE_AUTO_MODE_SERVER=0
+ANTHROPIC_DEFAULT_HAIKU_MODEL=<cheapest selected model>
 ```
 
 into:
@@ -899,6 +900,12 @@ into:
 Setup writes the configured `apiKey` as `ANTHROPIC_AUTH_TOKEN`, or `dummy` when no key is required, not the upstream token. The settings file is owner-only on POSIX. If an environment variable or another provider would redirect the request or send different credentials, read the reported conflict before retrying. Malformed files are not overwritten.
 
 Claude’s budget variables are global: when every eligible model advertises limits, setup uses the **minimum** context and output limits across those models. It preserves explicit budgets and reports overrides; without complete data it does not guess. The relay still enforces the actual routed model’s limit per request. You can set these variables manually instead of applying setup.
+
+`ANTHROPIC_DEFAULT_HAIKU_MODEL` is the model for background work, such as titles.
+Setup picks the selected model with the lowest catalog output price, then input
+price, or the first one when no model has a price. The result shows the choice
+and its price. Running setup again updates only a value it wrote itself, which it
+records in `COPILOT_RELAY_MANAGED_BACKGROUND_MODEL`; your own value stays.
 
 `CLAUDE_CODE_AUTO_MODE_SERVER=0` is also written only when the key is absent. In
 auto mode, Claude Code asks the server to check actions such as shell commands.

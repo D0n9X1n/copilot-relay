@@ -28,10 +28,10 @@ models:
 请求指明的那个，否则没有。名称必须是已选 ID；首尾空白、大小写和 `[1m]` 不影响匹配。
 其他名称或缺少名称都会得到 HTTP 400。没有别名，也不会回退到默认模型。`GET /v1/models` 列出所选模型。
 
-Claude Code 的后台工作也遵守这条规则，例如标题、Explore、Haiku 和子代理。setup 不设置
-`ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。
-如果你设置了其中之一，请把它的模型加入 `models`。`webSearchBackend` 可以指定列表之外的模型；
-客户端仍然不能请求它。
+Claude Code 的后台工作也遵守这条规则，例如标题和快速探索。setup 用 `ANTHROPIC_DEFAULT_HAIKU_MODEL`
+让它使用所选模型中最便宜的一个，并保留你自己设置的值。它从不设置 `CLAUDE_CODE_SUBAGENT_MODEL`，
+也不设置已弃用的 `ANTHROPIC_SMALL_FAST_MODEL`。如果你设置了其中之一，请把它的模型加入 `models`。
+`webSearchBackend` 可以指定列表之外的模型；客户端仍然不能请求它。
 
 ## 1M context
 

@@ -123,6 +123,8 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
   setup 随后从磁盘读回结果，再报告成功。
 - **不是中继写下的 provider、密钥或表会被拒绝，而不是被替换**，见 `planClaudeConfig` 以及
   `src/codex/setup.ts` 的 `editCodexConfig`。
+- **setup 以后可能修改的值，在 `env` 中旁边有一个标记**（`COPILOT_RELAY_MANAGED_*`）。两者不同说明用户
+  改过它，就保留用户的值。
 - **`editCodexConfig` 逐行编辑，从而保留注释，然后解析结果。** 除中继管理的值以外，结果必须与原文件
   一致，类型也要一致。
 - **setup 向已安装的 Codex 询问它自带的模型条目**（`src/codex/installed-models.ts` 的

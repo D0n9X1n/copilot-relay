@@ -137,6 +137,8 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
   `src/lib/setup-files.ts`. Setup then reads the result back before it reports success.
 - **A provider, key or table the relay did not write is refused, not replaced**, in
   `planClaudeConfig` and in `editCodexConfig` in `src/codex/setup.ts`.
+- **A value setup may change later has a marker beside it in `env`** (`COPILOT_RELAY_MANAGED_*`). When
+  the two differ, the user changed it and it stays.
 - **`editCodexConfig` edits lines, which keeps comments, then parses the result.** It must match the
   original except for the values the relay manages, types included.
 - **Setup asks the installed Codex for its own model entries** (`readInstalledCodexModels` in
