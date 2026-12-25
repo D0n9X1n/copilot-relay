@@ -4,7 +4,8 @@ import { parse, TomlError } from "smol-toml"
 
 import { readFileSnapshot } from "~/lib/atomic-file"
 import { checkClientProfile, prepareFiles, SetupInputError, type PreparedSetup } from "~/lib/setup-files"
-import { buildCodexCatalog, readCodexVendorFiles, type CatalogModel } from "./catalog"
+import { buildCodexCatalog, type CatalogModel } from "./catalog"
+import { readInstalledCodexModels } from "./installed-models"
 
 export const codexProviderId = "copilot-relay"
 
@@ -414,7 +415,7 @@ const editParsedConfig = (text: string, input: CodexConfigInput, original: TomlT
 
 export const editCodexConfig = (text: string, input: CodexConfigInput): string => editParsedConfig(text, input, parseToml(text))
 
-export const planCodexSetup = async (input: CodexSetupInput): Promise<PreparedSetup> => {
+export const planCodexSetup = async (input: CodexSetupInput, askCodex = readInstalledCodexModels): Promise<PreparedSetup> => {
   const configPath = path.join(input.codexHome, "config.toml")
   const unavailable = await checkClientProfile("Codex", configPath, input.force)
   if (unavailable) {
@@ -429,7 +430,8 @@ export const planCodexSetup = async (input: CodexSetupInput): Promise<PreparedSe
     throw new CodexConfigError("Codex settings and catalog resolve to the same file.")
   }
 
-  const entries = buildCodexCatalog(input.models, await readCodexVendorFiles())
+  const installed = await askCodex()
+  const entries = buildCodexCatalog(input.models, installed.entries)
   const content = `${JSON.stringify(entries, null, 2)}\n`
   if (catalog.raw !== null && catalog.raw !== content) {
     const providers = original.model_providers
@@ -452,10 +454,17 @@ export const planCodexSetup = async (input: CodexSetupInput): Promise<PreparedSe
   const profile = typeof original.profile === "string" && isTable(original.profiles) ? original.profiles[original.profile] : undefined
   const desired: TomlTable = { model: input.models[0]?.id, model_provider: codexProviderId, model_catalog_json: input.catalogPath }
   const overrides = isTable(profile) ? Object.keys(desired).filter((key) => profile[key] !== undefined && profile[key] !== desired[key]) : []
+  const details = [
+    ...(overrides.length ? [`The active Codex profile overrides ${overrides.join(", ")}; inspect the profile before launching Codex.`] : []),
+    ...(installed.problem ? [`${installed.problem}. Every model uses an entry built by the relay.`] : []),
+  ]
   return prepareFiles(configPath, [
     { snapshot: catalog, content },
     { snapshot: config, content: next, ownerOnly: true },
-  ], overrides.length ? { status: "overridden", summary: "Your active Codex profile uses different settings.", action: "Check the model and provider in your active Codex profile.", detail: `The active Codex profile overrides ${overrides.join(", ")}; inspect the profile before launching Codex.` } : undefined)
+  ], {
+    ...(overrides.length && { status: "overridden" as const, summary: "Your active Codex profile uses different settings.", action: "Check the model and provider in your active Codex profile." }),
+    ...(details.length && { detail: details.join(" ") }),
+  })
 }
 
 export const applyCodexSetup = async (input: CodexSetupInput): Promise<CodexSetupResult> => {

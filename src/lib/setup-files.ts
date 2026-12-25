@@ -96,7 +96,7 @@ export const verifySetupFiles = async (outcome: FileOutcome, files: readonly Set
   return withVerifiedFiles({ ...outcome }, verified)
 }
 
-export const prepareFiles = (path: string, files: SetupFile[], notice?: Omit<FileOutcome, "path">): PreparedSetup => {
+export const prepareFiles = (path: string, files: SetupFile[], notice?: Partial<Omit<FileOutcome, "path">>): PreparedSetup => {
   const outcome: FileOutcome = { path, status: files.some(needsWrite) ? "applied" : "unchanged", ...notice }
   return {
     ...outcome,

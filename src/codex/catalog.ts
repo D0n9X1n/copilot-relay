@@ -1,10 +1,6 @@
 // The model catalog Codex gets from copilot-relay: every model the relay exposes, as upstream IDs
 // without [1m], in selected order. Codex reads it from model_catalog_json as its
 // whole model list.
-import fs from "node:fs/promises"
-import { dirname, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
-
 import type { CopilotModel } from "~/copilot/models"
 
 type JsonRecord = Record<string, unknown>
@@ -42,49 +38,27 @@ const contextWindows = (model: CatalogModel): JsonRecord => {
   }
 }
 
-const isRecord = (value: unknown): value is JsonRecord =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
+// What a model Codex does not ship is told to do. Codex adds the sandbox rules, the tool definitions
+// and the project's AGENTS.md itself, and refuses a catalog with an entry that has no instructions.
+const generatedInstructions = `Your job is to do software work for the user through Codex, directly in the project folder on their machine.
 
-// Both src/ and a packaged dist/ find the package-level vendor/ directory this way.
-const readVendorFile = async (name: string): Promise<string> => {
-  let currentDir = dirname(fileURLToPath(import.meta.url))
-  while (true) {
-    try {
-      return await fs.readFile(resolve(currentDir, "vendor", "codex", name), "utf8")
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error
-      }
+# Working in the repository
+- Read the code around a change before you make it, and match its style, naming and structure.
+- Follow every AGENTS.md that covers a file you touch. The nearest one wins, and the user's own request wins over all of them.
+- Solve the cause of the problem with the smallest change that fully works. Leave unrelated code alone, and mention other problems instead of fixing them.
+- The worktree may hold the user's unfinished work. Never discard or overwrite edits that are not yours, and do not commit or push unless asked.
 
-      const parentDir = dirname(currentDir)
-      if (parentDir === currentDir) {
-        throw new Error(`vendor/codex/${name} is missing from the package.`)
-      }
+# Tools
+- Edit files with apply_patch. Run everything else in the shell: searching, reading files, builds and tests. Prefer rg for searching.
+- Run independent reads and searches in parallel.
+- Ask before a destructive action that the user did not request.
 
-      currentDir = parentDir
-    }
-  }
-}
-
-export interface CodexVendorFiles {
-  // Codex's bundled model entries, by slug.
-  bundled: Map<string, JsonRecord>
-  // The instructions Codex uses for a model it does not know.
-  prompt: string
-}
-
-export const readCodexVendorFiles = async (): Promise<CodexVendorFiles> => {
-  const models: unknown = JSON.parse(await readVendorFile("models.json"))
-  const entries = isRecord(models) && Array.isArray(models.models) ? models.models : []
-  const bundled = new Map<string, JsonRecord>()
-  for (const entry of entries) {
-    if (isRecord(entry) && typeof entry.slug === "string") {
-      bundled.set(entry.slug, entry)
-    }
-  }
-
-  return { bundled, prompt: await readVendorFile("prompt.md") }
-}
+# Finishing
+- Keep going until the request is done. Ask only when a choice is the user's to make and the repository does not answer it.
+- Check your work with the project's own tests, type checks or build, starting with the narrowest one. Say so plainly when you could not run a check or it failed.
+- For a question or a review, reply without changing any files.
+- Close with a short summary: what changed, where, and how you checked it. Name files by path. Skip filler and do not paste whole files.
+`
 
 const displayName = (model: CatalogModel): string =>
   model.capabilities?.name?.trim() || model.id
@@ -93,9 +67,9 @@ const displayName = (model: CatalogModel): string =>
  * A catalog entry for a model Codex does not ship.
  *
  * It enables Codex's freeform apply_patch tool and its shell tool, lists the reasoning levels Copilot
- * advertises, and uses the instructions Codex gives any model it does not know.
+ * advertises, and carries the relay's own short instructions.
  */
-const generatedEntry = (model: CatalogModel, priority: number, prompt: string): JsonRecord => {
+const generatedEntry = (model: CatalogModel, priority: number): JsonRecord => {
   const levels = (model.capabilities?.reasoningEfforts ?? [])
     .filter((effort) => Object.hasOwn(effortDescriptions, effort))
     .map((effort) => ({ effort, description: effortDescriptions[effort] }))
@@ -118,18 +92,19 @@ const generatedEntry = (model: CatalogModel, priority: number, prompt: string): 
     supports_parallel_tool_calls: true,
     input_modalities: ["text", "image"],
     ...contextWindows(model),
-    model_messages: { instructions_template: prompt },
+    model_messages: { instructions_template: generatedInstructions },
   }
 }
 
 /**
  * The catalog for these models, in order: the first is Codex's default.
  *
- * A model Codex ships keeps Codex's own entry, so its tuned instructions and settings are unchanged;
- * only its position, visibility and context window change, the window to the one Copilot allows. Any
- * other model, such as a Claude model, gets a generated entry.
+ * A model in `bundled`, the installed Codex's entries by slug, keeps that entry, so its tuned
+ * instructions and settings are unchanged; only its name, position, visibility and context window
+ * change, the window to the one Copilot allows. Any other model, such as a Claude model, gets a
+ * generated entry.
  */
-export const buildCodexCatalog = (models: Array<CatalogModel>, vendor: CodexVendorFiles): JsonRecord => {
+export const buildCodexCatalog = (models: Array<CatalogModel>, bundled: ReadonlyMap<string, JsonRecord>): JsonRecord => {
   const seen = new Set<string>()
   const entries: Array<JsonRecord> = []
   for (const model of models) {
@@ -139,8 +114,8 @@ export const buildCodexCatalog = (models: Array<CatalogModel>, vendor: CodexVend
 
     seen.add(model.id)
     const priority = entries.length + 1
-    const bundled = vendor.bundled.get(model.id)
-    entries.push(bundled ? { ...bundled, display_name: displayName(model), visibility: "list", priority, ...contextWindows(model) } : generatedEntry(model, priority, vendor.prompt))
+    const own = bundled.get(model.id)
+    entries.push(own ? { ...own, display_name: displayName(model), visibility: "list", priority, ...contextWindows(model) } : generatedEntry(model, priority))
   }
 
   return { models: entries }
