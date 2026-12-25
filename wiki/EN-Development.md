@@ -47,7 +47,7 @@ The wiki publisher and code-style tests also require Python
 development dependency only, not a requirement for running the relay.
 
 Offline release-pipeline tests also need Git, Bash, `jq`, `mkdir`, `cp`, `mktemp`, `rm`,
-`basename`, `cmp`, `grep`, `cat`, and a `tar` that reads archives from standard input on
+`basename`, `cmp`, `grep`, and a `tar` that reads archives from standard input on
 PATH. Git Bash supplies the shell and Unix utilities on Windows; install `jq`
 separately if absent. Both Windows' BSD tar and Git's GNU tar are supported:
 `package-smoke.mjs` lists and extracts the same checksummed bytes through stdin,
@@ -251,7 +251,8 @@ one on a rerun.
 The job passes the previous tag to the API. A stable release starts at the previous
 stable tag, so its notes include everything its prereleases listed. A prerelease
 starts at the previous tag of any kind. The previous tag is the nearest one in the
-history before the tagged commit, not the highest version number. If the job finds no
+history before the tagged commit, not the highest version number, and tags that do
+not look like `vX.Y.Z` are skipped. If the job finds no
 previous tag, or the API call fails, it stops before it writes to the GitHub Release.
 
 GitHub lists only pull requests. A commit pushed directly to `main` is not in the
@@ -259,8 +260,10 @@ notes, and neither are the resolved issues; each pull request links its own issu
 
 A release can add hand-written sections, such as breaking changes or measurements,
 in `release-notes/<tag>.md`. The job reads that file from the tagged commit and adds
-it after the generated list, so a rerun adds the same sections. Commit it in the
-feature PR, where it is reviewed like any other file.
+it after the generated list, so a rerun adds the same sections. The file must be a
+regular file, not a symlink or an executable; otherwise the job stops before it
+writes to the GitHub Release. Commit it in the feature PR, where it is reviewed like
+any other file.
 
 Notes do not gate the parallel npm and GitHub Packages jobs: verify all publish
 jobs, not just package availability.

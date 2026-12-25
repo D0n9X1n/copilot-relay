@@ -42,7 +42,7 @@ npm run build
 依赖，运行中继本身不需要 Python。
 
 离线 release-pipeline 测试还要求 PATH 中有 Git、Bash、`jq`、`mkdir`、`cp`、`mktemp`、`rm`、
-`basename`、`cmp`、`grep`、`cat`，以及支持从标准输入读取归档的 `tar`。Windows 的 Git Bash
+`basename`、`cmp`、`grep`，以及支持从标准输入读取归档的 `tar`。Windows 的 Git Bash
 提供 shell 和 Unix 工具；如果缺少 `jq`，需要单独安装。Windows 的 BSD tar 和 Git 的
 GNU tar 均受支持：`package-smoke.mjs` 通过 stdin 列出并解压同一份已校验字节，
 把解压目录设为子进程工作目录，而不是传入带 Windows 盘符的归档路径参数。
@@ -213,14 +213,15 @@ release，使用的是同一份文本。
 
 job 把上一个 tag 传给 API。稳定版本从上一个稳定 tag 开始，所以它的说明包含其各个预发布列出的
 全部内容。预发布从上一个任意类型的 tag 开始。上一个 tag 是被打 tag 的提交之前的历史中最近的
-tag，而不是版本号最大的 tag。如果 job 找不到上一个 tag，或 API 调用失败，它会在写入 GitHub
+tag，而不是版本号最大的 tag；不像 `vX.Y.Z` 的 tag 会被跳过。如果 job 找不到上一个 tag，或 API 调用失败，它会在写入 GitHub
 Release 之前停止。
 
 GitHub 只列出 PR。直接推送到 `main` 的提交不在说明中，已解决的 issue 也不在；每个 PR 都链接
 自己的 issue。
 
 一个发布可以在 `release-notes/<tag>.md` 中加入手写的章节，例如不兼容变更或测量结果。job 从
-打 tag 的提交读取该文件，并把它加在生成的列表之后，所以重跑会加入相同的章节。在功能 PR 中
+打 tag 的提交读取该文件，并把它加在生成的列表之后，所以重跑会加入相同的章节。它必须是
+普通文件，不能是符号链接或可执行文件；否则 job 会在写入 GitHub Release 之前停止。在功能 PR 中
 提交它，像其他文件一样接受评审。
 
 发布说明不会阻止并行的 npm 和 GitHub Packages job，因此必须验证所有发布 job，而不能只看包

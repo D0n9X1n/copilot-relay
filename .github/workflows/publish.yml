@@ -336,18 +336,25 @@ jobs:
           # Starting at the parent finds an earlier tag, not the one being released. Earlier releases
           # exist, so finding none means the checkout lacks their tags; GitHub would then choose the
           # previous tag itself.
-          previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${skipped_tags[@]}" "${VALIDATED_COMMIT}^")" \
+          previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${skipped_tags[@]}" "${VALIDATED_COMMIT}^")" \
             || { printf '%s\n' "No release tag before ${tag}; refusing." >&2; exit 1; }
+          # Hand-written sections come from the validated commit, never the working tree, where a
+          # committed symlink would publish a file of the runner.
+          sections="release-notes/${tag}.md"
+          sections_entry="$(git ls-tree "$VALIDATED_COMMIT" -- "$sections")"
+          case "$sections_entry" in
+            "" | "100644 blob "*) ;;
+            *) printf '%s\n' "${sections} is not a regular file; refusing." >&2; exit 1 ;;
+          esac
           {
             printf 'Install from npm: `npm install -g copilot-relay@%s`\n\n' "${tag#v}"
             printf 'Checksum of the attached npm tarball: [`SHA256SUMS`](%s)\n\n' \
               "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/SHA256SUMS"
             gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -X POST \
               -f tag_name="$tag" -f previous_tag_name="$previous" --jq .body
-            # The checkout is the validated commit, so a rerun adds the same hand-written sections.
-            if [ -f "release-notes/${tag}.md" ]; then
+            if [ -n "$sections_entry" ]; then
               printf '\n'
-              cat "release-notes/${tag}.md"
+              git cat-file blob "${VALIDATED_COMMIT}:${sections}"
             fi
           } > "$notes_file"
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" > "$comparison/state.json" 2> "$comparison/lookup.err"; then
