@@ -75,6 +75,7 @@ src/
     tokenizer.ts              count_tokens 启发式
     upstream-diagnostics.ts   上游错误上下文采集
     upstream-dispatcher.ts    Copilot 与 GitHub 调用共用的 undici dispatcher、upstreamProxy
+    update-check.ts           查询 npm 上是否有新版本，仅供 status 使用
     error.ts                  错误整形
     state.ts                  运行期状态、请求快照、路由代次
     terminal.ts               共享视图工具：表格、标记、宽度、颜色
@@ -662,6 +663,12 @@ type 和消息；路由追加 ` (request_id=<id>)`，计数模式不会读取它
 dispatcher。设置 `NODE_USE_ENV_PROXY=1` 时，Node 自己的 `fetch` 连发往 localhost 的请求
 也会经过 `HTTP_PROXY`，除非 `NO_PROXY` 豁免它；经过一个拒绝连接的代理时，`status` 会把
 健康的 relay 报告为不可用。
+
+`status` 的更新检查是 `src/lib/update-check.ts` 的 `findNewerVersion`。它用
+`buildUpstreamDispatcher` 构建自己的 dispatcher，请求结束后销毁。它在查询之前就保存下次检查的
+时间，所以失败或被打断的检查要等一小时；这个时间无法保存时就不查询。它只从结果中读取格式严格的
+版本字符串。Node 无法取消正在建立的连接或域名查询，因此两秒限制切断它们时，`status` 会在输出写完
+后结束自己的进程。
 
 两者都通过 `src/lib/undici.ts` 的 `loadUndici` 在首次调用时加载 undici，而不是在导入
 时加载；默认的直连 dispatcher 也在首次使用时才构建。`stop`、`cache`、`setup`、`--help`

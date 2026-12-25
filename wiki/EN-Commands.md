@@ -40,7 +40,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `start` | Runs the relay in the foreground | GitHub, Copilot |
 | `stop` | Stops every relay it finds, on any port | Nothing |
 | `restart` | Runs `stop`, then `start` | GitHub, Copilot |
-| `status` | Shows whether the relay on the configured port is running and usable | The relay; with `--deep`, Copilot through it |
+| `status` | Shows whether the relay on the configured port is running and usable | The relay; npm, at most once a day; with `--deep`, Copilot through the relay |
 | `auth` | Signs in to GitHub with a device code | GitHub |
 | `setup` | Applies reviewed client settings or supplies manual steps | GitHub, Copilot |
 | `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
@@ -219,6 +219,14 @@ The `recent` row counts the last hour's requests to `/v1/messages` and `/v1/resp
 | `other` | `other` | Anything else, such as a request Copilot rejected or a timeout. |
 
 The mark is `✓` with no failures, `!` with any, and `–` with no requests. It is also `–` when the log is missing or cannot be read, and with `logLevel: error`, which does not log requests that work. `status --json` has the counts under `recent`: `requests`, `failed` and every cause under `causes`. `recent` is `null` when the hour is unknown, and absent when no relay runs. Failed requests never change the exit code.
+
+An `update` row appears when npm has a newer version. It names the version and the command that installs it:
+
+```text
+  ! update    1.1.0 is available: npm install -g copilot-relay@latest
+```
+
+`status` asks `registry.npmjs.org` for the latest `copilot-relay`, at most once a day, through `upstreamProxy`. The request is a plain `GET` with no version, account or machine data. It has two seconds; one that fails says nothing and waits an hour. The answer is kept in `~/.copilot-relay/update-check.json`. Before that directory exists, `status` does not ask. A prerelease is named only when the installed version is one. `status --json` has `update` with a `version` only when the row would show. The check never changes the exit code, and nothing is updated by itself. The relay process never contacts npm. Set `updateCheck: false` in `config.yaml` to turn the check off.
 
 Each time you run `status`, it checks the settings files for the clients you picked in setup and lists the other clients separately. “Changed since setup” compares the file with **this client’s** last verified setup. Any byte can differ, even whitespace. For example, setting up just the Codex app can refresh a catalog shared with Codex CLI; the CLI then correctly shows a change. This does not mean someone edited the file or the client is broken. For a GUI that needs an import or a manual step, a prepared file or instructions do not prove the app used them. To confirm that, reopen the app and check its model picker.
 

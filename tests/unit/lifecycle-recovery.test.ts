@@ -48,6 +48,10 @@ const {
 } = await import("../../src/lib/lifecycle")
 const { getLogPath, paths } = await import("../../src/lib/paths")
 const { flushLogs } = await import("../../src/lib/log")
+const { npmRegistry } = await import("../../src/lib/update-check")
+const { refuseNpmRegistry } = await import("../fixtures/npm-registry")
+
+refuseNpmRegistry(npmRegistry)
 
 await fs.mkdir(paths.appDir, { recursive: true })
 
@@ -730,7 +734,7 @@ test("deep status probes the daemon's first ID or falls back to the configured d
   await savePid(p)
   inventory(t, [p])
   const key = "STATUS_COMMAND_KEY_SENTINEL"
-  await fs.writeFile(paths.configPath, `port: 45001\napiKey: ${key}\nmodels:\n  - configured\n  - secondary\n`)
+  await fs.writeFile(paths.configPath, `port: 45001\nupdateCheck: false\napiKey: ${key}\nmodels:\n  - configured\n  - secondary\n`)
   t.after(() => fs.rm(paths.configPath, { force: true }))
   const sent: string[] = []
   let offered = ["daemon-default[1m]", "other"]

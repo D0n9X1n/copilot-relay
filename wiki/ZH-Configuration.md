@@ -53,6 +53,7 @@ port: 4142
 apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
+updateCheck: true
 logLevel: info
 captureFailures: true
 logRetentionDays: 3
@@ -75,6 +76,7 @@ models:
 | `apiKey` | 可选的客户端密钥，客户端须以 `x-api-key` 或 `Authorization: Bearer` 发送。留空（默认）即关闭该检查。设置的密钥至少 16 个可见 ASCII 字符且不含空格；更短的会被拒绝，并保留原来的密钥。为空时中继接受任何密钥，setup 给每个客户端写入占位值。支持热重载。参见[要求客户端密钥](#要求客户端密钥)。 |
 | `copilotBaseUrl` | GitHub Copilot API 地址。必须是绝对的 `http://` 或 `https://` 地址，且不能包含账号密码。一般不要改。参见 [copilotBaseUrl 规则](#copilotbaseurl-规则)。 |
 | `upstreamProxy` | Copilot 与 GitHub 调用（包括登录）使用的出站代理。留空（默认）表示直连；`env` 表示使用 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`；否则写绝对的 `http://` 或 `https://` 代理地址。需要重启。参见 [upstreamProxy 规则](#upstreamproxy-规则)。 |
+| `updateCheck` | `true`（默认）让 `copilot-relay status` 查询 npm 上是否有更新的版本，每天最多一次；`false` 关闭查询。只接受 `true` 或 `false`。中继从不读取它，由每次 `status` 读取。见 [`status`](ZH-Commands.md)。 |
 | `logLevel` | 只能是 `error`、`info`、`debug`。`debug` 除有界日志外还会自动捕获完整的已观察请求/响应正文；启用前先看[日志与问题排查](ZH-Logging-Troubleshooting.md)。其他值会导致启动失败。 |
 | `captureFailures` | `true`（默认）保留失败/无法确定结果的捕获；`false` 禁用仅保留失败的捕获，但 `debug` 仍记录全部已接入 `/v1/*` POST。只接受 `true` 或 `false`，热重载后对新请求生效。隐私规则见下文。 |
 | `logRetentionDays` | 普通 relay 日志、失败捕获与 debug 捕获保留的本地日历天数，包含今天；正整数，默认 `3`。活动/未知捕获受到保护，清理规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
@@ -612,7 +614,7 @@ token，因此修改之后：
 ## upstreamProxy 规则
 
 `upstreamProxy` 让 relay 的出站调用经过一个 HTTP 代理：每个 Copilot 请求、启动检查、
-token 刷新、GitHub 登录，以及 `copilot-relay usage` 的请求。调用 relay 自己监听器的
+token 刷新、GitHub 登录、`copilot-relay usage` 的请求，以及 `status` 的更新检查。调用 relay 自己监听器的
 请求（例如 `status` 探测）从不使用它，也不使用环境中的代理，即使 `NODE_USE_ENV_PROXY=1`
 让 Node 自己的 `fetch` 使用 `HTTP_PROXY`。
 
@@ -717,6 +719,8 @@ Young generation: 4 MiB semi-space limit
 - `claudeUpstreamApi`
 - `models`
 - `apiKey`
+
+中继不使用 `updateCheck`；下一次 `copilot-relay status` 会读取它。
 
 需要重启：
 

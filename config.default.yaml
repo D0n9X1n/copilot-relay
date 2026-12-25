@@ -36,6 +36,11 @@ copilotBaseUrl: https://api.githubcopilot.com
 # percent-encode reserved characters in the user name and password.
 upstreamProxy:
 
+# Let copilot-relay status ask npm, at most once a day, whether a newer version
+# exists. The request goes through upstreamProxy and says nothing about you or
+# this install. Nothing is ever updated by itself. Only true/false accepted.
+updateCheck: true
+
 # Log verbosity:
 #   error - startup/preflight/request failures only
 #   info  - errors plus status, model/effort and semantic completion summaries

@@ -25,6 +25,7 @@ import {
 } from "~/lib/redact"
 import { readRecentRequests, type FailureCause, type RecentRequests } from "~/lib/recent-requests"
 import { loadUndici } from "~/lib/undici"
+import { findNewerVersion, npmRegistry } from "~/lib/update-check"
 import { appVersion } from "~/lib/version"
 import { boldText, colorEnabled, colorText, displayWidth, heading, mark, printableCell, unicodeEnabled, withoutHiddenCharacters, wrapText } from "~/lib/terminal"
 import type { MarkState, TerminalTone } from "~/lib/terminal"
@@ -121,6 +122,8 @@ export interface RelayStatus {
   setup: Record<string, SetupSelectionState>
   startedAt?: string
   thinkEffort: string
+  /** What npm offers, when that is newer than this CLI. */
+  update?: { version: string }
   /** The CLI binary being invoked. Says nothing about what is serving. */
   version: string
 }
@@ -217,6 +220,7 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   models: 11,
   claudeUpstreamApi: 12,
   captureFailures: 13,
+  updateCheck: 14,
 }
 
 const configRowKeys = (
@@ -390,6 +394,11 @@ const backgroundRow = (job: NonNullable<RelayStatus["background"]>, color: boole
   return stateRow(failed ? "warn" : "ok", "login job", "on", job.lastExit === undefined ? "" : ` (last ended: ${job.lastExit})`, failed ? "warning" : "good", color, unicode)
 }
 
+const updateRows = ({ update }: RelayStatus, color: boolean, unicode: boolean): Array<string> =>
+  update ?
+    [stateRow("warn", "update", update.version, " is available: npm install -g copilot-relay@latest", "warning", color, unicode)]
+  : []
+
 const causeText: Record<FailureCause, string> = {
   network: "network", upstream5xx: "upstream 5xx", rateLimit: "rate limit", refused: "refused locally", other: "other",
 }
@@ -420,7 +429,8 @@ const recentRow = ({ logLevel, recent }: RelayStatus, color: boolean, unicode: b
  *
  * The answer comes first: a heading with the build and address, then one marked row per question
  * (is the process up, does it answer, does Copilot answer through it, did recent requests fail,
- * which build serves, which models it offers). Paths and the resolved config follow under their own headings.
+ * which build serves, which models it offers). Paths and the resolved config follow under their own
+ * headings.
  */
 export const renderStatus = (status: RelayStatus, color = false, unicode = unicodeEnabled(), width = 80): Array<string> => {
   if (!status.running) {
@@ -429,6 +439,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
       "",
       stateRow("off", "process", "not running", "", "warning", color, unicode),
       ...(status.background ? [backgroundRow(status.background, color, unicode)] : []),
+      ...updateRows(status, color, unicode),
       "",
       ...filesBlock(status, color),
       "",
@@ -486,7 +497,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
     : stateRow("warn", "models", "unavailable", "", "warning", color, unicode),
   )
 
-  lines.push("", ...filesBlock(status, color), "", boldText("Config", color), ...renderConfig(status.config, true, color), "", ...setupBlock(status.clientSetup, color, unicode, width))
+  lines.push(...updateRows(status, color, unicode), "", ...filesBlock(status, color), "", boldText("Config", color), ...renderConfig(status.config, true, color), "", ...setupBlock(status.clientSetup, color, unicode, width))
 
   if (status.health?.ok && status.deep && !status.deep.ok) {
     lines.push(
@@ -725,8 +736,15 @@ export const collectStatus = async (options: {
   // different one is worse than reporting nothing because it looks
   // authoritative.
   const relay = await findRelayOnPort(readProxyConfig(appConfig))
+  // Started after the last step that can fail and run beside the probes, so it adds little time.
+  const newerVersion = findNewerVersion(appConfig)
+  const readUpdate = async (): Promise<Pick<RelayStatus, "update">> => {
+    const version = await newerVersion
+    return version === undefined ? {} : { update: { version } }
+  }
+
   if (!relay) {
-    return { ...base, running: false }
+    return { ...base, running: false, ...await readUpdate() }
   }
 
   // Address comes from the same record as the pid, so the two can never
@@ -763,6 +781,7 @@ export const collectStatus = async (options: {
     recent,
     running: true,
     ...(relay.startedAt ? { startedAt: relay.startedAt } : {}),
+    ...await readUpdate(),
   }
 }
 
@@ -827,5 +846,12 @@ export const status = defineCommand({
     // 0 requires both a live process and a passing health probe. A relay that
     // cannot answer /healthz is running but not usable, which is a 2.
     process.exitCode = resolveExitCode(result)
+
+    // A connection attempt or name lookup cut off at the update check's time limit cannot be
+    // cancelled, and would keep the process alive for seconds after its answer. The empty write
+    // calls back once the output above is written.
+    if (npmRegistry.gaveUp()) {
+      process.stdout.write("", () => process.exit())
+    }
   },
 })

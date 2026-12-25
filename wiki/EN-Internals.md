@@ -78,6 +78,7 @@ src/
     tokenizer.ts              count_tokens heuristics
     upstream-diagnostics.ts   upstream error context capture
     upstream-dispatcher.ts    one undici dispatcher for Copilot and GitHub calls, upstreamProxy
+    update-check.ts           asks npm for a newer version, for status only
     error.ts                  error shaping
     state.ts                  runtime state, request snapshots, routing generations
     terminal.ts               shared view kit: tables, marks, widths, color
@@ -790,6 +791,14 @@ of their own, neither this dispatcher nor the global one. With
 `NODE_USE_ENV_PROXY=1`, Node's own `fetch` sends even a request to localhost
 through `HTTP_PROXY` unless `NO_PROXY` exempts it, and through a proxy that
 refuses, `status` would report a healthy relay as unusable.
+
+The update check `status` makes, `findNewerVersion` in `src/lib/update-check.ts`,
+builds a dispatcher of its own with `buildUpstreamDispatcher` and destroys it after
+the request. It saves the time of the next check before it asks, so a check that fails
+or is interrupted waits an hour, and one whose time cannot be saved is not made. It
+reads only a strict version string from the answer. Node cannot cancel a connection
+attempt or a name lookup, so when the two-second limit cut one off, `status` ends its
+process once the output is written.
 
 Both load undici through `loadUndici` in `src/lib/undici.ts`, on the first call
 rather than at import, and the default direct dispatcher is built on first use.

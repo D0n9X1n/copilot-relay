@@ -44,6 +44,8 @@ const { findRelayOnPort, readRelayPidFileEntry, writeRelayPidFile } =
 const { paths } = await import("../../src/lib/paths")
 const { setupTargets } = await import("../../src/lib/client-setup")
 const { appVersion } = await import("../../src/lib/version")
+const { npmRegistry } = await import("../../src/lib/update-check")
+const { refuseNpmRegistry } = await import("../fixtures/npm-registry")
 const { displayWidth } = await import("../../src/lib/terminal")
 type RelayStatus = Awaited<
   ReturnType<typeof import("../../src/status").collectStatus>
@@ -54,6 +56,8 @@ type RelayStatus = Awaited<
 relayListener.fetch = async () => {
   throw new Error("An unstubbed status probe")
 }
+
+refuseNpmRegistry(npmRegistry)
 
 // Routed through toStatusConfig so every render below exercises the real
 // AppConfig -> StatusConfig mapping rather than a hand-written parallel shape.
@@ -68,6 +72,7 @@ const baseConfig = toStatusConfig({
   port: 4142,
   thinkEffort: "max",
   upstreamTimeoutSeconds: 180,
+  updateCheck: true,
   youngGenerationMiB: 4,
   webSearchBackend: undefined,
 })
@@ -243,6 +248,49 @@ test("the recent row counts the last hour's failures and names the most common c
   assert.doesNotMatch(render(baseStatus), /^ {2}\S+ recent/m)
 })
 
+test("a newer version is one row that names the command, whether or not a relay runs", () => {
+  const row = "  ! update    1.1.0 is available: npm install -g copilot-relay@latest"
+  for (const status of [baseStatus, runningStatus]) {
+    const newer = { ...status, update: { version: "1.1.0" } }
+    assert.ok(renderStatus(newer, false, true).includes(row), render(newer))
+    assert.equal(resolveExitCode(newer), resolveExitCode(status))
+    assert.doesNotMatch(render(status), /update {4}/)
+  }
+})
+
+test("status --json holds update only when npm has a newer version, and the exit code stays", async (t) => {
+  const { status: command } = await import("../../src/status")
+  const statePath = path.join(paths.appDir, "update-check.json")
+  await fs.mkdir(paths.appDir, { recursive: true })
+  await fs.writeFile(paths.configPath, "port: 4199\nupstreamProxy: env\n")
+  const originalExit = process.exitCode
+  t.after(async () => {
+    process.exitCode = originalExit
+    await fs.rm(paths.configPath)
+    await fs.rm(statePath, { force: true })
+  })
+  const output: string[] = []
+  t.mock.method(console, "log", (value: unknown) => output.push(String(value)))
+  const run = command.run as (context: { args: Record<string, unknown> }) => Promise<void>
+
+  let latest = ""
+  const proxies: unknown[] = []
+  // Mocked once: a second mock of the same method would outlive this test.
+  t.mock.method(npmRegistry, "fetchLatest", async (upstreamProxy: unknown) => {
+    proxies.push(upstreamProxy)
+    return { version: latest }
+  })
+  for (const [version, update] of [["999.0.0", { version: "999.0.0" }], [appVersion, undefined]] as const) {
+    await fs.rm(statePath, { force: true })
+    latest = version
+    await run({ args: { json: true } })
+    assert.deepEqual(JSON.parse(output.at(-1)!).update, update)
+    assert.equal(process.exitCode, 1)
+  }
+
+  assert.deepEqual(proxies, ["env", "env"])
+})
+
 test("a stopped relay reads as a heading, one marked row, files, config and the next step", () => {
   const lines = renderStatus(baseStatus, false, true)
 
@@ -265,7 +313,7 @@ test("a stopped relay reads as a heading, one marked row, files, config and the 
 test("status JSON command stays uncolored even when color is forced", async (t) => {
   const { status: command } = await import("../../src/status")
   await fs.mkdir(paths.appDir, { recursive: true })
-  await fs.writeFile(paths.configPath, "port: 4199\n")
+  await fs.writeFile(paths.configPath, "port: 4199\nupdateCheck: false\n")
   const output: string[] = []
   t.mock.method(console, "log", (value: unknown) => {
     output.push(String(value))
@@ -825,7 +873,7 @@ test("keeps the --json config key set stable when optional keys are unset", () =
     config: Record<string, unknown>
   }
 
-  assert.equal(Object.keys(parsed.config).length, 14)
+  assert.equal(Object.keys(parsed.config).length, 15)
   assert.ok("webSearchBackend" in parsed.config)
   assert.equal(parsed.config.webSearchBackend, null)
   assert.ok("upstreamProxy" in parsed.config)
@@ -849,6 +897,7 @@ test("passes config values through unchanged except unset optional keys", () => 
     port: 4199,
     thinkEffort: "low" as const,
     upstreamTimeoutSeconds: 42,
+    updateCheck: true,
     youngGenerationMiB: 0,
     webSearchBackend: undefined,
   }
@@ -878,6 +927,7 @@ const secretUrlConfig = {
   port: 4142,
   thinkEffort: "max" as const,
   upstreamTimeoutSeconds: 180,
+  updateCheck: true,
   youngGenerationMiB: 4,
   webSearchBackend: undefined,
 }
@@ -932,7 +982,7 @@ test("hides copilot base url path, query and fragment in --json output", () => {
 
   const parsed = JSON.parse(serialized) as { config: Record<string, unknown> }
   // Key set and count must not shift just because one value is now redacted.
-  assert.equal(Object.keys(parsed.config).length, 14)
+  assert.equal(Object.keys(parsed.config).length, 15)
   assert.ok(String(parsed.config.copilotBaseUrl).includes("https://gateway.example"))
 })
 
@@ -1073,7 +1123,7 @@ test("status command output never contains the configured apiKey", async (t) => 
   const key = "STATUS_COMMAND_KEY_SENTINEL"
   await fs.mkdir(paths.appDir, { recursive: true })
   // The key appears again in a displayed config field, outside the explicitly redacted apiKey row.
-  await fs.writeFile(paths.configPath, ["port: 4199", `apiKey: ${key}`, `webSearchBackend: ${key}`, ""].join("\n"))
+  await fs.writeFile(paths.configPath, ["port: 4199", "updateCheck: false", `apiKey: ${key}`, `webSearchBackend: ${key}`, ""].join("\n"))
   const output: string[] = []
   t.mock.method(console, "log", (value: unknown) => {
     output.push(String(value))
@@ -1107,7 +1157,7 @@ test("consecutive status checks reread only the picked client's state and never 
   const providers = getCopilotProvidersPath()
   const choice = await readClientPicks()
   await saveClientPicks(choice, setupTargets, ["copilot-cli"])
-  await fs.writeFile(paths.configPath, "port: 4199\n")
+  await fs.writeFile(paths.configPath, "port: 4199\nupdateCheck: false\n")
   await fs.mkdir(path.dirname(providers), { recursive: true })
   try {
     await fs.writeFile(providers, "{}")
@@ -1136,7 +1186,7 @@ test("old receipts stay historical after a reorder and imply neither picks nor h
   const { recordSetupSelection } = await import("../../src/lib/setup-receipt")
   const original = ["first", "second"]
   const reordered = ["second", "first"]
-  const setModels = (models: string[]) => fs.writeFile(paths.configPath, `port: 4199\nmodels:\n  - ${models.join("\n  - ")}\n`)
+  const setModels = (models: string[]) => fs.writeFile(paths.configPath, `port: 4199\nupdateCheck: false\nmodels:\n  - ${models.join("\n  - ")}\n`)
   await fs.mkdir(paths.appDir, { recursive: true })
   await setModels(original)
   await recordSetupSelection("claude-code-cli", original)
@@ -1164,6 +1214,30 @@ test("old receipts stay historical after a reorder and imply neither picks nor h
   assert.equal(resolveExitCode({ ...after, running: true, health: { ok: false } }), 2)
 })
 
+// Why: a connection attempt cut off at the time limit cannot be cancelled and would keep the process
+// alive for seconds after its answer, so the command ends itself, but only then.
+test("status ends the process itself only when the request to npm was cut off", async (t) => {
+  const { status: command } = await import("../../src/status")
+  await fs.writeFile(paths.configPath, "port: 4199\nupdateCheck: false\n")
+  const originalExit = process.exitCode
+  t.after(async () => {
+    process.exitCode = originalExit
+    await fs.rm(paths.configPath)
+  })
+  t.mock.method(console, "log", () => {})
+  const exits: unknown[] = []
+  t.mock.method(process, "exit", () => exits.push(process.exitCode))
+  const run = command.run as (context: { args: Record<string, unknown> }) => Promise<void>
+  await run({ args: {} })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(exits, [])
+
+  t.mock.method(npmRegistry, "gaveUp", () => true)
+  await run({ args: {} })
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()))
+  assert.deepEqual(exits, [1])
+})
+
 test.after(async () => {
   childProcess.execFile = originalExecFile
   process.kill = originalKill
@@ -1178,7 +1252,7 @@ test.after(async () => {
   assert.ok(discoveryCalls.filter(isJobQuery).every(({ args }) => /^(list|--user show|-NoProfile)/.test(args.join(" "))))
 
   // Each port lookup asked about 4199 only and never scanned every process.
-  assert.equal(portLookups.length, 9)
+  assert.equal(portLookups.length, 13)
   for (const { file, args } of portLookups) {
     if (process.platform === "win32") {
       assert.equal(file, "powershell.exe")
