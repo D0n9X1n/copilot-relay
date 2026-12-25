@@ -4,6 +4,7 @@ import { createServer as createHttpServer, type IncomingMessage } from "node:htt
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import timers from "node:timers/promises"
 
 import {
   artifactFieldPattern,
@@ -3005,3 +3006,28 @@ test("a streamed call to a client tool named web_search is forwarded before the 
     })
   }
 })
+
+for (const stream of [false, true]) {
+  test(`a lost connection tells the client that Copilot could not be reached (stream=${stream})`, async (t) => {
+    t.mock.method(timers, "setTimeout", async () => {})
+    const server = createHttpServer((request) => request.socket.destroy())
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve)
+    })
+    t.after(() => new Promise((resolve) => server.close(resolve)))
+    const address = server.address()
+    assert.ok(address && typeof address === "object")
+
+    const response = await createTestProxy(`http://127.0.0.1:${address.port}`).fetch(new Request("http://localhost/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "claude-opus-4.8", stream, max_tokens: 64, messages: [{ role: "user", content: "Hi." }] }),
+    }))
+    const text = await response.text()
+
+    assert.equal(response.status, stream ? 200 : 502)
+    assert.match(text, /Could not reach Copilot: network failure after 2 attempts\./)
+    assert.equal(text.includes(`127.0.0.1:${address.port}`), false)
+    assert.equal(text.includes("test-token"), false)
+  })
+}

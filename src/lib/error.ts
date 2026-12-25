@@ -35,3 +35,14 @@ export class PromptTooLongError extends HTTPError {
     this.name = "PromptTooLongError"
   }
 }
+
+// Every try to reach Copilot failed on the network. The message holds nothing from the underlying
+// error, so it can be shown to the client; the cause is for the log.
+export class CopilotUnreachableError extends HTTPError {
+  constructor(attempts: number, cause: unknown) {
+    const message = `Could not reach Copilot: network failure after ${attempts} attempts.`
+    super(message, Response.json({ type: "error", error: { type: "api_error", message } }, { status: 502 }), message)
+    this.name = "CopilotUnreachableError"
+    this.cause = cause
+  }
+}

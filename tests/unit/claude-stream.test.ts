@@ -159,3 +159,14 @@ test("invalid streamed tool arguments surface a client-safe error naming the too
     }
   })
 })
+
+test("a network failure tells the client so, without the underlying error", async () => {
+  const { translateErrorToClaudeErrorEvent } = await import("../../src/claude/stream")
+  const { CopilotUnreachableError } = await import("../../src/lib/error")
+  const error = new CopilotUnreachableError(5, new Error("connect ECONNREFUSED https://private.example"))
+
+  assert.deepEqual(translateErrorToClaudeErrorEvent(error), {
+    type: "error",
+    error: { type: "api_error", message: "Could not reach Copilot: network failure after 5 attempts." },
+  })
+})

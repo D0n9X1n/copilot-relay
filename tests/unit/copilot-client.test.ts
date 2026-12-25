@@ -3,7 +3,8 @@ import fs from "node:fs/promises"
 import { createServer } from "node:http"
 import os from "node:os"
 import path from "node:path"
-import test from "node:test"
+import test, { type TestContext } from "node:test"
+import timers from "node:timers/promises"
 
 // See log-rotation.test.ts: the home directory must be redirected before
 // paths.ts loads, and Windows resolves it from USERPROFILE rather than HOME.
@@ -13,7 +14,7 @@ process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
 const { connectionResetRetryDelayMs, fetchCopilot } = await import("../../src/copilot/client")
-const { HTTPError } = await import("../../src/lib/error")
+const { CopilotUnreachableError, HTTPError } = await import("../../src/lib/error")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs, log } = await import("../../src/lib/log")
 
@@ -305,3 +306,152 @@ for (const code of ["ERR_SSL_TLS_ALERT_BAD_RECORD_MAC", "ERR_SSL_DECRYPTION_FAIL
     assert.ok(sent[1] - sent[0] >= 2_000 - 50)
   })
 }
+
+const provider = { baseUrl: "https://fixture.invalid", token: "test-token", vsCodeVersion: "1.99.3" }
+
+// Records each wait instead of spending it.
+const skipWaits = (t: TestContext): number[] => {
+  const waits: number[] = []
+  t.mock.method(timers, "setTimeout", async (ms: number) => {
+    waits.push(ms)
+  })
+  return waits
+}
+
+const failure = (code: string, syscall?: string): Error =>
+  new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code, syscall }) })
+
+// Sends one request against an upstream that fails with each error in turn, then answers 200.
+const sendThrough = async (failures: Array<Error | number>) => {
+  let sends = 0
+  const outcome = await withRecordedTransport({
+    fetch: async () => {
+      const next = failures[sends++]
+      if (next instanceof Error) {
+        throw next
+      }
+
+      return new Response("{}", { status: next ?? 200 })
+    },
+    refresh: async () => {},
+  }, () => fetchCopilot(provider, "/chat/completions", { method: "POST", body: "{}" }))
+    .then((response) => response.status, (error: unknown) => error)
+  return { sends, outcome }
+}
+
+const undelivered = {
+  "a connect timeout": () => failure("UND_ERR_CONNECT_TIMEOUT"),
+  "a refused connection": () => failure("ECONNREFUSED", "connect"),
+  "an unreachable network": () => failure("ENETUNREACH", "connect"),
+  "an unreachable host": () => failure("EHOSTUNREACH", "connect"),
+  "a connection the system gave up opening": () => failure("ETIMEDOUT", "connect"),
+  "every address refused": () => new TypeError("fetch failed", {
+    cause: Object.assign(new AggregateError([Object.assign(new Error("v6"), { syscall: "connect" }), Object.assign(new Error("v4"), { syscall: "connect" })]), { code: "ECONNREFUSED" }),
+  }),
+  "an upload the server could not decrypt": () => failure("ERR_SSL_TLS_ALERT_BAD_RECORD_MAC", "write"),
+}
+
+for (const [name, fail] of Object.entries(undelivered)) {
+  test(`a request that never arrived is sent up to five times: ${name}`, async (t) => {
+    const waits = skipWaits(t)
+    assert.deepEqual(await sendThrough([fail(), fail(), fail(), fail()]), { sends: 5, outcome: 200 })
+    assert.deepEqual(waits, [2_000, 4_000, 8_000, 8_000])
+
+    const { sends, outcome } = await sendThrough([fail(), fail(), fail(), fail(), fail()])
+    assert.equal(sends, 5)
+    assert.ok(outcome instanceof CopilotUnreachableError)
+    assert.equal(outcome.message, "Could not reach Copilot: network failure after 5 attempts.")
+    assert.equal(outcome.response.status, 502)
+
+    // A 5xx answer on the fifth send is the last one.
+    assert.deepEqual(await sendThrough([fail(), fail(), fail(), fail(), 503]), { sends: 5, outcome: 503 })
+  })
+}
+
+test("a request Copilot may have received is sent at most twice, whatever else fails", async (t) => {
+  skipWaits(t)
+  const refused = () => failure("ECONNREFUSED", "connect")
+  const maybeReceived = {
+    "a reset": () => failure("ECONNRESET", "read"),
+    "a broken pipe": () => failure("EPIPE", "write"),
+    "a socket closed by the other end": () => failure("UND_ERR_SOCKET"),
+    "an open connection that lost its route": () => failure("ENETUNREACH", "read"),
+    "an open connection that stopped answering": () => failure("ETIMEDOUT", "read"),
+    "an answer this side could not decrypt": () => failure("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"),
+  }
+
+  for (const [name, fail] of Object.entries(maybeReceived)) {
+    const twice = await sendThrough([fail(), fail()])
+    assert.equal(twice.sends, 2, name)
+    assert.ok(twice.outcome instanceof CopilotUnreachableError, name)
+
+    const mixed = await sendThrough([fail(), refused(), refused(), fail()])
+    assert.equal(mixed.sends, 4, name)
+    assert.ok(mixed.outcome instanceof CopilotUnreachableError, name)
+
+    assert.deepEqual(await sendThrough([refused(), fail(), refused()]), { sends: 4, outcome: 200 }, name)
+    // A 5xx answer means the request arrived, so it uses the same allowance.
+    assert.deepEqual(await sendThrough([fail(), 503]), { sends: 2, outcome: 503 }, name)
+  }
+
+  assert.deepEqual(await sendThrough([503, refused(), 503]), { sends: 3, outcome: 503 })
+})
+
+test("a server that reads the whole request and hangs up gets it twice, not more", async (t) => {
+  skipWaits(t)
+  const bodies: string[] = []
+  let answerFirst = false
+  const server = createServer(async (request, response) => {
+    let body = ""
+    for await (const chunk of request) {
+      body += chunk
+    }
+
+    bodies.push(body)
+    if (answerFirst && bodies.length === 1) {
+      response.writeHead(503)
+      response.end()
+      return
+    }
+
+    request.socket.destroy()
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const address = server.address()
+  assert(address && typeof address === "object")
+
+  // Each send either finds no server or reaches this one, which takes the request and hangs up.
+  // The first request it takes can also be answered with a 503.
+  for (const [refusals, answered] of [[[], false], [[0], false], [[1], false], [[0, 2], false], [[1, 2], false], [[0, 1, 3], false], [[1], true]] as const) {
+    bodies.length = 0
+    answerFirst = answered
+    let sends = 0
+    const body = JSON.stringify({ text: "x".repeat(200_000) })
+    await assert.rejects(withRecordedTransport({
+      fetch: async (request) => {
+        if ((refusals as ReadonlyArray<number>).includes(sends++)) {
+          throw failure("ECONNREFUSED", "connect")
+        }
+
+        return await fetch(`http://127.0.0.1:${address.port}`, { method: "POST", body: request.body })
+      },
+      refresh: async () => {},
+    }, () => fetchCopilot(provider, "/chat/completions", { method: "POST", body })), CopilotUnreachableError)
+
+    assert.deepEqual(bodies, [body, body], `refused sends: ${refusals.join()}`)
+    assert.equal(sends, refusals.length + 2)
+  }
+})
+
+test("the log counts each kind of failure against its own limit", async (t) => {
+  skipWaits(t)
+  const lines: string[] = []
+  t.mock.method(log, "error", (line: string) => {
+    lines.push(/retrying \(.*?\)|failed after \d attempts/.exec(line)![0])
+  })
+  const refused = () => failure("ECONNREFUSED", "connect")
+  await sendThrough([refused(), refused(), failure("ECONNRESET", "read"), failure("ECONNRESET", "read")])
+
+  assert.deepEqual(lines, ["retrying (1/5)", "retrying (2/5)", "retrying (1/2)", "failed after 4 attempts"])
+})

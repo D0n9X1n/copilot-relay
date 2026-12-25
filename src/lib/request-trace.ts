@@ -4,6 +4,7 @@ import type { Stats } from "node:fs"
 import path from "node:path"
 
 import { claudeUpstreamPolicy, type ProxyConfig } from "./config"
+import { connectionFailureDelivery, type ConnectionFailureDelivery } from "./connection-failure"
 import { createUpstreamDeadline } from "./deadline"
 import { sameFile, sameOpenedFile } from "./file-identity"
 import { log, registerLogSecret } from "./log"
@@ -95,6 +96,8 @@ export interface CapturedExchange {
   status?: number
   responseHeaders?: Record<string, string>
   error?: string
+  // For a failed connection: whether Copilot can have received the request, which decides the retry.
+  delivery?: ConnectionFailureDelivery
   outcome?: Record<string, unknown>
   discarded?: boolean
 }
@@ -1038,6 +1041,11 @@ export class RequestTrace {
       return wrapped
     } catch (error) {
       exchange.error = errorName(error)
+      const delivery = connectionFailureDelivery(error)
+      if (delivery !== undefined) {
+        exchange.delivery = delivery
+      }
+
       throw error
     }
   }

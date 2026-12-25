@@ -687,12 +687,20 @@ idle connection, it processes any FIN or RST already received on it, so a
 connection Copilot closed is not reused. A connection that a NAT or proxy between
 the relay and Copilot drops without sending either still looks open. If the
 request written to it gets a reset back, `fetchCopilot` retries it once, as it
-retries any failed fetch that was not aborted. If nothing comes back, the request
+retries any request Copilot may have received. If nothing comes back, the request
 fails when the operating system gives up on the connection, which is also retried
 once, or when the `upstreamTimeoutSeconds` deadline passes first, which fails with
 a 504 that is not retried. With the 4-second default, only a NAT or proxy that
 drops connections idle for less than 4 seconds could cause this; now one that
 drops them within 50 seconds can.
+
+**What may be sent again.** Copilot bills what it receives, so `fetchCopilot` sends a request
+Copilot may have received at most twice (`maxDeliverableSends`). A request that cannot have
+arrived whole may be sent five times in all (`maxSends`). `connectionFailureDelivery` in `src/lib/connection-failure.ts` decides: no
+connection was opened, or the server reported a TLS record it could not decrypt. TLS records are
+read in order and nothing follows the request on its connection, so that record is a missing part
+of the request. A capture records the decision per call as `delivery`, so a replay retries the
+same way.
 
 ### Prompt over the input limit
 
@@ -1454,12 +1462,12 @@ Timer and request refreshes share one in-flight exchange. The attempted token an
 refresh generation identify late rejections, so they reuse an already-completed
 refresh even if the replacement token text is identical. A replacement is written
 to a private temporary file and atomically renamed over the cache before updating
-live state and rescheduling renewal. Each upstream operation allows one auth
-recovery plus the existing transient retry allowance, at most three HTTP attempts;
+live state and rescheduling renewal. Each upstream operation allows one resend after a
+token refresh, on top of the send limits under "What may be sent again" above;
 chat-to-Responses fallback is a separate operation under the same caller deadline.
 A 5xx, or a local failure such as a blocked port, is retried at once. A request
-whose connection failed waits `connectionResetRetryDelayMs` (2 s) first.
-`isConnectionFailure` decides by the socket error code in the error's cause, such as
+whose connection failed waits `connectionResetRetryDelayMs` (2 s) first, and twice as long after
+each further failure, up to 8 s. `connectionFailureDelivery` decides by the socket error code in the error's cause, such as
 `ECONNRESET`, `EPIPE`, `ENETUNREACH` or `UND_ERR_SOCKET`, not by the message, which redaction can
 change. A TLS record that failed its integrity check (`ERR_SSL_TLS_ALERT_BAD_RECORD_MAC`,
 `ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC`) counts as a connection failure too: the bytes were
@@ -1666,8 +1674,8 @@ unexpected operations are differences, not a network fallback. The validated
 manifest request ID is supplied through internal recorded transport so local error
 correlation text is reproduced exactly; client headers never select that identity.
 Older error recordings can legitimately differ when the current error text changes.
-A recorded transport error keeps only its name, not its socket code, so replay
-retries a failed connection without the 2 s wait. When the live request's deadline
+A recorded transport error keeps its name and `delivery`, not its socket code. Replay
+retries a failed connection as often as the live request did, without the waits. When the live request's deadline
 passed during that wait, it sent no second request, and replay reports the retry
 replay makes as an unexpected operation.
 
