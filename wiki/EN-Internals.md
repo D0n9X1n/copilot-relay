@@ -19,6 +19,7 @@ src/
   start.ts                    startup sequence and hot-reload wiring
   stop.ts                     process discovery and shutdown escalation
   restart.ts                  stop + start
+  background.ts               start --background: checks, loads the job, waits for the relay
   status.ts                   detection, health probe, --deep, --json, exit codes
   auth.ts                     GitHub device login command
   setup.ts                    explicit client setup and per-target results
@@ -1468,6 +1469,26 @@ failures surface without device login or being retried as network failures.
 Token recovery logs contain status, route and outcome, not bearer credentials or
 response payloads. This is not a guarantee for raw captures: user-supplied prompts
 or upstream echoes may themselves contain secrets.
+
+## Background job
+
+`src/lib/background-job.ts` holds one small adapter per system: the job's text, and how to load,
+unload and read it. `src/background.ts` drives it. What must stay true:
+
+- The job runs plain `start`, so `stop` recognizes the process as any other relay.
+- `stop` removes the job before it signals a process. After a SIGKILL the system would otherwise
+  start the relay again.
+- Unloading waits until the system no longer lists the job. launchd returns early, and loading
+  again too soon fails and leaves no job.
+- `SuccessfulExit` is the only `KeepAlive` condition, because launchd restarts when any one holds.
+- `ProcessType` is `Interactive`. As a background process macOS starves the relay on a busy machine.
+- The job's output is discarded on macOS, since launchd never rotates it. `start` therefore logs the
+  reason it failed.
+- Windows uses one trigger, every minute, with new instances ignored. A logon trigger for any user
+  needs administrator rights. `conhost --headless` hides the window, and hides the relay's exit code.
+- Nothing restarts a relay for answering slowly. A checker that did so cut answers in progress on a
+  busy machine. A true freeze would need a check inside the process: from a worker thread only
+  SIGKILL ends a blocked main thread.
 
 ## Lifecycle: status and stop ask different questions
 

@@ -1147,9 +1147,15 @@ test.after(async () => {
   await fs.rm(tempHome, { force: true, recursive: true })
   assert.deepEqual(signalCalls, [])
 
+  // Each status also asks the system once about the background job.
+  const isJobQuery = ({ file, args }: typeof discoveryCalls[number]) =>
+    file === "launchctl" || file === "systemctl" || args.join(" ").includes("Get-ScheduledTask")
+  const portLookups = discoveryCalls.filter((call) => !isJobQuery(call))
+  assert.ok(discoveryCalls.filter(isJobQuery).every(({ args }) => /^(list|--user show|-NoProfile)/.test(args.join(" "))))
+
   // Each port lookup asked about 4199 only and never scanned every process.
-  assert.equal(discoveryCalls.length, 9)
-  for (const { file, args } of discoveryCalls) {
+  assert.equal(portLookups.length, 9)
+  for (const { file, args } of portLookups) {
     if (process.platform === "win32") {
       assert.equal(file, "powershell.exe")
       assert.match(args.join(" "), /Get-NetTCPConnection -LocalPort 4199/)

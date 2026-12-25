@@ -58,10 +58,20 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 
 ```sh
 copilot-relay start
+copilot-relay start --background
 ```
 
-Runs the relay's HTTP server in the foreground until it receives `SIGINT` or
-`SIGTERM`. It has no options. In order, it:
+| Option | Description |
+| --- | --- |
+| `--background` | Run at every login and restart after a crash, instead of in this terminal. copilot-relay stop undoes it. |
+
+With `--background` it hands the relay to your system, waits until it answers and
+returns. It exits `0` when the relay answers or already runs in the background, and
+`1` when it could not start, in which case no job is left. See
+[Run in the background](EN-Background.md).
+
+Without it, it runs the relay's HTTP server in the foreground until it receives
+`SIGINT` or `SIGTERM`. In order, it:
 
 1. Loads `config.yaml`. If the file cannot be loaded, it stops here, before it
    signs in.
@@ -99,11 +109,6 @@ capture/log writes before exit.
 It exits `1` when startup fails, for example when the port is already in use. After
 a signal it exits `0`, or `1` if closing the server failed.
 
-To keep the relay running after you log out or restart, register it as a service:
-[Windows Task Scheduler](EN-Windows-Service.md),
-[macOS LaunchAgent](EN-macOS-LaunchAgent.md) or
-[Linux systemd user service](EN-Linux-systemd.md).
-
 ## `stop`
 
 ```sh
@@ -128,8 +133,9 @@ hint. When the file loads, it also applies `logRetentionDays` to the logs.
 It exits `0` when it stopped every relay it found, or found none, and `1` when it
 could not inspect the processes or could not stop a relay it found.
 
-A service manager may start the relay again after `stop`; each service page
-describes how `stop` interacts with its manager. Why `stop` searches every port
+It first removes the job `start --background` made, so the system does not start the
+relay again, and says how to bring it back. A job you wrote yourself is not removed and
+may start the relay again. Why `stop` searches every port
 while `status` checks only the configured one is under "Lifecycle: status and stop
 ask different questions" in [Internals](EN-Internals.md).
 
@@ -147,10 +153,10 @@ Unlike `stop`, it needs a valid `config.yaml`: when the file cannot be loaded, i
 exits `1` before it stops anything. It also exits `1` when it cannot stop a running
 relay. From then on it exits as `start` does.
 
-Run it after an upgrade, so the relay serves the version you installed. A relay
-run by a service manager is restarted through that manager instead; see "A new
-version did not take effect" in
-[Logs and troubleshooting](EN-Logging-Troubleshooting.md).
+When the relay runs in the background, `restart` starts it there again instead of in the
+terminal, and exits `0` once it answers.
+
+Run it after an upgrade, so the relay serves the version you installed.
 
 ## `status`
 

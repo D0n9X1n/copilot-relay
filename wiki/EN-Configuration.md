@@ -795,11 +795,9 @@ Upstream request failed without a response. HTTPS_PROXY or HTTP_PROXY is set, bu
 
 ### Background services
 
-A service manager (launchd, Task Scheduler, systemd) does not start the relay
-from your shell, so `env` does not see variables exported in your shell profile.
-Prefer a URL in `config.yaml`, or set the variables in the service definition.
-See the service page for your platform: [macOS](EN-macOS-LaunchAgent.md),
-[Windows](EN-Windows-Service.md), [Linux](EN-Linux-systemd.md).
+A relay in the background does not start from your shell, so `env` does not see variables
+exported in your shell profile. Set a URL in `config.yaml` instead. See
+[Run in the background](EN-Background.md).
 
 ## Memory: young generation size
 

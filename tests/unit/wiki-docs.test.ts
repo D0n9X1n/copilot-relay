@@ -675,7 +675,7 @@ test("both Models guides scope picker verification to real clients with syntheti
 
 test("active operational guides do not direct readers to retired client or model settings", () => {
   for (const language of ["EN", "ZH"]) {
-    for (const guide of ["Architecture", "Internals", "How-It-Works", "Commands", "Models", "Codex", "Copilot-App", "Logging-Troubleshooting", "macOS-LaunchAgent", "Linux-systemd", "Windows-Service"]) {
+    for (const guide of ["Architecture", "Internals", "How-It-Works", "Commands", "Models", "Codex", "Copilot-App", "Logging-Troubleshooting", "Background"]) {
       const page = `${language}-${guide}.md`
       assert.doesNotMatch(readPage(page), /\b(?:gptModel|opusModel|claudeSetup|codexSetup)\b/, page)
     }
