@@ -9,7 +9,7 @@ import {
 } from "~/claude/tool-names"
 import { mapOpenAIStopReasonToClaude, parseUpstreamToolInput, UpstreamToolInputError } from "~/claude/utils"
 import type { ChatCompletionChunk } from "~/copilot/types"
-import { PromptTooLongError } from "~/lib/error"
+import { CopilotUnreachableError, PromptTooLongError } from "~/lib/error"
 import { normalizeClaudeModelId } from "~/lib/models"
 
 const closeOpenContentBlock = (
@@ -226,8 +226,8 @@ export function translateErrorToClaudeErrorEvent(error?: unknown): ClaudeStreamE
     type: "error",
     error: {
       type: "api_error",
-      // Of the remaining errors, only this mapped one is known to be client-safe; anything else stays generic.
-      message: error instanceof UpstreamToolInputError ? error.message : "An unexpected error occurred during streaming.",
+      // Of the remaining errors, only these are known to be client-safe; anything else stays generic.
+      message: error instanceof UpstreamToolInputError || error instanceof CopilotUnreachableError ? error.message : "An unexpected error occurred during streaming.",
     },
   }
 }

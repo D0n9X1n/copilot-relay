@@ -687,12 +687,19 @@ idle connection, it processes any FIN or RST already received on it, so a
 connection Copilot closed is not reused. A connection that a NAT or proxy between
 the relay and Copilot drops without sending either still looks open. If the
 request written to it gets a reset back, `fetchCopilot` retries it once, as it
-retries any failed fetch that was not aborted. If nothing comes back, the request
+retries any request Copilot may have received. If nothing comes back, the request
 fails when the operating system gives up on the connection, which is also retried
 once, or when the `upstreamTimeoutSeconds` deadline passes first, which fails with
 a 504 that is not retried. With the 4-second default, only a NAT or proxy that
 drops connections idle for less than 4 seconds could cause this; now one that
 drops them within 50 seconds can.
+
+**What may be sent again.** Copilot bills what it receives, so `fetchCopilot` sends a request
+Copilot may have received at most twice (`maxDeliverableSends`). A request that cannot have
+arrived whole may be sent five times in all (`maxSends`). `wasNotDelivered` decides: no
+connection was opened, or the server reported a TLS record it could not decrypt. TLS records are
+read in order and nothing follows the request on its connection, so that record is a missing part
+of the request.
 
 ### Prompt over the input limit
 

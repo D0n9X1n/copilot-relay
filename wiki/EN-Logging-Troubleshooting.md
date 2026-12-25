@@ -556,12 +556,22 @@ debug request_id=3b241101-e2bb-4255-8caf-4136c566a962 Copilot POST /responses ->
 ```
 
 Transient 5xx retries are logged at `error` with retry context. So is a failed
-connection: `request failed; retrying (1/2)`, then a 2 s wait before the next
-attempt, or `request failed after N attempts` when the retry failed too. N is 2,
-or 3 when a token refresh used an attempt first.
+connection: `request failed; retrying (1/2)`, then a wait before the next attempt,
+or `request failed after N attempts` when the last one failed too. The client then gets
+HTTP 502 or a stream error saying `Could not reach Copilot: network failure after N attempts.`
+
+How often a request is sent depends on whether Copilot can have received all of it:
+
+| Failure | Sends |
+| --- | --- |
+| No connection was opened, or `ERR_SSL_TLS_ALERT_BAD_RECORD_MAC` | up to 5, shown as `(n/5)` |
+| Any other connection failure, such as `ECONNRESET`, and a 5xx answer | up to 2, shown as `(n/2)` |
+
+The second row can repeat a request Copilot already billed, so it stays at 2 even when
+failures of both kinds mix. The waits are 2, 4, 8 and 8 seconds.
 
 A `cause` of `ERR_SSL_TLS_ALERT_BAD_RECORD_MAC` means Copilot received bytes that
-passed TCP checks but failed TLS integrity. The error does not say where they were
+passed TCP checks but failed TLS integrity, so it never had the whole request. The error does not say where they were
 damaged. When large uploads fail most often, `curl` fails the same way, and TLS over
 loopback does not, the network path is the likely cause: try another network, or
 another Wi-Fi band. On translated

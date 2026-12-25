@@ -162,7 +162,7 @@ const failureFromEvidence = (row: ProbeResult, diagnostic: RequestDiagnostic): s
   }
 
   const lastExchange = diagnostic.exchanges.findLast((exchange) => !exchange.discarded)
-  if (lastExchange?.error && ["HTTP-500", "network-or-invalid-response"].includes(row.detail)) {
+  if (lastExchange?.error && ["HTTP-500", "HTTP-502", "network-or-invalid-response"].includes(row.detail)) {
     return lastExchange.error === "SyntaxError" ? "malformed-response" : "transport-error"
   }
 
