@@ -57,7 +57,13 @@ const findRunningRelay = async (config: ProxyConfig): Promise<string | undefined
 // The private relay's own process. The system closes the IPC channel however the launcher ends,
 // SIGKILL included, so the relay cannot outlive it.
 const servePrivately = async (): Promise<void> => {
-  const leave = () => void flushLogs().finally(() => process.exit())
+  // Once it serves, startRelay handles SIGTERM: it saves usage totals and captures, then returns.
+  const leave = () => {
+    if (!process.emit("SIGTERM", "SIGTERM")) {
+      void flushLogs().finally(() => process.exit())
+    }
+  }
+
   process.once("disconnect", leave)
   if (!process.connected) {
     leave()
@@ -66,6 +72,7 @@ const servePrivately = async (): Promise<void> => {
   try {
     const { config } = await readSelectionDocument()
     await startRelay({ ...config, host: "127.0.0.1", port: 0 }, undefined, (port) => process.send!(port))
+    process.exit()
   } catch (error) {
     log.error("The private relay could not start:", error)
     await flushLogs()

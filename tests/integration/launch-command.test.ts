@@ -225,6 +225,8 @@ test("a session gets a private relay when another program holds the port, and le
   await launch.release()
   assert.deepEqual(await launch.exit, { code: 0, signal: null }, launch.output())
   await gone(baseUrl)
+  // A session shorter than the save interval is still in the usage totals.
+  await until("the private relay saves its usage", () => exists(path.join(fixture.appDir, "usage.json")), 20_000)
   assert.equal(await exists(path.dirname(file)), false)
   assert.equal(await fs.readFile(userSettings, "utf8"), "not even JSON")
   assert.equal(await fs.readFile(path.join(fixture.appDir, "config.yaml"), "utf8"), config)

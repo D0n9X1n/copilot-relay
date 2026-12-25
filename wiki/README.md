@@ -40,6 +40,14 @@ the background, and working on it. Every page exists in English and 中文.
 
 ## 中文
 
+```sh
+npm install -g copilot-relay
+copilot-relay launch claude          # 登录后运行一次会话，不改动 Claude Code 的设置
+
+copilot-relay setup claude-code-cli  # 想继续使用：保存设置
+copilot-relay start --background     # 登录时自动启动，崩溃后自动恢复
+```
+
 **使用**
 
 - [运行原理](ZH-How-It-Works.md) —— 简版说明
