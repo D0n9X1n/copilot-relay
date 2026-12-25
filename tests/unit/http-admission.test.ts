@@ -16,7 +16,7 @@ process.env.CONSOLA_LEVEL = "0"
 
 const { createServer, startServer } = await import("../../src/server")
 const { runtimeState } = await import("../../src/lib/state")
-const { flushLogs, withoutLogging } = await import("../../src/lib/log")
+const { flushLogs, setLogLevel, withoutLogging } = await import("../../src/lib/log")
 type ProxyConfig = import("../../src/lib/config").ProxyConfig
 
 const configFor = (fields: Partial<ProxyConfig> = {}): ProxyConfig => ({
@@ -762,4 +762,30 @@ test("failure capture snapshots admitted policy without recording rejected reque
   await seen[1].finished
   assert.equal(seen[1].diagnosticSnapshot().capture.state, "off")
   assert.equal(seen[1].captureDirectory, undefined)
+})
+
+test("a successful probe is logged at debug, a refused one and all other traffic at info", async (t) => {
+  // The console stays quiet: only the log file is read here.
+  t.after(() => setLogLevel("info"))
+  const app = createServer(configFor())
+  const send = async (method: string, target: string, headers = {}): Promise<Array<string>> => {
+    const response = await app.fetch(new Request(`http://localhost${target}`, { method, headers }))
+    const requestId = response.headers.get("x-copilot-relay-request-id")
+    await flushLogs()
+    return (await readLogs()).split("\n").filter((line) => line.includes(` request_id=${requestId} `)).map((line) => line.split(" ")[1])
+  }
+
+  const probes = [["GET", "/healthz"], ["GET", "/api/hello"], ["HEAD", "/api/hello"]]
+  setLogLevel("info")
+  for (const [method, target] of probes) {
+    assert.deepEqual(await send(method, target), [], `${method} ${target}`)
+    assert.deepEqual(await send(method, target, { origin: "https://elsewhere.example" }), ["info"], `${method} ${target} refused`)
+  }
+
+  assert.deepEqual(await send("GET", "/v1/models"), ["info", "info"])
+
+  setLogLevel("debug")
+  for (const [method, target] of probes) {
+    assert.deepEqual(await send(method, target), ["debug", "debug"], `${method} ${target}`)
+  }
 })

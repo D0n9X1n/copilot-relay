@@ -18,7 +18,7 @@ let logRetentionDays = 3
 let nextLogCleanupCheckAt = 0
 
 // Matches the dated files getLogPath() writes, e.g. copilot-relay.2026-07-24.log.
-const datedLogFilePattern = new RegExp(
+export const datedLogFilePattern = new RegExp(
   `^${paths.logFileBaseName}\\.(\\d{4})-(\\d{2})-(\\d{2})\\.log$`,
 )
 

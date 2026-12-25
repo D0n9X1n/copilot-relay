@@ -75,8 +75,8 @@ export interface WebSearchExecutionResult {
   text: string
   provenance?: SearchProvenance
   correlation?: { requestId: string; upstreamResponseId: string }
-  // Not run because the turn already reached maxSearchesPerTurn; it reached no upstream.
-  skipped?: boolean
+  // Why the search was not run, as the error code of its result; it reached no upstream.
+  skipped?: "max_uses_exceeded" | "invalid_input"
 }
 
 export interface ClaudeWebSearchToolCall {
@@ -238,8 +238,8 @@ const getQueryFromToolArguments = (value: string | undefined): string | undefine
   }
 }
 
-export const logSearchWithoutQuery = (requestId: string | undefined, toolName: string): void => {
-  log.info(`request_id=${requestId ?? "unknown"} ${sanitizeTerminalString(toolName)} call has no query; returned to the client`)
+export const logSearchWithoutQuery = (requestId: string | undefined, toolName: string, returnedTo = "client"): void => {
+  log.info(`request_id=${requestId ?? "unknown"} ${sanitizeTerminalString(toolName)} call has no query; returned to the ${returnedTo}`)
 }
 
 /**
@@ -851,15 +851,20 @@ const toolSearchLimit = (tool: ClaudeTool): number => {
     : maxSearchesPerTurn
 }
 
-const createSkippedSearchExecution = (query: string, model: string, limit: number): WebSearchExecutionResult => ({
+const createSkippedSearchExecution = (
+  query: string,
+  model: string,
+  skipped: NonNullable<WebSearchExecutionResult["skipped"]>,
+  reason: string,
+): WebSearchExecutionResult => ({
   id: `msg_${randomUUID().replaceAll("-", "")}`,
   inputTokens: 0,
   model,
   outputTokens: 0,
   query,
   results: [],
-  text: `Not searched: this turn allows at most ${limit} web searches.`,
-  skipped: true,
+  text: `Not searched: ${reason}`,
+  skipped,
 })
 
 // A search call: its query and the declared search tool it called, whose max_uses it counts against.
@@ -871,7 +876,7 @@ export interface ClaudeWebSearchCall {
 /**
  * Runs the searches of one turn in parallel, in the order they were asked for. Each call counts
  * against the max_uses of the tool it called, and the turn against maxSearchesPerTurn; a call past
- * either limit is not run and comes back as a skipped result with no sources.
+ * either limit, or with an empty query, is not run and comes back as a skipped result with no sources.
  */
 export const runClaudeWebSearches = async (
   config: ProxyConfig,
@@ -882,6 +887,10 @@ export const runClaudeWebSearches = async (
   const runsPerTool = new Map<ClaudeTool, number>()
   let runsThisTurn = 0
   const plans = calls.map(({ query, tool }) => {
+    if (query === "") {
+      return { query, skippedAt: undefined }
+    }
+
     const toolLimit = toolSearchLimit(tool)
     const toolRuns = runsPerTool.get(tool) ?? 0
     if (toolRuns >= toolLimit || runsThisTurn >= maxSearchesPerTurn) {
@@ -894,8 +903,13 @@ export const runClaudeWebSearches = async (
   })
 
   return await Promise.all(plans.map(async ({ query, skippedAt }) => {
+    const model = getWebSearchBackendModel(config) ?? payload.model
+    if (query === "") {
+      return createSkippedSearchExecution(query, model, "invalid_input", "the call has no query.")
+    }
+
     if (skippedAt !== undefined) {
-      return createSkippedSearchExecution(query, getWebSearchBackendModel(config) ?? payload.model, skippedAt)
+      return createSkippedSearchExecution(query, model, "max_uses_exceeded", `this turn allows at most ${skippedAt} web searches.`)
     }
 
     return await createClaudeWebSearchExecution(config, payload, query, options)
@@ -905,7 +919,7 @@ export const runClaudeWebSearches = async (
 const buildSearchResultBlock = (
   toolUseId: string,
   results: Array<WebSearchResult>,
-  skipped = false,
+  skipped?: WebSearchExecutionResult["skipped"],
 ): ClaudeWebSearchResultBlock => ({
   type: "web_search_tool_result",
   tool_use_id: toolUseId,
@@ -920,7 +934,7 @@ const buildSearchResultBlock = (
       }))
     : {
         type: "web_search_tool_result_error",
-        error_code: skipped ? "max_uses_exceeded" : "unavailable",
+        error_code: skipped ?? "unavailable",
       },
 })
 

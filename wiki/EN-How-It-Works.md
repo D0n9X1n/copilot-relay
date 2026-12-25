@@ -174,7 +174,7 @@ or overload is explicitly incomplete.
 `copilot-relay replay <request-id|directory>` runs the current handler using only
 recorded transport and refresh results, without sockets, authentication, or token/
 config writes. A UUID searches both roots; duplicate IDs are refused. It replays
-Messages and count-tokens captures; Responses and unknown paths are inspection-only
-(`MALFORMED` in replay). A match means the local
+Messages, count-tokens and Responses captures; other paths are inspection-only
+(`UNSUPPORTED` in replay). A match means the local
 transformation still matches, not that Copilot will answer the same way now. See
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for limits and exit codes.

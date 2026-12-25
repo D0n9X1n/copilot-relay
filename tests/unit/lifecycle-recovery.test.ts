@@ -143,6 +143,15 @@ function inventory(t: TestContext, processes: FakeProcess[]) {
 
   commandOutput = async (file, args) => {
     commands.push({ file, args })
+    // No background job is installed.
+    if (file === "launchctl") {
+      throw Object.assign(new Error("no such job"), { code: 113 })
+    }
+
+    if (file === "systemctl" || args.join(" ").includes("Get-ScheduledTask")) {
+      return ""
+    }
+
     if (
       (file === "ps" && args.includes("-axo"))
       || (file === "powershell.exe" && args.join(" ").includes("Win32_Process | ForEach-Object"))
@@ -902,7 +911,8 @@ for (const command of ["status", "restart", "stop"] as const) {
         const joined = args.join(" ");
         let stdout;
         // There is no background job to remove.
-        if (file === "launchctl" || file === "systemctl" || joined.includes("Get-ScheduledTask")) stdout = "";
+        if (file === "launchctl") throw Object.assign(new Error("no job"), { code: 113 });
+        if (file === "systemctl" || joined.includes("Get-ScheduledTask")) stdout = "";
         else if (joined.includes("-axo") || joined.includes("ForEach-Object")) stdout = "900001 node /opt/copilot-relay/dist/main.js restart".replace("900001 ", "900001\\t");
         else if (joined.includes("command=") || joined.includes("CommandLine")) stdout = "node /opt/copilot-relay/dist/main.js restart";
         else if (joined.includes("lstart=") || joined.includes("CreationDate")) stdout = "Tue Sep 29 12:00:00 2026";

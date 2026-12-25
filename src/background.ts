@@ -5,11 +5,12 @@ import net from "node:net"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { getRelayBaseUrl } from "~/lib/address"
+import { readSelectionDocument } from "~/lib/app-config"
 import { readStoredGitHubToken, setupProxyAuth } from "~/lib/auth"
 import { BackgroundJobError, findOtherJobs, loadBackgroundJob, readBackgroundJob, readJobCommand, unloadBackgroundJob } from "~/lib/background-job"
-import { readProxyConfig } from "~/lib/config"
-import { stopExistingRelay } from "~/lib/lifecycle"
-import { log, setLogLevel } from "~/lib/log"
+import { readProxyConfig, type ProxyConfig } from "~/lib/config"
+import { findRelayOnPort, stopExistingRelay } from "~/lib/lifecycle"
+import { log } from "~/lib/log"
 import { getLogPath, homeRelative } from "~/lib/paths"
 import { printableCell } from "~/lib/terminal"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
@@ -26,18 +27,32 @@ const isPortFree = (host: string, port: number): Promise<boolean> =>
     server.listen(port, host, () => server.close(() => resolve(true)))
   })
 
-// The last error the relay logged since `since`, which is why it did not start.
+// The last error the relay logged since `since`, which is why it did not start. Only the end of the
+// log is read, because a day's log can be large.
 const readStartFailure = async (since: string): Promise<string | undefined> => {
-  const lines = (await fs.readFile(getLogPath(), "utf8").catch(() => "")).split("\n")
-  const line = lines.findLast((entry) => / error /.test(entry.slice(0, 40)) && entry.slice(0, since.length) >= since)
-  return line && printableCell(line.slice(line.indexOf(" error ") + 7)).slice(0, 300)
+  const file = await fs.open(getLogPath()).catch(() => undefined)
+  if (file === undefined) {
+    return undefined
+  }
+
+  try {
+    const { size } = await file.stat()
+    const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(64 * 1024), position: Math.max(0, size - 64 * 1024) })
+    const line = buffer.toString("utf8", 0, bytesRead).split("\n")
+      .findLast((entry) => entry >= since && entry.slice(since.length).startsWith(" error "))
+    return line && printableCell(line.slice(since.length + 7)).slice(0, 300)
+  } finally {
+    await file.close()
+  }
 }
 
-const waitUntilHealthy = async (baseUrl: string): Promise<boolean> => {
+// Healthy, and answered by a relay rather than by another program that took the port.
+const waitUntilHealthy = async (config: ProxyConfig): Promise<boolean> => {
+  const baseUrl = getRelayBaseUrl(config.host, config.port)
   const deadline = Date.now() + startTimeoutMs
   let wasRunning = false
   while (Date.now() < deadline) {
-    if ((await checkHealth(baseUrl)).result.ok) {
+    if ((await checkHealth(baseUrl)).result.ok && await findRelayOnPort(config)) {
       return true
     }
 
@@ -55,10 +70,8 @@ const waitUntilHealthy = async (baseUrl: string): Promise<boolean> => {
 
 const start = async (restart: boolean): Promise<void> => {
   const command = readJobCommand()
-  const appConfig = await readStartupConfig()
-  setLogLevel(appConfig.logLevel)
-  const config = readProxyConfig(appConfig)
-
+  // Everything that can refuse comes first and changes nothing.
+  const { config: savedConfig } = await readSelectionDocument()
   if (!restart) {
     if ((await readBackgroundJob())?.running) {
       log.info("The relay already runs in the background. After an upgrade, run: copilot-relay restart")
@@ -69,11 +82,21 @@ const start = async (restart: boolean): Promise<void> => {
     if (others.length > 0) {
       throw new BackgroundJobError(`Another job already mentions copilot-relay: ${others.map(printableCell).join(", ")}. Remove it first; it was left unchanged.`)
     }
+
+    if (!await isPortFree(savedConfig.host, savedConfig.port)) {
+      throw new BackgroundJobError(`Port ${savedConfig.port} is in use. If a relay runs in another terminal, run copilot-relay stop first.`)
+    }
   }
 
+  const appConfig = await readStartupConfig()
+  const config = readProxyConfig(appConfig)
   if (await readStoredGitHubToken() === undefined) {
     configureUpstreamDispatcher(appConfig.upstreamProxy)
     await setupProxyAuth(config)
+  }
+
+  if (appConfig.upstreamProxy === "env") {
+    log.info("upstreamProxy is env, but a background job does not see this terminal's proxy variables: set a URL in config.yaml")
   }
 
   await unloadBackgroundJob(false)
@@ -81,27 +104,17 @@ const start = async (restart: boolean): Promise<void> => {
     await stopExistingRelay(config)
   }
 
-  if (!await isPortFree(config.host, config.port)) {
-    throw new BackgroundJobError(`Port ${config.port} is in use. If a relay runs in another terminal, run copilot-relay stop first.`)
-  }
-
   const since = new Date().toISOString()
   await loadBackgroundJob(command)
   log.info("Starting the relay in the background; it checks Copilot first")
-
-  const baseUrl = getRelayBaseUrl(config.host, config.port)
-  if (!await waitUntilHealthy(baseUrl)) {
-    const reason = await readStartFailure(since)
+  if (!await waitUntilHealthy(config)) {
     await unloadBackgroundJob(true)
+    const reason = await readStartFailure(since)
     throw new BackgroundJobError(`The relay did not start, so the background job was removed. ${reason ? `Reason: ${reason}` : `See ${homeRelative(getLogPath())}`}`)
   }
 
-  log.info(`copilot-relay runs in the background on ${baseUrl}, starts at login and restarts after a crash`)
+  log.info(`copilot-relay runs in the background on ${getRelayBaseUrl(config.host, config.port)}, starts at login and restarts after a crash`)
   log.info("Check it with copilot-relay status; end it with copilot-relay stop")
-  if (appConfig.upstreamProxy === "env") {
-    log.info("upstreamProxy is env, but a background job does not see this terminal's proxy variables: set a URL in config.yaml")
-  }
-
   if (process.platform === "linux") {
     log.info("To keep it running while you are logged out: loginctl enable-linger")
   }

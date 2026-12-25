@@ -27,7 +27,7 @@ the log format is the way it is see [Internals](EN-Internals.md).
    copilot-relay logs
    ```
 
-   This prints the last ten lines of today's local log file and follows new appends until you press Ctrl+C. It resolves today's date once at startup, so restart it after local midnight to follow the next day's file. If you want to follow the file directly with your own flags, use `tail -f ~/.copilot-relay/logs/copilot-relay.$(date +%F).log` on macOS/Linux.
+   This prints the last ten lines of today's local log file and follows new lines, across local midnight, until you press Ctrl+C. Add `--errors` to see only failures.
 
 3. Check config:
 
@@ -285,7 +285,7 @@ Only three levels are valid:
 | --- | --- |
 | `error` | Startup, preflight, request, token refresh, and upstream failures, plus one entry for each refused request. |
 | `info` | Errors plus startup/preflight status, request IDs, model/effort summaries, upstream lifecycle, HTTP codes, and completion/refusal/cache metadata. |
-| `debug` | Info plus detailed timing/capture-path logs and raw observed-body capture for all admitted `/v1/*` POSTs, including successes; no routine full-payload log dumps. |
+| `debug` | Info plus successful `/healthz` and `/api/hello` probes, detailed timing/capture-path logs and raw observed-body capture for all admitted `/v1/*` POSTs, including successes; no routine full-payload log dumps. |
 
 Invalid values such as `warn`, `trace`, or `silent` stop startup. File logs
 follow the same `logLevel` filter as console logs.
@@ -398,9 +398,9 @@ copilot-relay replay /absolute/path/to/capture-directory
 Both forms are `copilot-relay replay <request-id|directory>`. A UUID searches local
 date directories under both `captures/` and `failures/`; duplicate IDs across roots
 or dates are ambiguous and refused. An explicit directory can be outside the
-default home. Replay accepts only `/v1/messages` and `/v1/messages/count_tokens`
-captures; `/v1/responses` and unknown paths are inspection-only and reported
-`MALFORMED` by the existing replay allowlist. Replay runs the **actual current
+default home. Replay accepts `/v1/messages`, `/v1/messages/count_tokens` and
+`/v1/responses` captures; other paths are inspection-only and reported
+`UNSUPPORTED`. Replay runs the **actual current
 in-process handler** using recorded ordered upstream/refresh transport, with no sockets, real authentication, token/config
 writes or new capture. It compares actual outgoing requests and final JSON/SSE,
 not just two saved files. Output is a heading, the verdict, and a table with each
@@ -416,6 +416,7 @@ Captures that relied on older alias/default routing may report `DIFF` with the s
 | `MATCH` | `0` | Current transformations and ordered operations agree with the recording. Not proof of live upstream health, answer correctness or cache efficiency. |
 | `DIFF` | `2` | Outgoing/downstream structure or transport sequence differs. Diff output contains paths and fixed reasons, **no payload text**. |
 | `INCOMPLETE` | `2` | Capture did not settle completely; no match is claimed. |
+| `UNSUPPORTED` | `1` | The request was sent to a route replay cannot run. The recorded files can still be read. |
 | `MISSING` / `MALFORMED` | `1` | Capture absent, ambiguous, unsafe, invalid or beyond replay limits. |
 
 Replay accepts at most **16 MiB metadata** and **256 MiB combined body bytes**.
@@ -437,11 +438,15 @@ grep -n "Copilot POST" ~/.copilot-relay/logs/copilot-relay.*.log
 grep -n "Failed to refresh Copilot token" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
-To follow one request end to end across a day boundary:
+To see only failures, or one request end to end across every retained day:
 
 ```sh
-grep -h "request_id=<id>" ~/.copilot-relay/logs/copilot-relay.*.log | sort
+copilot-relay logs --errors
+copilot-relay logs --request <id>
 ```
+
+The first follows today's log. The second accepts the full ID or at least its first
+8 characters; see [Commands](EN-Commands.md).
 
 ## What the entries look like
 
@@ -469,7 +474,9 @@ Compare `Upstream models available:` with `Preflight OK: probed default`: the fi
 
 ### HTTP requests
 
-Every local HTTP request gets a GUID `request_id`, logged on receipt:
+Every local HTTP request gets a GUID `request_id`, logged on receipt. A successful
+`GET /healthz` or `GET`/`HEAD /api/hello` is logged only at `debug`, so health checks
+do not hide real traffic; one that fails still logs its status summary at `info`.
 
 ```text
 info request_id=3b241101-e2bb-4255-8caf-4136c566a962 request received method=POST path=/v1/messages
@@ -825,7 +832,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 Check `requested_model` (what Claude Code sent) against `upstream_model` (what
-copilot-relay sent to Copilot). The exact ID must be in `models`; only case, surrounding whitespace and `[1m]` are normalized. Unselected or malformed models now return HTTP 400, not a different model. Responses uses `relay_model_not_allowed` (or `missing_model` for malformed input); Messages/count_tokens use `invalid_request_error`. Check background title/Explore/Haiku/subagent requests too: setup does not set `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, or `CLAUDE_CODE_SUBAGENT_MODEL`. Align client IDs or the allowlist. Denials make no upstream request and retain ordinary failure captures when enabled. See [Models](EN-Models.md).
+copilot-relay sent to Copilot). The exact ID must be in `models`; only case, surrounding whitespace and `[1m]` are normalized. Unselected or malformed models now return HTTP 400, not a different model. Responses uses `relay_model_not_allowed` (or `missing_model` for malformed input); Messages/count_tokens use `invalid_request_error`. Check background title/Explore/Haiku/subagent requests too: setup does not set `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, or `CLAUDE_CODE_SUBAGENT_MODEL`. Align client IDs or the allowlist. The `error` entry of a refused request ends in `requested_model="<name>"`, or has it before the error details for count_tokens. The name is quoted, stripped of control characters and cut to 100 characters; the reply does not repeat it. Find these with `copilot-relay logs --errors`. Denials make no upstream request and retain ordinary failure captures when enabled. See [Models](EN-Models.md).
 
 ## Wrong think effort used
 

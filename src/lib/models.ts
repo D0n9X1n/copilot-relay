@@ -2,6 +2,8 @@
 import type { CopilotModel } from "~/copilot/models"
 import { getRuntimeState, routingGeneration } from "~/lib/state"
 import { HTTPError } from "~/lib/error"
+import { scrubLogSecrets } from "~/lib/log"
+import { terminalText } from "~/lib/terminal"
 
 export const configurableReasoningEfforts = ["low", "medium", "high", "xhigh", "max"] as const
 export type ConfiguredReasoningEffort = typeof configurableReasoningEfforts[number]
@@ -192,6 +194,22 @@ export const staleDesktopMessage = "This desktop model route is no longer availa
 export const isRetiredDesktopRoute = (id: string): boolean => /^claude-(?:opus|sonnet|haiku)-relay$/i.test(id)
 
 export const modelNotAllowedMessage = "The requested model is not allowed. Use an exact ID from the configured models list."
+
+const maxLoggedNameLength = 100
+
+/**
+ * The model name a client asked for, as a field to end the log entry of its refusal; empty for any
+ * other error. The name is the client's own text, so it is quoted and made terminal-safe, and it is
+ * redacted before the cut: a cut secret would no longer be recognized by the logger.
+ */
+export const refusedModelField = (error: unknown, requested: unknown): string => {
+  if (!(error instanceof HTTPError) || error.message !== modelNotAllowedMessage || typeof requested !== "string") {
+    return ""
+  }
+
+  const name = [...scrubLogSecrets(terminalText(requested))].slice(0, maxLoggedNameLength).join("")
+  return ` requested_model=${JSON.stringify(name)}`
+}
 
 // Client admission is selected-only. Normalization changes spelling, never model identity.
 export const matchModelId = (model: unknown, catalog: Catalog | undefined): string | undefined => {

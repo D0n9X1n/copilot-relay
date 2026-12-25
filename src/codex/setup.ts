@@ -463,6 +463,7 @@ export const planCodexSetup = async (input: CodexSetupInput, askCodex = readInst
     { snapshot: config, content: next, ownerOnly: true },
   ], {
     ...(overrides.length && { status: "overridden" as const, summary: "Your active Codex profile uses different settings.", action: "Check the model and provider in your active Codex profile." }),
+    ...(!overrides.length && installed.problem && { action: `Restart Codex to load the models. ${installed.problem}, so they use the relay's own entries.` }),
     ...(details.length && { detail: details.join(" ") }),
   })
 }

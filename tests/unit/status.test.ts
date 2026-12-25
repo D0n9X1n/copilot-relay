@@ -26,6 +26,10 @@ const fakeExecFile = () => {
 Object.defineProperty(fakeExecFile, promisify.custom, {
   value: async (file: string, args: string[]) => {
     discoveryCalls.push({ file, args })
+    if (file === "launchctl") {
+      throw Object.assign(new Error("no such job"), { code: 113 })
+    }
+
     return { stdout: "", stderr: "" }
   },
 })
@@ -1249,7 +1253,7 @@ test.after(async () => {
   const isJobQuery = ({ file, args }: typeof discoveryCalls[number]) =>
     file === "launchctl" || file === "systemctl" || args.join(" ").includes("Get-ScheduledTask")
   const portLookups = discoveryCalls.filter((call) => !isJobQuery(call))
-  assert.ok(discoveryCalls.filter(isJobQuery).every(({ args }) => /^(list|--user show|-NoProfile)/.test(args.join(" "))))
+  assert.ok(discoveryCalls.filter(isJobQuery).every(({ args }) => /^(print|--user show|-NoProfile)/.test(args.join(" "))))
 
   // Each port lookup asked about 4199 only and never scanned every process.
   assert.equal(portLookups.length, 13)

@@ -12,7 +12,11 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
+import { homeRelative } from "~/lib/paths"
+
 export const jobName = "copilot-relay-background"
+// Marks a file as this command's own. One without it was written by the user and is never touched.
+const marker = "Written by copilot-relay start --background"
 
 /** What the operating system says about the job; undefined when there is none. */
 export interface JobState {
@@ -82,28 +86,36 @@ export const readJobCommand = (script = process.argv[1] ?? ""): JobCommand => {
     throw new BackgroundJobError("The background job needs an installed copilot-relay: npm install -g copilot-relay")
   }
 
-  return { node: stableNode(), entry: script.includes("fnm_multishells") ? realpathSync(script) : script }
-}
+  const command = { node: stableNode(), entry: script.includes("fnm_multishells") ? realpathSync(script) : script }
+  if (/[\r\n]/.test(command.node + command.entry)) {
+    throw new BackgroundJobError("The background job cannot run a program whose path has a line break.")
+  }
 
-const decodeWaitStatus = (status: number): string =>
-  (status & 0x7F) === 0 ? `exit ${status >> 8}` : `signal ${status & 0x7F}`
+  return command
+}
 
 interface Platform {
   /** The file that defines the job; a scheduled task has none. */
   file?: () => string
   content: (command: JobCommand) => string
+  /** The programs a job file names, as real paths. */
+  programs?: (content: string) => Array<string>
   load: (content: string) => Promise<void>
   /** Stops the job's process and forgets the job until it is loaded again. */
   unload: () => Promise<void>
+  /** Throws when the system cannot be asked, since "no job" would then be a guess. */
   read: () => Promise<JobState | undefined>
   /** Other jobs that mention copilot-relay. The user wrote them, so they are named, never changed. */
   others: () => Promise<Array<string>>
 }
 
+const unreadable = (reason: string): BackgroundJobError =>
+  new BackgroundJobError(`Could not ask the system about the background job (${reason.trim().split("\n")[0] || "no answer"}).`)
+
 const filesMentioningRelay = async (directory: string, extension: string): Promise<Array<string>> => {
   const names = await fs.readdir(directory).catch(() => [])
   const found = await Promise.all(names
-    .filter((name) => name.endsWith(extension) && !name.startsWith(jobName))
+    .filter((name) => name.endsWith(extension) && name !== `${jobName}${extension}`)
     .map(async (name) => {
       const file = path.join(directory, name)
       return (await fs.readFile(file, "utf8").catch(() => "")).includes("copilot-relay") ? [file] : []
@@ -117,6 +129,7 @@ const launchd: Platform = {
   // the default process type macOS slows the relay down on a busy machine. Output goes nowhere:
   // launchd never rotates it, and the relay keeps its own log.
   content: ({ node, entry }) => `<?xml version="1.0" encoding="UTF-8"?>
+<!-- ${marker} -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -130,6 +143,8 @@ const launchd: Platform = {
 </dict>
 </plist>
 `,
+  programs: (content) => [.../<array>(.*)<\/array>/.exec(content)?.[1]?.matchAll(/<string>(\/[^<]*)<\/string>/g) ?? []]
+    .map((match) => match[1]!.replace(/&#(\d+);/g, (_entity, code: string) => String.fromCharCode(Number(code)))),
   async load() {
     const domain = `gui/${process.getuid!()}`
     // Clears a "disabled" mark left by launchctl or System Settings; harmless without one.
@@ -140,15 +155,20 @@ const launchd: Platform = {
     await run("launchctl", ["bootout", `gui/${process.getuid!()}/${jobName}`])
   },
   async read() {
-    const { code, stdout } = await run("launchctl", ["list", jobName])
-    if (code !== 0 || !stdout.includes(jobName)) {
+    const { code, stdout, stderr } = await run("launchctl", ["print", `gui/${process.getuid!()}/${jobName}`])
+    // 113 is "could not find service"; 125 is a user who is not logged in, so nothing runs.
+    if (code === 113 || code === 125) {
       return undefined
     }
 
-    const status = /"LastExitStatus" = (\d+);/.exec(stdout)?.[1]
-    const running = /"PID" = \d+;/.test(stdout)
-    // A first run that has not ended also reports 0.
-    return { running, ...(status !== undefined && !(running && status === "0") && { lastExit: decodeWaitStatus(Number(status)) }) }
+    if (code !== 0) {
+      throw unreadable(stderr)
+    }
+
+    const exit = /^\tlast exit code = (\d+)/m.exec(stdout)?.[1]
+    const signal = /^\tlast terminating signal = .*?(\d+)$/m.exec(stdout)?.[1]
+    const lastExit = signal === undefined ? exit && `exit ${exit}` : `signal ${signal}`
+    return { running: /^\tpid = \d+$/m.test(stdout), ...(lastExit && { lastExit }) }
   },
   others: () => filesMentioningRelay(home("Library", "LaunchAgents"), ".plist"),
 }
@@ -164,7 +184,8 @@ const systemctl = (...args: Array<string>): [string, Array<string>] => ["systemc
 
 const systemd: Platform = {
   file: () => path.join(unitDirectory(), `${jobName}.service`),
-  content: ({ node, entry }) => `[Unit]
+  content: ({ node, entry }) => `# ${marker}
+[Unit]
 Description=copilot-relay
 StartLimitIntervalSec=0
 
@@ -176,6 +197,8 @@ RestartSec=60
 [Install]
 WantedBy=default.target
 `,
+  programs: (content) => [.../^ExecStart=(.*)$/m.exec(content)?.[1]?.matchAll(/"((?:[^"\\]|\\.)*)"/g) ?? []]
+    .map((match) => match[1]!.replace(/\\(.)/g, "$1").replaceAll("%%", "%").replaceAll("$$", "$")),
   async load() {
     await must("start the background job", ...systemctl("daemon-reload"))
     await must("start the background job", ...systemctl("enable", "--now", jobName))
@@ -184,7 +207,12 @@ WantedBy=default.target
     await run(...systemctl("disable", "--now", jobName))
   },
   async read() {
-    const { stdout } = await run(...systemctl("show", jobName, "-p", "LoadState,ActiveState,UnitFileState,ExecMainCode,ExecMainStatus,NRestarts"))
+    const { code, stdout, stderr } = await run(...systemctl("show", jobName, "-p", "LoadState,ActiveState,UnitFileState,ExecMainCode,ExecMainStatus"))
+    // Without systemd, or without a session for this user, there is no job unless its file says so.
+    if (code !== 0 && existsSync(systemd.file!())) {
+      throw unreadable(stderr)
+    }
+
     const value = (name: string) => new RegExp(`^${name}=(.*)$`, "m").exec(stdout)?.[1] ?? ""
     if (value("LoadState") !== "loaded" || (value("UnitFileState") !== "enabled" && value("ActiveState") === "inactive")) {
       return undefined
@@ -242,13 +270,18 @@ const taskScheduler: Platform = {
   },
   async unload() {
     await run("schtasks.exe", ["/End", "/TN", jobName])
-    await run("schtasks.exe", ["/Delete", "/TN", jobName, "/F"])
+    await must("remove the background job", "schtasks.exe", ["/Delete", "/TN", jobName, "/F"])
   },
   async read() {
-    const { stdout } = await powershell(`Get-ScheduledTask -TaskName '${jobName}' -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.State }`)
+    // Listing every task and filtering tells "no such task" from a query that failed.
+    const { code, stdout, stderr } = await powershell(`$ErrorActionPreference = 'Stop'; Get-ScheduledTask | Where-Object TaskName -eq '${jobName}' | ForEach-Object { [int]$_.State }`)
+    if (code !== 0) {
+      throw unreadable(stderr)
+    }
+
     const state = stdout.trim()
     // Task state 4 is Running.
-    return /^\d+$/.test(state) ? { running: state === "4" } : undefined
+    return state === "" ? undefined : { running: state === "4" }
   },
   async others() {
     const { stdout } = await powershell(`Get-ScheduledTask | Where-Object { $_.TaskName -ne '${jobName}' -and ($_.Actions | Where-Object { "$($_.Execute) $($_.Arguments)" -like '*copilot-relay*' }) } | ForEach-Object { $_.TaskPath + $_.TaskName }`)
@@ -264,26 +297,52 @@ const platform = (): Platform => {
   return process.platform === "win32" ? taskScheduler : systemd
 }
 
+/** The text of the job's file, or undefined when there is none. A file that is not ours throws. */
+const readJobFile = async (file: string): Promise<string | undefined> => {
+  const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") {
+      return undefined
+    }
+
+    throw error
+  })
+  if (stat === undefined) {
+    return undefined
+  }
+
+  const text = stat.isFile() ? await fs.readFile(file, "utf8") : ""
+  if (!text.includes(marker)) {
+    throw new BackgroundJobError(`${homeRelative(file)} was not written by copilot-relay, so it was left unchanged. Remove or rename it first.`)
+  }
+
+  return text
+}
+
 export const readBackgroundJob = (): Promise<JobState | undefined> => platform().read()
 
 export const findOtherJobs = (): Promise<Array<string>> => platform().others()
 
 /**
  * Writes and starts the job. An unchanged file is not written: macOS tells the user of each write.
- * A job that does not start leaves no file, or the system would try it at the next login.
+ * When the job does not start its file goes too, or the system would try it at the next login. It
+ * stays when the system does have the job, which another copilot-relay then loaded meanwhile.
  */
 export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
-  const { content, file, load } = platform()
+  const { content, file, load, read } = platform()
   const text = content(command)
-  if (file !== undefined && await fs.readFile(file(), "utf8").catch(() => undefined) !== text) {
-    await fs.mkdir(path.dirname(file()), { recursive: true })
-    await fs.writeFile(file(), text)
+  const target = file?.()
+  if (target !== undefined && await readJobFile(target) !== text) {
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, text)
   }
 
   try {
     await load(text)
   } catch (error) {
-    await unloadBackgroundJob(true)
+    if (target !== undefined && await read().catch(() => undefined) === undefined) {
+      await fs.rm(target, { force: true })
+    }
+
     throw error
   }
 }
@@ -294,8 +353,9 @@ export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
  */
 export const unloadBackgroundJob = async (forget: boolean): Promise<boolean> => {
   const { file, read, unload } = platform()
-  const existed = await read() !== undefined || (file !== undefined && existsSync(file()))
-  if (!existed) {
+  const target = file?.()
+  const written = target !== undefined && await readJobFile(target) !== undefined
+  if (await read() === undefined && !written) {
     return false
   }
 
@@ -308,21 +368,16 @@ export const unloadBackgroundJob = async (forget: boolean): Promise<boolean> => 
     await sleep(250)
   }
 
-  if (forget && file !== undefined) {
-    await fs.rm(file(), { force: true })
+  if (forget && target !== undefined) {
+    await fs.rm(target, { force: true })
   }
 
   return true
 }
 
-/** The path the installed job runs when it no longer exists, for example after a Node upgrade. */
-export const findMissingJobPath = async (): Promise<string | undefined> => {
-  const { file, content } = platform()
-  const text = file === undefined ? undefined : await fs.readFile(file(), "utf8").catch(() => undefined)
-  if (text === undefined || text === content(readJobCommand())) {
-    return undefined
-  }
-
-  const paths = [...text.matchAll(/<string>(\/[^<]+)<\/string>|"(\/(?:[^"\\]|\\.)+)"/g)].map((match) => match[1] ?? match[2]!)
-  return paths.find((candidate) => !existsSync(candidate))
+/** A program the installed job runs that no longer exists, for example after a Node upgrade. */
+export const findMissingProgram = async (): Promise<string | undefined> => {
+  const { file, programs } = platform()
+  const text = file === undefined ? undefined : await readJobFile(file()).catch(() => undefined)
+  return text && programs?.(text).find((program) => !existsSync(program))
 }
