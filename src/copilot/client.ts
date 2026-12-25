@@ -17,7 +17,8 @@ const apiVersion = "2025-04-01"
 // Copilot may have received a request in full and still not answered it, and it bills what it
 // received. So a request it may have received is sent at most twice.
 const maxDeliverableSends = 2
-// A request that never arrived whole can be sent again safely, up to this many sends in all.
+// A request that never arrived whole can be sent again safely, up to this many failed sends in all.
+// The one resend after a token refresh comes on top: Copilot refused that request without running it.
 const maxSends = 5
 export const copilotRequestTimeoutMs = 180_000
 // Connection resets to Copilot come in bursts: a send less than a second after one failed about

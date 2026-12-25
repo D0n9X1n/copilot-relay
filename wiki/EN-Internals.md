@@ -696,10 +696,11 @@ drops them within 50 seconds can.
 
 **What may be sent again.** Copilot bills what it receives, so `fetchCopilot` sends a request
 Copilot may have received at most twice (`maxDeliverableSends`). A request that cannot have
-arrived whole may be sent five times in all (`maxSends`). `wasNotDelivered` decides: no
+arrived whole may be sent five times in all (`maxSends`). `connectionFailureDelivery` in `src/lib/connection-failure.ts` decides: no
 connection was opened, or the server reported a TLS record it could not decrypt. TLS records are
 read in order and nothing follows the request on its connection, so that record is a missing part
-of the request.
+of the request. A capture records the decision per call as `delivery`, so a replay retries the
+same way.
 
 ### Prompt over the input limit
 

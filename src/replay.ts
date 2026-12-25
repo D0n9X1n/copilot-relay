@@ -228,7 +228,7 @@ const validateManifest = (value: unknown): CaptureManifest => {
 
     requireValid(
       exchange.delivery === undefined
-      || exchange.error !== undefined && ["undelivered", "unknown"].includes(String(exchange.delivery)),
+      || exchange.error !== undefined && (exchange.delivery === "undelivered" || exchange.delivery === "unknown"),
     )
 
     orders.push(exchange.order)

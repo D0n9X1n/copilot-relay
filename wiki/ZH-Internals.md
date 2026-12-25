@@ -583,8 +583,9 @@ FIN 或 RST，因此不会复用 Copilot 已关闭的连接。如果 relay 与 C
 
 **哪些请求可以重发。** Copilot 对收到的请求计费，所以 `fetchCopilot` 对 Copilot 可能已收到的请求最多发送
 两次（`maxDeliverableSends`）。不可能完整到达的请求总共可发送五次（`maxSends`）。判断由
-`wasNotDelivered` 完成：连接没有建立，或服务器报告有一条 TLS 记录无法解密。TLS 记录按顺序读取，
+`src/lib/connection-failure.ts` 中的 `connectionFailureDelivery` 完成：连接没有建立，或服务器报告有一条 TLS 记录无法解密。TLS 记录按顺序读取，
 而且请求之后连接上没有其他数据，所以这条记录就是请求缺失的一部分。
+捕获会为每次调用把该判断记录为 `delivery`，因此重放时的重试方式相同。
 
 ### Prompt 超出输入上限
 

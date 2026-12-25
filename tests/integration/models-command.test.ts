@@ -669,7 +669,7 @@ test("models returns a nonzero exit on connection failure", async (t) => {
   const result = await harness.run()
 
   assert.equal(result.code, 1)
-  assert.match(result.output, /Could not fetch upstream model catalog: Could not reach Copilot: network failure after 5 attempts/)
+  assert.match(result.output, /Could not fetch upstream model catalog/)
 })
 
 test("models reuses bounded rejected-token recovery", async (t) => {

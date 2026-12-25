@@ -414,12 +414,25 @@ test("a server that reads the whole request and hangs up gets it twice, not more
   const address = server.address()
   assert(address && typeof address === "object")
 
-  const body = JSON.stringify({ text: "x".repeat(200_000) })
-  await assert.rejects(
-    fetchCopilot({ ...provider, baseUrl: `http://127.0.0.1:${address.port}` }, "/chat/completions", { method: "POST", body }),
-    CopilotUnreachableError,
-  )
-  assert.deepEqual(bodies, [body, body])
+  // Each send either finds no server or reaches this one, which takes the request and hangs up.
+  for (const refusals of [[], [0], [1], [0, 2], [1, 2], [0, 1, 3]]) {
+    bodies.length = 0
+    let sends = 0
+    const body = JSON.stringify({ text: "x".repeat(200_000) })
+    await assert.rejects(withRecordedTransport({
+      fetch: async (request) => {
+        if (refusals.includes(sends++)) {
+          throw failure("ECONNREFUSED", "connect")
+        }
+
+        return await fetch(`http://127.0.0.1:${address.port}`, { method: "POST", body: request.body })
+      },
+      refresh: async () => {},
+    }, () => fetchCopilot(provider, "/chat/completions", { method: "POST", body })), CopilotUnreachableError)
+
+    assert.deepEqual(bodies, [body, body], `refused sends: ${refusals.join()}`)
+    assert.equal(sends, refusals.length + 2)
+  }
 })
 
 test("the log counts each kind of failure against its own limit", async (t) => {
