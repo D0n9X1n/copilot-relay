@@ -5,7 +5,6 @@ export default defineConfig({
   format: ["esm"],
   target: "es2022",
   platform: "node",
-  sourcemap: true,
   clean: true,
   removeNodeProtocol: false,
   // tsdown bundles an imported package that is not in `dependencies`. gpt-tokenizer is a dev

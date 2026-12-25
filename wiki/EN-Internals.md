@@ -971,7 +971,6 @@ in by hot reload loads its tokenizer on first use.
 bundles the five encodings `src/lib/tokenizer.ts` imports into `dist/`. Encoding
 tables are separate files, read only when their tokenizer loads.
 `tsdown.config.ts` copies the package's MIT license to `dist/gpt-tokenizer-LICENSE`.
-The npm package leaves out the source maps of the encoding files.
 
 `src/lib/tokenizer.ts` assigns **4096 advisory tokens per image** before any
 text encoder call. It never tokenizes base64/URL text, decodes an image or fetches

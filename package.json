@@ -28,7 +28,6 @@
   "files": [
     "config.default.yaml",
     "dist",
-    "!dist/*k_*.js.map",
     "vendor"
   ],
   "publishConfig": {

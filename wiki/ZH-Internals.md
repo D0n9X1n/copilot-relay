@@ -801,7 +801,6 @@ Preflight 之后、开始监听之前，`start` 会加载回退用的 `o200k_bas
 `gpt-tokenizer` 是开发依赖，因此安装时不会下载它。构建把 `src/lib/tokenizer.ts` 导入的
 五种编码打包进 `dist/`。编码表是独立文件，只在加载对应 tokenizer 时读取。
 `tsdown.config.ts` 把该包的 MIT 许可证复制到 `dist/gpt-tokenizer-LICENSE`。
-npm 包不包含编码文件的 source map。
 
 `src/lib/tokenizer.ts` 在任何文本编码调用之前，为**每张图片分配 4096 个估算 token**。
 不会把 base64/URL 文本送入 tokenizer，不解码图片，也不拉取 URL。文本继续使用所选
