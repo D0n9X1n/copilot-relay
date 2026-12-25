@@ -34,12 +34,13 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one 
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
 gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
-python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # read the notes first
+gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body   # read the notes first; this creates nothing
+git log --first-parent --oneline <previous-tag>.."$sha"   # every line must be a pull request in those notes
 gh issue list --state open && gh pr list --state open   # both must be empty
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
 
-Release notes list one line per merged pull request — its title and `#N` — plus any commit pushed directly to `main`, so the PR title is what readers see. Write it for them.
+GitHub generates the release notes: one line per merged pull request, with its title, author and link, so the PR title is what readers see. Write it for them. The notes do not list a commit pushed directly to `main`; the `git log` step above finds one. `<previous-tag>` is the previous stable tag for a stable release, and the previous tag of any kind for a prerelease.
 
 **Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you previewed and checked; never tag an implicit `HEAD` that another merge may have moved.
 
@@ -128,7 +129,7 @@ Write for the next human reader. Brace every `if`/`else`/`for`/`while`/`do` body
 
 The test cannot check judgment: blank lines between logical steps, names that say what a value is or does, and comments that state how the code works and why rather than restate the next line. The full rule table, the closest ESLint rules and the reasons are under "Code style" in `wiki/EN-Development.md` and `wiki/ZH-Development.md`.
 
-**Code states how it works, never its history.** Comments, test names and strings say what the code does, how it works and the facts it depends on. They never cite an issue or PR number (such as "See #34") or tell how a bug was found; the code-style test fails on an issue or PR number, except in the release scripts' test fixtures, which hold real ones as data. That history belongs in commit messages, PR descriptions and the wiki; a reader must not need the issue tracker to understand the code.
+**Code states how it works, never its history.** Comments, test names and strings say what the code does, how it works and the facts it depends on. They never cite an issue or PR number (such as "See #34") or tell how a bug was found; the code-style test fails on an issue or PR number. That history belongs in commit messages, PR descriptions and the wiki; a reader must not need the issue tracker to understand the code.
 
 Keep formatting-only commits apart from renames and logic changes, so a reviewer can confirm the formatting commit compiles to the same program.
 
