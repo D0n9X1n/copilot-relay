@@ -149,6 +149,34 @@ test("the last ten lines of a large file are whole, even when every entry has th
   assert.ok(`${lines.slice(-10).join("\n")}\n`.startsWith(command.printed()))
 })
 
+test("entries added while the log is first read are all printed", async (t) => {
+  const logPath = await writeLog(["first"])
+  const added = Array.from({ length: 15 }, (_, index) => `added-${index}`)
+  const probe = await fs.open(logPath)
+  const read = t.mock.method(Object.getPrototypeOf(probe), "read", async function (this: unknown, ...args: Array<unknown>) {
+    read.mock.restore()
+    await fs.appendFile(logPath, `${added.join("\n")}\n`)
+    return Reflect.apply((probe as unknown as { read: (...values: Array<unknown>) => unknown }).read, this, args)
+  })
+  await probe.close()
+
+  const command = run(t)
+  await command.until("added-14\n")
+  await command.stop()
+  assert.equal(command.printed(), `${["first", ...added].join("\n")}\n`)
+})
+
+test("--request refuses a linked logs directory that holds no log", async (t) => {
+  const outside = path.join(tempHome, "empty-logs")
+  await fs.mkdir(outside, { recursive: true })
+  await fs.mkdir(paths.appDir, { recursive: true })
+  await fs.symlink(outside, paths.logsDir, "junction")
+
+  const command = run(t, { request: firstId })
+  assert.equal(await command.settled(), 1)
+  assert.match(command.messages.join(), /^Refusing to read logs through an unsafe directory: ~/)
+})
+
 test("following moves to the next local day's file after the last entries of the old one", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: beforeMidnight })
   const oldLog = await writeLog(["evening"])
