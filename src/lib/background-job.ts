@@ -32,7 +32,6 @@ export interface JobState {
 export class BackgroundJobError extends Error {}
 
 interface JobCommand {
-  /** The Node that runs the relay, through a link that has the relay's name. */
   node: string
   /** The installed `copilot-relay` script. */
   entry: string
@@ -106,24 +105,37 @@ const removeProgram = async (): Promise<void> => {
   await fs.rmdir(path.dirname(programPath())).catch(() => {})
 }
 
-const linkProgram = async (node: string): Promise<void> => {
+/** The program for the job: Node under the relay's name, or Node itself where that cannot run. */
+const linkProgram = async (node: string): Promise<string> => {
   const program = programPath()
-  await removeProgram()
-  await fs.mkdir(path.dirname(program), { recursive: true })
-  if (process.platform !== "win32") {
-    // Follows a Node upgrade, because it points at the path that stays valid.
-    await fs.symlink(node, program)
-    return
+  try {
+    await removeProgram()
+    await fs.mkdir(path.dirname(program), { recursive: true })
+    if (process.platform !== "win32") {
+      // Follows a Node upgrade, because it points at the path that stays valid.
+      await fs.symlink(node, program)
+      return program
+    }
+
+    // A symlink needs a special right on Windows, and a hard link the right to change Node's file.
+    await fs.link(node, program).catch(() => fs.copyFile(node, program))
+    // A managed computer can allow only programs outside the user's folder.
+    if ((await run(program, ["--version"])).code === 0) {
+      return program
+    }
+
+    await removeProgram()
+  } catch {
+    // The name is a convenience and must not keep the relay from starting.
   }
 
-  // A symlink needs a special right on Windows, and a hard link the right to change Node's file.
-  await fs.link(node, program).catch(() => fs.copyFile(node, program))
+  return node
 }
 
 interface Platform {
   /** The file that defines the job; a scheduled task has none. */
   file?: () => string
-  content: (entry: string) => string
+  content: (command: JobCommand) => string
   /** The programs a job file names, as real paths. */
   programs?: (content: string) => Array<string>
   load: (content: string) => Promise<void>
@@ -154,14 +166,14 @@ const launchd: Platform = {
   // SuccessfulExit is the only KeepAlive condition, because launchd restarts when any one holds. At
   // the default process type macOS slows the relay down on a busy machine. Output goes nowhere:
   // launchd never rotates it, and the relay keeps its own log.
-  content: (entry) => `<?xml version="1.0" encoding="UTF-8"?>
+  content: ({ node, entry }) => `<?xml version="1.0" encoding="UTF-8"?>
 <!-- ${marker} -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${jobName}</string>
   <key>ProgramArguments</key>
-  <array><string>${xml(programPath())}</string><string>${xml(entry)}</string><string>start</string></array>
+  <array><string>${xml(node)}</string><string>${xml(entry)}</string><string>start</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>60</integer>
@@ -210,13 +222,13 @@ const systemctl = (...args: Array<string>): [string, Array<string>] => ["systemc
 
 const systemd: Platform = {
   file: () => path.join(unitDirectory(), `${jobName}.service`),
-  content: (entry) => `# ${marker}
+  content: ({ node, entry }) => `# ${marker}
 [Unit]
 Description=copilot-relay
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=${unitWord(programPath())} ${unitWord(entry)} start
+ExecStart=${unitWord(node)} ${unitWord(entry)} start
 Restart=on-failure
 RestartSec=60
 
@@ -260,7 +272,7 @@ const taskScheduler: Platform = {
   // it runs. A logon trigger would add nothing but a possible need for administrator rights.
   // By default a task ends after 72 hours and on battery. conhost --headless gives Node a console
   // without a window; closing a visible one would end the relay.
-  content: (entry) => `<?xml version="1.0" encoding="UTF-16"?>
+  content: ({ node, entry }) => `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers><TimeTrigger>
     <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
@@ -279,7 +291,7 @@ const taskScheduler: Platform = {
   </Settings>
   <Actions Context="Author"><Exec>
     <Command>conhost.exe</Command>
-    <Arguments>${xml(`--headless "${programPath()}" "${entry}" start`)}</Arguments>
+    <Arguments>${xml(`--headless "${node}" "${entry}" start`)}</Arguments>
   </Exec></Actions>
 </Task>
 `,
@@ -359,15 +371,16 @@ export const findOtherJobs = (): Promise<Array<string>> => platform().others()
  */
 export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
   const { content, file, load, read } = platform()
-  const text = content(command.entry)
   const target = file?.()
-  if (target !== undefined && await readJobFile(target) !== text) {
+  // Read first: a file the user wrote is refused before anything changes.
+  const written = target === undefined ? undefined : await readJobFile(target)
+  const text = content({ ...command, node: await linkProgram(command.node) })
+  if (target !== undefined && written !== text) {
     await fs.mkdir(path.dirname(target), { recursive: true })
     await fs.writeFile(target, text)
   }
 
   try {
-    await linkProgram(command.node)
     await load(text)
   } catch (error) {
     if (await read().catch(() => undefined) === undefined) {

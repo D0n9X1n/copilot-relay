@@ -89,6 +89,11 @@ const fakeManager = (onLoad: () => void = () => {}) => {
   }
 
   answer = (file, args) => {
+    // The job's renamed Node, tried once on Windows.
+    if (args[0] === "--version") {
+      return {}
+    }
+
     const command = `${file} ${args.filter((arg) => arg !== "--user")[0]}`
     switch (command) {
       case "launchctl enable":
@@ -219,6 +224,29 @@ test("Windows copies Node when it may not be linked", async (t) => {
   })
   await loadBackgroundJob({ ...command, node })
   assert.equal(await fs.readFile(program("copilot-relay.exe"), "utf8"), "node")
+  await unloadBackgroundJob(true)
+})
+
+test("a computer that blocks the renamed program runs Node itself", async (t) => {
+  onPlatform(t, "win32")
+  fakeManager()
+  const respond = answer
+  let task = ""
+  answer = (file, args) => {
+    if (args[0] === "--version") {
+      return { code: 1, stderr: "This program is blocked by group policy." }
+    }
+
+    if (args[0] === "/Create") {
+      task = readFileSync(args[args.indexOf("/XML") + 1]!, "utf16le")
+    }
+
+    return respond(file, args)
+  }
+
+  await loadBackgroundJob(command)
+  assert.ok(task.includes(`<Arguments>--headless &#34;${process.execPath}&#34; `), task)
+  await assert.rejects(fs.stat(program("copilot-relay.exe")), { code: "ENOENT" })
   await unloadBackgroundJob(true)
 })
 

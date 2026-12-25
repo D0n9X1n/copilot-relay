@@ -40,7 +40,9 @@ copilot-relay start --background
 | Linux | `ps`、`top`、`htop` | |
 | Windows | 任务管理器的**详细信息**和 `tasklist`，名称为 `copilot-relay.exe` | 任务管理器的**进程**页显示 Node 自己的描述 "Node.js JavaScript Runtime" |
 
-为此，任务通过 `~/.copilot-relay/background` 中的链接运行 Node。在 Windows 上，它可能是一份约 100 MB 的 Node 副本；
+如果你的电脑禁止运行用户目录中的程序，中继会以 `node` 的名称运行。
+
+任务通过 `~/.copilot-relay/background` 中的链接运行 Node。在 Windows 上，它可能是一份约 100 MB 的 Node 副本；
 在那里升级 Node 后请运行 `copilot-relay restart`，否则任务继续使用旧的 Node。`copilot-relay stop` 会删除它。
 
 ## 注意事项
