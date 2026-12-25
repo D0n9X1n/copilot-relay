@@ -19,7 +19,7 @@ import { runtimeState } from "~/lib/state"
 import { createServer } from "~/server"
 import { copilotEndpoints, selectCopilotEndpoint } from "~/copilot/endpoint"
 
-export interface ModelProbeOptions {
+interface ModelProbeOptions {
   maxTokens: number
   timeoutMs: number
   totalTimeoutMs: number

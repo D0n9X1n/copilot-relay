@@ -1806,13 +1806,9 @@ marks the final cap. These limits do not truncate the separate raw capture.
 The active file is `copilot-relay.<local-date>.log`, resolved for each entry when
 it is logged, so it rotates at local midnight with no timer.
 
-Retention ages files by the **filename date**, falling back to mtime for undated
-files. The filename is preferred because mtime is rewritten by backups, `cp`, and
-editors touching a file — any of which would silently extend or shorten the
-window.
-
-Before rotation existed, retention aged one never-rotated file by mtime, every
-append refreshed that mtime, and it was never once eligible for deletion.
+Retention ages files by the **filename date**. mtime is not used: backups, `cp`
+and editors rewrite it, which would silently extend or shorten the window. A file
+without a valid date in its name is not a relay log, so it is left alone.
 
 Local date, not UTC: `logRetentionDays` is a human "how many days" setting, and a
 UTC stamp would roll the file over in the middle of the local afternoon for

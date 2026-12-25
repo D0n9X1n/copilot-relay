@@ -31,7 +31,7 @@ export interface CopilotModel {
   multiplier?: number
 }
 
-export interface ModelPrice {
+interface ModelPrice {
   input: number
   output: number
   cache?: number

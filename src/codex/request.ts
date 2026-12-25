@@ -15,7 +15,7 @@ import { isRelaySearchItem, isRelayThinking } from "./thinking"
 
 export type CodexPayload = Record<string, unknown> & { model: string; input: unknown }
 
-export interface PreparedCodexRequest {
+interface PreparedCodexRequest {
   payload: CodexPayload
   // Names of the fields removed because Copilot rejects them, for the request log.
   removed: Array<string>
@@ -27,7 +27,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
 // An error in the shape the OpenAI Responses API uses, which is the shape Codex parses.
-export const codexRequestError = (message: string, code: string, status = 400): HTTPError =>
+const codexRequestError = (message: string, code: string, status = 400): HTTPError =>
   new HTTPError(
     message,
     Response.json({ error: { message, type: "invalid_request_error", code } }, { status }),
@@ -53,7 +53,7 @@ export const parseCodexPayload = (text: string): CodexPayload => {
   return body as CodexPayload
 }
 
-export interface CodexRoute {
+interface CodexRoute {
   model: string
   // responses: Copilot /responses, forwarded. messages: Copilot /v1/messages, translated.
   api: "responses" | "messages"

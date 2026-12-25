@@ -15,13 +15,13 @@ type ClaudeTurn = { role: "user" | "assistant"; content: Array<ClaudeBlock> }
 
 // What a Claude tool name stands for in Codex: a function tool, possibly inside a namespace, or a
 // freeform custom tool such as apply_patch.
-export interface CodexToolTarget {
+interface CodexToolTarget {
   kind: "function" | "custom"
   name: string
   namespace?: string
 }
 
-export interface ClaudeRequestForCodex {
+interface ClaudeRequestForCodex {
   payload: ClaudeMessagesPayload
   tools: CodexToolNames
   // Input item and tool types Claude has no equivalent for, for the request log.

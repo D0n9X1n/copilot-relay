@@ -31,7 +31,7 @@ export interface JobState {
 /** A job that cannot be written, loaded or removed. The message is for the user and is complete. */
 export class BackgroundJobError extends Error {}
 
-export interface JobCommand {
+interface JobCommand {
   node: string
   /** The installed `copilot-relay` script. */
   entry: string

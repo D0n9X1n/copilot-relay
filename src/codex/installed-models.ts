@@ -12,7 +12,7 @@ const maxOutputBytes = 16 * 1024 * 1024
 
 type JsonRecord = Record<string, unknown>
 
-export interface InstalledCodexModels {
+interface InstalledCodexModels {
   // Codex's own entries by slug; empty when there is a problem.
   entries: Map<string, JsonRecord>
   // Why Codex gave no usable list, as the start of a sentence for the user.

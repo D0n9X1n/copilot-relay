@@ -25,7 +25,7 @@ export interface SetupOutcome extends FileOutcome {
   target: SetupTarget
 }
 
-export interface SetupContext {
+interface SetupContext {
   appConfig: AppConfig
   baseUrl: string
   catalog: CopilotModelCatalog | undefined

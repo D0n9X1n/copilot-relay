@@ -61,7 +61,7 @@ export interface ClaudeToolUseBlock {
   input: Record<string, unknown>
 }
 
-export interface ClaudeServerToolUseBlock {
+interface ClaudeServerToolUseBlock {
   type: "server_tool_use"
   id: string
   name: "web_search"
@@ -121,7 +121,7 @@ export interface ClaudeAssistantMessage {
 
 // A mid-conversation tool change. A tool_definition carries a whole tool and needs no entry in
 // tools[]; a tool_reference names a tool already declared there.
-export interface ClaudeToolChangeBlock {
+interface ClaudeToolChangeBlock {
   type: "tool_addition" | "tool_removal"
   tool:
     | { type: "tool_definition"; definition: ClaudeTool }
@@ -173,7 +173,7 @@ export interface ClaudeResponse {
   }
 }
 
-export interface ClaudeMessageStartEvent {
+interface ClaudeMessageStartEvent {
   type: "message_start"
   message: Omit<
     ClaudeResponse,
@@ -185,7 +185,7 @@ export interface ClaudeMessageStartEvent {
   }
 }
 
-export interface ClaudeContentBlockStartEvent {
+interface ClaudeContentBlockStartEvent {
   type: "content_block_start"
   index: number
   content_block:
@@ -200,7 +200,7 @@ export interface ClaudeContentBlockStartEvent {
     | { type: "thinking"; thinking: string }
 }
 
-export interface ClaudeContentBlockDeltaEvent {
+interface ClaudeContentBlockDeltaEvent {
   type: "content_block_delta"
   index: number
   delta:
@@ -210,12 +210,12 @@ export interface ClaudeContentBlockDeltaEvent {
     | { type: "signature_delta"; signature: string }
 }
 
-export interface ClaudeContentBlockStopEvent {
+interface ClaudeContentBlockStopEvent {
   type: "content_block_stop"
   index: number
 }
 
-export interface ClaudeMessageDeltaEvent {
+interface ClaudeMessageDeltaEvent {
   type: "message_delta"
   delta: {
     stop_reason?: ClaudeResponse["stop_reason"]
@@ -229,15 +229,15 @@ export interface ClaudeMessageDeltaEvent {
   }
 }
 
-export interface ClaudeMessageStopEvent {
+interface ClaudeMessageStopEvent {
   type: "message_stop"
 }
 
-export interface ClaudePingEvent {
+interface ClaudePingEvent {
   type: "ping"
 }
 
-export interface ClaudeErrorEvent {
+interface ClaudeErrorEvent {
   type: "error"
   error: {
     type: string
