@@ -886,19 +886,20 @@ test("every WebSearch call in a decision is returned, in order", () => {
 
 test("a WebSearch call without a query is not a search the relay runs", () => {
   const mapper = createClaudeToolNameMapper(clientTools)
-  const callsFor = (args: string) => getClaudeWebSearchToolCallsFromChatResponse({
+  const callsFor = (args: string | undefined) => getClaudeWebSearchToolCallsFromChatResponse({
     choices: [{
       finish_reason: "tool_calls",
       message: { tool_calls: [{ id: "a", type: "function", function: { name: mapper.toOpenAI("WebSearch"), arguments: args } }] },
     }],
   } as never, mapper, createWebSearchResolver(clientTools))
 
-  for (const args of ["", " ", "{}", "{\"query\":\" \"}", "{\"query\":3}"]) {
+  for (const args of [undefined, "", " ", "null", "[]", "{}", "{\"query\":\" \"}", "{\"query\":3}"]) {
     assert.deepEqual(callsFor(args), [], args)
   }
 
   assert.deepEqual(callsFor("{\"query\":\" tokio \"}").map((call) => call.query), ["tokio"])
   assert.deepEqual(callsFor("tokio runtime").map((call) => call.query), ["tokio runtime"])
+  assert.deepEqual(callsFor("\"tokio runtime\"").map((call) => call.query), ["tokio runtime"])
 })
 
 test("searches past the per-turn limit are reported, not run", async () => {

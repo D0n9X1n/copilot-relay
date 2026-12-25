@@ -223,18 +223,19 @@ const getRequestedQuery = (payload: ClaudeMessagesPayload): string => {
 export const readSearchQuery = (input: unknown): string | undefined =>
   (isRecord(input) && typeof input.query === "string" && input.query.trim()) || undefined
 
-const getQueryFromToolArguments = (value: string): string | undefined => {
-  const trimmed = value.trim()
-  try {
-    const parsed = JSON.parse(trimmed) as unknown
-    if (isRecord(parsed)) {
-      return readSearchQuery(parsed)
-    }
-  } catch {
-    // Arguments that are not JSON are the query itself.
+// Arguments that are not a JSON object can still be the query itself, as plain text or a JSON string.
+const getQueryFromToolArguments = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    return undefined
   }
 
-  return trimmed || undefined
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    return readSearchQuery(typeof parsed === "string" ? { query: parsed } : parsed)
+  } catch {
+    return trimmed
+  }
 }
 
 export const logSearchWithoutQuery = (requestId: string | undefined, toolName: string): void => {

@@ -2880,14 +2880,14 @@ for (const [model, stream] of [["claude-opus-4.8", false], ["claude-opus-4.8", t
   })
 }
 
-for (const stream of [false, true]) {
-  test(`a translated search call without a query goes back to the client (stream=${stream})`, async () => {
+for (const { stream, args } of [{ stream: false, args: "{}" }, { stream: false, args: undefined }, { stream: true, args: "{}" }]) {
+  test(`a translated search call without a query goes back to the client (stream=${stream}, arguments=${args})`, async () => {
     const paths: Array<string> = []
     const server = createHttpServer(async (request, response) => {
       const body = await readJsonBody(request) as Record<string, any>
       paths.push(request.url ?? "/")
       const calls = [
-        { index: 0, id: "call_search", type: "function", function: { name: "WebSearch", arguments: "{}" } },
+        { index: 0, id: "call_search", type: "function", function: { name: "WebSearch", ...(args !== undefined && { arguments: args }) } },
         { index: 1, id: "call_client", type: "function", function: { name: "Read", arguments: "{\"file_path\":\"/fixture\"}" } },
       ]
       const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
