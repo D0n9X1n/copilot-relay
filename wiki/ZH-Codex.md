@@ -54,19 +54,22 @@ supports_websockets = false
 
 非 Claude ID 需要目录公布 `/responses`，Claude ID 则需要原生 `/v1/messages`。setup 会说明被排除的模型；若没有兼容项，不创建空目录。修改 `models` 后请重新应用 setup；重启中继不会更新选择器。
 
-- Codex 自带的模型（例如 `gpt-6-astra`）保留 Codex 自己的条目：它调校过的指令、`apply_patch`
+setup 用 `codex debug models --bundled` 向已安装的 [OpenAI Codex](https://github.com/openai/codex) 询问它自带的模型列表，所以条目与你的 Codex 版本一致。
+
+- 该列表中的模型（例如 `gpt-6-astra`）保留 Codex 自己的条目：它调校过的指令、`apply_patch`
   工具和推理等级。
 - 其他模型（例如 `claude-opus-5.5`）使用中继生成的条目：Codex 的 `apply_patch` 工具和 shell、
-  Copilot 列出的推理等级，以及 Codex 用于任何未知模型的指令。
+  Copilot 列出的推理等级，以及中继自己的简短指令。
+
+如果 `PATH` 中没有 `codex`、版本太旧不支持该命令、超过 10 秒没有完成，或输出的列表无法读取，所有模型都使用
+中继生成的条目。setup 仍然可用，`copilot-relay setup codex-cli --details` 会显示原因。只安装
+Codex app 时，`PATH` 中可能没有 `codex`。安装或更新 Codex 后，请重新运行 setup 以刷新条目。
 
 每个模型的上下文窗口都取自 Copilot 的模型目录，所以 1M 上下文的模型按 1M 使用，而不是 Codex
 常用的 272k。`context_window` 是 Codex 工作所用、并在其 90% 处压缩对话的窗口，取 Copilot 接受的、
 仍能留出一次完整回复空间的最大输入：`min(输入上限, 总窗口 - 输出上限)`，例如 GPT-6 Astra 为
 922k，Claude Opus 5.5 为 872k；一次完整回复就能占满总窗口时，取整个输入上限。`max_context_window` 是 Copilot 的输入上限，只限制你在
-`config.toml` 中设置的 `model_context_window`。目录不可用时 setup 无法验证兼容项，不修改配置。兼容模型仅缺少容量数据时保留随包条目的窗口；无随包条目则不设窗口。
-
-这两者都来自从 `openai/codex` 的 `rust-v0.164.0` 复制的文件，遵循其 Apache-2.0 许可证，
-位于包中的 `vendor/codex/`。
+`config.toml` 中设置的 `model_context_window`。目录不可用时 setup 无法验证兼容项，不修改配置。兼容模型仅缺少容量数据时保留 Codex 自己条目中的窗口；中继生成的条目则不设窗口。
 
 中继处理每种模型的方式（只接受准确的已选 ID；大小写、首尾空白和 `[1m]` 只规范拼写，不改变身份）。这会有意移除隐式别名与默认重映射。请修改客户端请求或所选列表；setup 不会悄悄修正后台模型请求。Responses 错误格式为 `{error:{message,type:"invalid_request_error",code}}`，在 SSE 开始前也一样。
 

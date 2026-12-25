@@ -215,7 +215,7 @@ copilot-relay setup codex-cli --force   # Codex 尚未运行过也配置
 | --- | --- |
 | Claude Code CLI | `$CLAUDE_CONFIG_DIR/settings.json`（默认 `~/.claude/settings.json`）：中继连接与 `modelPicker`，可用 ID 使用目录标签。 |
 | Claude Desktop | `manual: Ready to import` 表示私有网关导入文件已准备好，不代表桌面版已加载。请按[桌面版操作步骤](ZH-Models.md)导入；setup 不修改应用的私有配置。 |
-| Codex CLI/app | 共用 `$CODEX_HOME/config.toml`（默认 `~/.codex`）及 `~/.copilot-relay/codex-models.json`，为两个目标只写一次。见 [Codex](ZH-Codex.md)。 |
+| Codex CLI/app | 共用 `$CODEX_HOME/config.toml`（默认 `~/.codex`）及 `~/.copilot-relay/codex-models.json`，为两个目标只写一次。还会运行 `codex debug models --bundled` 读取 Codex 自带的模型列表。见 [Codex](ZH-Codex.md)。 |
 | Copilot CLI/app | CLI 提供方设置不等于 app 设置。已配置的 BYOK app 提供方通过 `GET /v1/models` 发现所选列表；如未配置，在应用内添加。见 [Copilot app 与 CLI](ZH-Copilot-App.md)。 |
 
 逐个核对结果：`applied` 表示已写入设置；`unchanged` 表示原本就匹配；`manual` 表示需要按指引到客户端操作；`overridden` 表示有更高优先级的设置；`skipped` 表示未应用（检查是否检测到客户端配置目录，以及是否有兼容端点）；`failed` 表示无法安全完成。选择 **Save and apply** 后，请按结果中的下一步操作，查看该客户端对应的 Wiki 链接。用 `--details` 查看文件路径、具体覆盖项、未纳入的模型 ID 或部分写入信息，检查文件后再重试。两个 Codex 目标的路径和结果一致时合并显示。见[客户端操作说明](ZH-Models.md)。不会替换无关提供方。核对设置文件不等于测试正在运行的选择器。

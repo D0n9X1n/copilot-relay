@@ -30,6 +30,7 @@ src/
     messages.ts               Claude 模型的 Responses <-> Claude Messages 翻译
     item-ids.ts               流式 GPT 回答中每个输出项使用同一个 id
     catalog.ts                Codex 读取的暴露模型目录（model_catalog_json）
+    installed-models.ts       运行已安装的 Codex，读取它自带的模型条目
     setup.ts                  显式配置时写目录文件并修改 config.toml
     thinking.ts               reasoning 项 encrypted_content 中携带的 Claude 思考
 
@@ -766,8 +767,14 @@ Claude 的上限。返回时，usage 把 Claude 的缓存读取和写入计入 `
 因为 Copilot 的 Messages 端点不接受 schema。反方向上，`prepareCodexPayload` 会从 GPT 请求中
 移除中继写入的 Claude 思考（`isRelayThinking`，`src/codex/thinking.ts`）。
 
-**Codex 配置。** 仅显式配置客户端时才调用 `planCodexSetup`（`src/codex/setup.ts`）。`buildCodexCatalog`（`src/codex/catalog.ts`）按选择顺序把目录显示名与上游 ID 写入 `~/.copilot-relay/codex-models.json`，排除没有经目录确认的兼容路由的模型。自带模型保留 `vendor/codex/models.json` 中的原条目，其他模型围绕
-`vendor/codex/prompt.md` 生成。Codex 0.164 把 `model_catalog_json` 文件当作完整列表
+**Codex 配置。** 仅显式配置客户端时才调用 `planCodexSetup`（`src/codex/setup.ts`）。`buildCodexCatalog`（`src/codex/catalog.ts`）按选择顺序把目录显示名与上游 ID 写入 `~/.copilot-relay/codex-models.json`，排除没有经目录确认的兼容路由的模型。已安装的 Codex 自带的模型保留
+Codex 自己的条目；其他模型使用 `generatedEntry`，并带上中继自己的指令，因为 Codex 0.164 会拒绝含有
+无指令条目的目录。`readInstalledCodexModels`（`src/codex/installed-models.ts`）在规划阶段运行
+`codex debug models --bundled` 读取这些条目：不经过 shell，最多 10 秒、16 MiB 输出。Codex 每次启动都会在
+`CODEX_HOME` 下写入辅助文件并加载其中的 `.env`，所以它在一个空的临时 `CODEX_HOME` 中运行，结束后删除。
+Node 无法在 Windows 上运行 npm 的 `codex.cmd`，所以 `findWindowsCodex` 取 `PATH` 中第一个 `codex.exe` 或
+`codex.cmd`；若是 `codex.cmd`，则用中继的 Node 运行它所指的 `codex.js`。任何失败都会让所有模型使用生成的条目，并在结果的
+`detail` 中写一行原因。Codex 0.164 把 `model_catalog_json` 文件当作完整列表
 （`StaticModelsManager`）；这是文件契约，不是 GUI 实测结果。随后 `editCodexConfig` 设置顶层的
 `model_provider`、`model_catalog_json` 和 `model`（第一项兼容 ID），再重写由中继管理的
 `[model_providers.copilot-relay]` 表。它逐行编辑，所以注释和排版保持不变：表头和键按带引号的

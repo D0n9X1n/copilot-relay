@@ -33,6 +33,7 @@ src/
     messages.ts               Responses <-> Claude Messages translation for Claude models
     item-ids.ts               one id per output item in a streamed GPT reply
     catalog.ts                the exposed-model catalog Codex reads (model_catalog_json)
+    installed-models.ts       the installed Codex's own model entries, read by running it
     setup.ts                  explicit setup: catalog file and config.toml edits
     thinking.ts               Claude thinking carried in a reasoning item's encrypted_content
 
@@ -926,8 +927,17 @@ sent as a system instruction, since Copilot's Messages endpoint takes no schema.
 Going the other way, `prepareCodexPayload` removes the relay's Claude thinking from
 a GPT request (`isRelayThinking`, `src/codex/thinking.ts`).
 
-**Codex setup.** Only explicit client setup runs `planCodexSetup` (`src/codex/setup.ts`). `buildCodexCatalog` (`src/codex/catalog.ts`) generates `~/.copilot-relay/codex-models.json` with catalog labels and plain IDs in selected order, excluding models without a verified route. Shipped models keep their own entry from the
-vendored `vendor/codex/models.json`, any other built around `vendor/codex/prompt.md`.
+**Codex setup.** Only explicit client setup runs `planCodexSetup` (`src/codex/setup.ts`). `buildCodexCatalog` (`src/codex/catalog.ts`) generates `~/.copilot-relay/codex-models.json` with catalog labels and plain IDs in selected order, excluding models without a verified route. A model the installed Codex ships keeps
+Codex's own entry; any other gets `generatedEntry`, with the relay's own instructions,
+because Codex 0.164 rejects a catalog with an entry that has none.
+`readInstalledCodexModels` (`src/codex/installed-models.ts`) reads those entries during
+planning by running `codex debug models --bundled` without a shell, for at most 10 seconds
+and 16 MiB of output. Codex writes helper files under `CODEX_HOME` and loads its `.env`
+on every start, so it runs in an empty temporary `CODEX_HOME`, removed afterwards. Node
+cannot run npm's `codex.cmd` on Windows, so `findWindowsCodex` takes the first
+`codex.exe` or `codex.cmd` on `PATH`; for a `codex.cmd`, the relay's Node runs the
+`codex.js` it names.
+Any failure means generated entries for every model and one line in the outcome's `detail`.
 Codex 0.164 treats a `model_catalog_json` file as its whole list
 (`StaticModelsManager`); that is the catalog contract, not GUI verification. `editCodexConfig` then
 sets `model_provider`, `model_catalog_json` and `model` (the first eligible ID), and rewrites the relay-owned `[model_providers.copilot-relay]` table. It edits

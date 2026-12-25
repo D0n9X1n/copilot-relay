@@ -56,11 +56,19 @@ Alternatively, write these keys yourself. Without `model_catalog_json`, Codex sh
 
 A non-Claude ID needs advertised `/responses`; a Claude ID needs native `/v1/messages`. Setup explains excluded models and does not create an empty catalog when none qualify. After changing `models`, reapply setup; a relay restart does not update the picker.
 
-- A model Codex ships itself, such as `gpt-6-astra`, keeps Codex's own entry: its
+Setup asks the installed [OpenAI Codex](https://github.com/openai/codex) for its own model list with `codex debug models --bundled`, so entries match your Codex version.
+
+- A model in that list, such as `gpt-6-astra`, keeps Codex's own entry: its
   tuned instructions, `apply_patch` tool and reasoning levels.
 - Any other model, such as `claude-opus-5.5`, gets an entry the relay builds: Codex's
-  `apply_patch` tool and shell, the reasoning levels Copilot lists, and the
-  instructions Codex uses for any model it does not know.
+  `apply_patch` tool and shell, the reasoning levels Copilot lists, and the relay's
+  own short instructions.
+
+If `codex` is not on `PATH`, is too old for the command, takes over 10 seconds or prints
+a list the relay cannot read, every model gets a relay-built entry. Setup still works,
+and `copilot-relay setup codex-cli --details` shows the reason. The Codex app alone may
+not put `codex` on `PATH`. After you install or update Codex, run setup again to
+refresh the entries.
 
 Every model's context window comes from Copilot's catalog, so a 1M-context model is
 used as one rather than at Codex's usual 272k. `context_window`, the window Codex
@@ -69,10 +77,7 @@ room for a full reply: `min(input limit, total window - output limit)`, for exam
 922k for GPT-6 Astra and 872k for Claude Opus 5.5, or the whole input limit when a
 full reply may fill the total window. `max_context_window` is
 Copilot's input limit; it only bounds a `model_context_window` you set in
-`config.toml`. If the catalog is unavailable, setup cannot verify eligible models and makes no changes. Missing limit metadata for an otherwise eligible model leaves the bundled window in place, or none if the model has no bundled entry.
-
-Both come from files copied from `openai/codex` at `rust-v0.164.0`, under its
-Apache-2.0 license, in the package's `vendor/codex/`.
+`config.toml`. If the catalog is unavailable, setup cannot verify eligible models and makes no changes. Missing limit metadata for an otherwise eligible model leaves the window in Codex's own entry in place, or none in a relay-built entry.
 
 How the relay serves each model (exact selected IDs only; case, surrounding whitespace and `[1m]` normalize spelling, not identity). This intentionally removes implicit aliases and default remapping. Update client requests or the selected list; setup does not silently fix background model requests. The Responses error envelope is `{error:{message,type:"invalid_request_error",code}}`, including before SSE opens.
 

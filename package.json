@@ -27,8 +27,7 @@
   },
   "files": [
     "config.default.yaml",
-    "dist",
-    "vendor"
+    "dist"
   ],
   "publishConfig": {
     "access": "public"
