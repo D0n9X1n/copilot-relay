@@ -914,12 +914,12 @@ defines, and a frame that needs no change is passed on byte for byte.
 
 **Claude models.** `toClaudeRequest` and `toCodexEvents` (`src/codex/messages.ts`)
 translate a Codex request for a `claude-*` model into a native Messages request,
-sent through `createNativeMessages`, and Claude's stream back into Responses events.
+sent through `streamNativeMessages`, and Claude's stream back into Responses events.
 `instructions` and leading developer messages become `system`; a later developer
 message becomes user text in place, keeping the history order and the cache prefix.
 Function and namespace tools keep their schema under names `CodexToolNames` makes
 Claude-safe and maps back; a `custom` tool (`apply_patch`) gets one string `input`
-with its grammar in the description; hosted tools are dropped. A reasoning item's
+with its grammar in the description; hosted tools other than `web_search` are dropped. A reasoning item's
 `encrypted_content` carries the signed Claude thinking block under a relay prefix
 (`decodeThinking`), so Claude gets it back unchanged on the next turn; reasoning from
 another model is dropped. Effort is clamped to Claude's levels and sent as adaptive
@@ -928,13 +928,28 @@ conversation and the user turn before it: four, Claude's limit. On the way back,
 usage folds Claude's cache read and creation into `input_tokens`. Codex runs a call
 as soon as its item is done, so from the first tool call on, blocks are held in
 order until Claude stops: released with their calls when it stops with `tool_use`,
-without them otherwise. While blocks are held, a `response.in_progress` event every
-30 seconds keeps Codex's 300-second SSE idle timeout from ending the turn. `max_tokens` and `refusal` become
+without them otherwise. While a call is held or a search runs, `streamNativeMessages`
+yields a `ping` after 30 quiet seconds, which becomes a `response.in_progress` event and
+keeps Codex's 300-second SSE idle timeout from ending the turn. `max_tokens` and `refusal` become
 `response.incomplete`; a broken stream, or one that stops with a block still open,
 becomes `response.failed`. A `json_schema` `text.format` (`--output-schema`) is
 sent as a system instruction, since Copilot's Messages endpoint takes no schema.
-Going the other way, `prepareCodexPayload` removes the relay's Claude thinking from
-a GPT request (`isRelayThinking`, `src/codex/thinking.ts`).
+Going the other way, `prepareCodexPayload` removes the relay's Claude thinking and search
+items from a GPT request (`isRelayThinking`, `isRelaySearchItem`, `src/codex/thinking.ts`).
+
+**Claude web search in Codex.** `toClaudeRequest` turns the hosted `web_search` into the
+`web_search_20250305` tool, so `handleNativeMessages` runs the searches as it does for
+Claude Code (see "Native WebSearch history"). `streamNativeMessages` gives its events to
+`toCodexEvents`, which returns one `web_search_call` per result. Codex 0.164 replays that
+item without sources, and clears `encrypted_content` on every item except reasoning for a
+provider that is not OpenAI. So all search blocks of a reply also travel in one reasoning
+item (`encodeSearches`), and `normalizeNativeHistory` restores the same Claude turns from
+it. The next request therefore starts with the messages of the follow-up pass.
+`client: "codex"` changes four things in `handleNativeMessages`: a call without a query
+becomes a failed search with `invalid_input`; Claude gets a follow-up pass even when every
+search failed; a search after the results goes to the client instead of failing the
+request; and usage is that of the last pass, because Codex compacts by the reported input
+tokens. Each pass keeps its own tokens in the relay log.
 
 **Codex setup.** Only explicit client setup runs `planCodexSetup` (`src/codex/setup.ts`). `buildCodexCatalog` (`src/codex/catalog.ts`) generates `~/.copilot-relay/codex-models.json` with catalog labels and plain IDs in selected order, excluding models without a verified route. A model the installed Codex ships keeps
 Codex's own entry; any other gets `generatedEntry`, with the relay's own instructions,
@@ -1082,7 +1097,7 @@ search name that no tool declares still runs with the first declared search tool
 same resolver drives the streaming decision, call extraction, the translated final pass and the
 native checks.
 
-A search call without a query never runs. Every route returns it to the client as an ordinary
+A search call without a query never runs. Every Claude Code route returns it to the client as an ordinary
 `tool_use`, next to the turn's other calls, so the client reports the bad input and the model can
 correct it.
 
@@ -1094,7 +1109,7 @@ tools back without a final pass keeps its sources; the native route keeps them i
 the result blocks it restores. Each call gets
 its own marker, its result blocks follow the decision in call order, and
 `normalizeNativeHistory` restores every marker into one `tool_result` turn. A search
-requested again after the results fails rather than looping. Text/thinking can stream before a decision; tool
+requested again after the results fails rather than looping, except for Codex. Text/thinking can stream before a decision; tool
 blocks are held until the relay knows whether it must execute a server search.
 
 The decision's signed blocks and original provider tool ID/name are preserved in

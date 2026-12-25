@@ -102,11 +102,27 @@ Copilot 只在 Messages 和 Chat Completions 上提供 Claude，所以对 `claud
 Responses 请求翻译成原生 Claude Messages 请求，再把 Claude 的流翻译回 Responses 事件：
 
 - `instructions` 和开头的 developer 消息成为系统提示。函数工具保留其 schema；`apply_patch`
-  成为只有一个字符串输入的工具，其语法写在描述中。`web_search` 等托管工具会被丢弃。
+  成为只有一个字符串输入的工具，其语法写在描述中。`web_search` 以外的托管工具会被丢弃。
 - 文本、思考和工具调用分别以 message、reasoning 以及 `function_call` 或 `custom_tool_call`
   项返回。Claude 带签名的思考放在 reasoning 项的 `encrypted_content` 中，所以下一轮会把它发回。
 - Codex 发送的 effort 会限制到 Claude 的等级内，并以 adaptive thinking 发送。
 - prompt 缓存断点放在 Claude Code 放置的位置，所以后续轮次会从缓存读取前面的内容。
+
+### 网页搜索
+
+Codex 的 `web_search` 对 Claude 模型的工作方式与 Claude Code 中相同：Claude 请求搜索，中继通过
+Copilot 用一个 GPT 模型执行，Claude 再根据结果回答。Codex 把每次搜索显示为一个网页搜索步骤，后续
+轮次仍能看到来源。
+
+- 搜索模型是 `webSearchBackend`，未设置时是第一个支持 `/responses` 的已选模型；见
+  [配置说明](ZH-Configuration.md)。两者都没有时，每次搜索都会失败。
+- 一次回复最多执行 5 次搜索，每次都是单独的 Copilot 请求。失败、超出上限或没有查询词的搜索会作为
+  失败结果交回 Claude，Claude 仍会回答。
+- Claude 拿到结果后再次搜索时，Codex 会用 `unsupported call: web_search` 回答该调用，Claude 从那里
+  继续。
+- Codex 的 `web_search = "cached"` 和 `"live"` 执行同样的搜索。它的位置和上下文大小设置不会使用。
+- `web_search = "disabled"` 时没有该工具；请求带有 `allowed_domains` 或 `tool_choice: "required"`
+  时，中继的搜索无法遵守，所以也会去掉该工具。
 
 ## 共同行为
 
@@ -144,7 +160,6 @@ GPT 请求常被记录为 `body=cancelled`，同时带有 `response_status=compl
 
 ## 限制
 
-- 通过 Codex 使用 Claude 模型时没有托管的网页搜索。
 - Claude 模型的 `--output-schema` 作为指令发给 Claude，不会强制执行；脚本依赖它时请检查回复。
 - 只支持 HTTP 和 SSE：没有 WebSocket，也没有 `/responses/compact`。Codex 会用普通请求
   自行压缩长对话。

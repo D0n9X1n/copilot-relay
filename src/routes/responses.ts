@@ -22,7 +22,7 @@ import {
   toPromptTooLongError,
 } from "~/copilot/client"
 import { getCachedCopilotModel } from "~/copilot/models"
-import { createNativeMessages, nativeEvents } from "~/copilot/native"
+import { streamNativeMessages } from "~/copilot/native"
 import type { ProxyEnv } from "~/lib/config"
 import { HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
@@ -172,14 +172,14 @@ responsesRoutes.post("/responses", async (c) => {
         log.info(sanitizeTerminalString(`request_id=${requestId} Codex items Claude has no equivalent for, dropped: ${request.dropped.join(",")}`))
       }
 
-      const upstream = await createNativeMessages(config, request.payload, {
+      const upstream = await streamNativeMessages(config, request.payload, {
         requestId,
         initiator,
         signal,
         client: "codex",
         requestedModel: payload.model,
       })
-      const events = toCodexEvents(nativeEvents(upstream), payload.model, request.tools)
+      const events = toCodexEvents(upstream, payload.model, request.tools)
 
       if (!stream) {
         const final = await collectCodexResponse(events)
