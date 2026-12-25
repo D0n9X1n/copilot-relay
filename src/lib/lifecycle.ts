@@ -105,14 +105,18 @@ const commandArgs = (command: string): Array<string> => {
   return tokens.map((token) => token.replace(/^(["'])(.*)\1$/, "$2").replaceAll("\\", "/"))
 }
 
+/** What ps, top and Activity Monitor show for a running relay instead of node. */
+export const relayProcessTitle = "copilot-relay"
+
 type CommandProof = "relay" | "nonrelay" | "unknown"
 
 const isDaemonCommand = (value: string | undefined) => value === "start" || value === "restart"
 
 // The Node script argument of `node [--import tsx] <entry> start|restart`, or
-// undefined for any other argv shape.
+// undefined for any other argv shape. The background job runs Node through a link
+// named copilot-relay.
 const nodeDaemonEntry = (args: Array<string>): string | undefined => {
-  if (!/^node(?:\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
+  if (!/^(?:node|copilot-relay)(?:\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
     return undefined
   }
 
@@ -142,9 +146,15 @@ const resolveEntry = (entry: string, cwd: string | undefined): string | undefine
 }
 
 export const isRelayStartProcess = (command: string, cwd?: string): boolean => {
+  // The title a running relay gives its process, which replaces the command line. It has no
+  // directory, and every other copilot-relay command is seen with its program and arguments.
+  if (command.trim() === relayProcessTitle) {
+    return true
+  }
+
   const args = commandArgs(command)
-  if (/^copilot-relay(?:\.cmd|\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
-    return isDaemonCommand(args[1])
+  if (/^copilot-relay(?:\.cmd|\.exe)?$/i.test(posix.basename(args[0] ?? "")) && isDaemonCommand(args[1])) {
+    return true
   }
 
   const entry = nodeDaemonEntry(args)

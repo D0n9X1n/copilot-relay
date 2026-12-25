@@ -164,7 +164,8 @@ const fakeManager = (onLoad: () => void = () => {}) => {
   return job
 }
 
-const command = { node: "/opt/no de/bin/node", entry: "/opt/a&b/100%$x/copilot-relay" }
+const command = { node: process.execPath, entry: "/opt/a&b/100%$x/copilot-relay" }
+const program = (name = "copilot-relay") => path.join(home, ".copilot-relay", "bin", name)
 const jobFiles = {
   darwin: path.join(home, "Library", "LaunchAgents", `${jobName}.plist`),
   linux: path.join(home, ".config", "systemd", "user", `${jobName}.service`),
@@ -191,13 +192,44 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
   })
 }
 
+for (const platform of ["darwin", "linux", "win32"] as const) {
+  test(`the ${platform} job runs Node under the relay's name, and forgetting it removes that program`, async (t) => {
+    onPlatform(t, platform)
+    fakeManager()
+    const file = program(platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
+    await loadBackgroundJob(command)
+    if (platform === "win32") {
+      assert.equal((await fs.stat(file)).size, (await fs.stat(process.execPath)).size)
+    } else {
+      assert.equal(await fs.readlink(file), process.execPath)
+    }
+
+    await unloadBackgroundJob(true)
+    await assert.rejects(fs.lstat(file), { code: "ENOENT" })
+  })
+}
+
+test("Windows copies Node when it may not be linked", async (t) => {
+  onPlatform(t, "win32")
+  fakeManager()
+  const node = path.join(home, "protected-node.exe")
+  await fs.writeFile(node, "node")
+  t.mock.method(fs, "link", async () => {
+    throw Object.assign(new Error("denied"), { code: "EPERM" })
+  })
+  await loadBackgroundJob({ ...command, node })
+  assert.equal(await fs.readFile(program("copilot-relay.exe"), "utf8"), "node")
+  await unloadBackgroundJob(true)
+})
+
 test("the LaunchAgent restarts only after a failed exit and is not slowed down by macOS", async (t) => {
   onPlatform(t, "darwin")
   fakeManager()
   await loadBackgroundJob(command)
   const plist = await fs.readFile(jobFiles.darwin, "utf8")
 
-  assert.match(plist, /<array><string>\/opt\/no de\/bin\/node<\/string><string>\/opt\/a&#38;b\/100%\$x\/copilot-relay<\/string><string>start<\/string><\/array>/)
+  assert.ok(plist.includes(`<array><string>${program()}</string>`))
+  assert.match(plist, /<string>\/opt\/a&#38;b\/100%\$x\/copilot-relay<\/string><string>start<\/string><\/array>/)
   assert.match(plist, /<key>KeepAlive<\/key><dict><key>SuccessfulExit<\/key><false\/><\/dict>/)
   assert.match(plist, /<key>ProcessType<\/key><string>Interactive<\/string>/)
   assert.doesNotMatch(plist, /StandardOutPath|StandardErrorPath/)
@@ -216,7 +248,7 @@ test("the systemd unit escapes its paths and keeps retrying once a minute", asyn
   await loadBackgroundJob(command)
   const unit = await fs.readFile(jobFiles.linux, "utf8")
 
-  assert.match(unit, /^ExecStart="\/opt\/no de\/bin\/node" "\/opt\/a&b\/100%%\$\$x\/copilot-relay" start$/m)
+  assert.match(unit, /^ExecStart="[^"]*copilot-relay" "\/opt\/a&b\/100%%\$\$x\/copilot-relay" start$/m)
   assert.match(unit, /^Restart=on-failure\nRestartSec=60$/m)
   assert.match(unit, /^StartLimitIntervalSec=0$/m)
   await unloadBackgroundJob(true)
@@ -237,10 +269,11 @@ test("the scheduled task belongs to the user, has no time limit and never runs t
     return respond(program, args)
   }
 
-  await loadBackgroundJob({ node: "C:\\Program Files\\nodejs\\node.exe", entry: "C:\\a&b\\main.js" })
+  await loadBackgroundJob({ node: process.execPath, entry: "C:\\a&b\\main.js" })
 
   assert.match(task, /^\uFEFF<\?xml version="1\.0" encoding="UTF-16"\?>/)
-  assert.match(task, /<Arguments>--headless &#34;C:\\Program Files\\nodejs\\node\.exe&#34; &#34;C:\\a&#38;b\\main\.js&#34; start<\/Arguments>/)
+  assert.ok(task.includes(`<Arguments>--headless &#34;${program("copilot-relay.exe")}&#34; `))
+  assert.match(task, /&#34; &#34;C:\\a&#38;b\\main\.js&#34; start<\/Arguments>/)
   assert.match(task, /<Interval>PT1M<\/Interval>/)
   assert.match(task, /<ExecutionTimeLimit>PT0S<\/ExecutionTimeLimit>/)
   assert.match(task, /<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>/)

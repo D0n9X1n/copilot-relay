@@ -74,7 +74,8 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 `src/lib/background-job.ts` 为每个系统提供一个适配器，由 `src/background.ts` 调用。用户页面是
 [在后台运行](ZH-Background.md)。
 
-- **任务运行普通的 `start`**，所以 `stop` 像识别其他中继一样识别该进程。
+- **任务运行普通的 `start`，并把 Node 链接为 `copilot-relay`**（`linkProgram`）。Windows 和 macOS 的登录项
+  显示这个文件名。`stop` 像识别其他中继一样识别该进程。
 - **`stop` 先删除任务，再向进程发送信号。** 否则系统会再次启动中继。
 - **卸载会等到系统不再列出该任务。** launchd 会提前返回，过早加载会失败，并且不留下任务。
 - **macOS：`SuccessfulExit` 是唯一的 `KeepAlive` 条件**，因为任一条件成立时 launchd 就会重启。

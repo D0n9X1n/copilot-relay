@@ -10,7 +10,7 @@ import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
 import { applyYoungGeneration, reportYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
-import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
+import { clearRelayPidFile, writeRelayPidFile, relayProcessTitle } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
@@ -200,6 +200,12 @@ export async function startRelay(
     config.captureFailures = nextConfig.captureFailures
     setDailyBudget(nextConfig.dailyBudgetUsd)
     runtimeState.modelRouting = { models: nextConfig.models }
+  }
+
+  // Not for a private relay, which stop must not take for the main one. On Windows this would only
+  // rename the terminal's window.
+  if (!onPrivatePort && process.platform !== "win32") {
+    process.title = relayProcessTitle
   }
 
   applyRuntimeConfig(appConfig)

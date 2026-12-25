@@ -37,6 +37,22 @@ test("recognizes installed copilot-relay start processes", () => {
     true,
   )
   assert.equal(isRelayStartProcess("copilot-relay start"), true)
+  // The title a relay gives itself, and the job's link before that and on Windows.
+  assert.equal(isRelayStartProcess("copilot-relay  "), true)
+  assert.equal(isRelayStartProcess("/home/u/.copilot-relay/bin/copilot-relay /usr/local/bin/copilot-relay start"), true)
+  assert.equal(isRelayStartProcess('"C:\\Users\\a b\\.copilot-relay\\bin\\copilot-relay.exe" "C:\\npm\\node_modules\\copilot-relay\\dist\\main.js" start'), true)
+})
+
+test("no other command of the relay, and no other program, counts as a running relay", () => {
+  for (const command of [
+    "/usr/local/bin/copilot-relay",
+    "copilot-relay logs",
+    "copilot-relay-helper",
+    "/home/u/.copilot-relay/bin/copilot-relay /usr/local/bin/copilot-relay launch private-relay",
+    "/home/u/.copilot-relay/bin/copilot-relay /srv/other/app.js start",
+  ]) {
+    assert.equal(isRelayStartProcess(command, "/tmp"), false, command)
+  }
 })
 
 test("recognizes local dist start only from relay working directories", () => {

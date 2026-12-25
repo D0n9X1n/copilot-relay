@@ -12,7 +12,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
-import { homeRelative } from "~/lib/paths"
+import { homeRelative, paths } from "~/lib/paths"
 
 export const jobName = "copilot-relay-background"
 // Marks a file as this command's own. One without it was written by the user and is never touched.
@@ -32,6 +32,7 @@ export interface JobState {
 export class BackgroundJobError extends Error {}
 
 interface JobCommand {
+  /** The Node that runs the relay, through a link that has the relay's name. */
   node: string
   /** The installed `copilot-relay` script. */
   entry: string
@@ -94,10 +95,33 @@ export const readJobCommand = (script = process.argv[1] ?? ""): JobCommand => {
   return command
 }
 
+// The job runs Node under this name. Task Manager and the Login Items of macOS show a program's file
+// name, which would otherwise be node like that of any other Node program.
+const programPath = (): string =>
+  path.join(paths.appDir, "bin", process.platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
+
+const removeProgram = (): Promise<void> =>
+  // Windows keeps the file of a process that is just ending for a moment longer.
+  fs.rm(path.dirname(programPath()), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+
+const linkProgram = async (node: string): Promise<void> => {
+  const program = programPath()
+  await removeProgram()
+  await fs.mkdir(path.dirname(program), { recursive: true })
+  if (process.platform !== "win32") {
+    // Follows a Node upgrade, because it points at the path that stays valid.
+    await fs.symlink(node, program)
+    return
+  }
+
+  // A symlink needs a special right on Windows, and a hard link the right to change Node's file.
+  await fs.link(node, program).catch(() => fs.copyFile(node, program))
+}
+
 interface Platform {
   /** The file that defines the job; a scheduled task has none. */
   file?: () => string
-  content: (command: JobCommand) => string
+  content: (entry: string) => string
   /** The programs a job file names, as real paths. */
   programs?: (content: string) => Array<string>
   load: (content: string) => Promise<void>
@@ -128,14 +152,14 @@ const launchd: Platform = {
   // SuccessfulExit is the only KeepAlive condition, because launchd restarts when any one holds. At
   // the default process type macOS slows the relay down on a busy machine. Output goes nowhere:
   // launchd never rotates it, and the relay keeps its own log.
-  content: ({ node, entry }) => `<?xml version="1.0" encoding="UTF-8"?>
+  content: (entry) => `<?xml version="1.0" encoding="UTF-8"?>
 <!-- ${marker} -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${jobName}</string>
   <key>ProgramArguments</key>
-  <array><string>${xml(node)}</string><string>${xml(entry)}</string><string>start</string></array>
+  <array><string>${xml(programPath())}</string><string>${xml(entry)}</string><string>start</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>60</integer>
@@ -184,13 +208,13 @@ const systemctl = (...args: Array<string>): [string, Array<string>] => ["systemc
 
 const systemd: Platform = {
   file: () => path.join(unitDirectory(), `${jobName}.service`),
-  content: ({ node, entry }) => `# ${marker}
+  content: (entry) => `# ${marker}
 [Unit]
 Description=copilot-relay
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=${unitWord(node)} ${unitWord(entry)} start
+ExecStart=${unitWord(programPath())} ${unitWord(entry)} start
 Restart=on-failure
 RestartSec=60
 
@@ -234,7 +258,7 @@ const taskScheduler: Platform = {
   // it runs. A logon trigger would add nothing but a possible need for administrator rights.
   // By default a task ends after 72 hours and on battery. conhost --headless gives Node a console
   // without a window; closing a visible one would end the relay.
-  content: ({ node, entry }) => `<?xml version="1.0" encoding="UTF-16"?>
+  content: (entry) => `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers><TimeTrigger>
     <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
@@ -253,7 +277,7 @@ const taskScheduler: Platform = {
   </Settings>
   <Actions Context="Author"><Exec>
     <Command>conhost.exe</Command>
-    <Arguments>${xml(`--headless "${node}" "${entry}" start`)}</Arguments>
+    <Arguments>${xml(`--headless "${programPath()}" "${entry}" start`)}</Arguments>
   </Exec></Actions>
 </Task>
 `,
@@ -333,7 +357,7 @@ export const findOtherJobs = (): Promise<Array<string>> => platform().others()
  */
 export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
   const { content, file, load, read } = platform()
-  const text = content(command)
+  const text = content(command.entry)
   const target = file?.()
   if (target !== undefined && await readJobFile(target) !== text) {
     await fs.mkdir(path.dirname(target), { recursive: true })
@@ -341,6 +365,7 @@ export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
   }
 
   try {
+    await linkProgram(command.node)
     await load(text)
   } catch (error) {
     if (target !== undefined && await read().catch(() => undefined) === undefined) {
@@ -372,8 +397,13 @@ export const unloadBackgroundJob = async (forget: boolean): Promise<boolean> => 
     await sleep(250)
   }
 
-  if (forget && target !== undefined) {
-    await fs.rm(target, { force: true })
+  if (forget) {
+    if (target !== undefined) {
+      await fs.rm(target, { force: true })
+    }
+
+    // Without the job a leftover does nothing, and the next job replaces it.
+    await removeProgram().catch(() => {})
   }
 
   return true

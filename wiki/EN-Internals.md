@@ -44,7 +44,7 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
 - **An unknown identity is never "gone" and never allows a signal.** `observeProcess` needs the same
   start time before and after its other reads. `stopProcess` checks again before SIGTERM and before
   SIGKILL, because a pid can be reused.
-- **A relay is recognized by its exact command shape** (`isRelayStartProcess`) or by the package
+- **A relay is recognized by its exact title or command shape** (`isRelayStartProcess`) or the package
   manifest beside its entry (`packageEntryProof`). A text match would let `stop` kill an editor.
 - **When the command line can be read two ways, the files decide** (`verifyCommand`). Without proof,
   nothing is signalled.
@@ -77,9 +77,9 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
 ## Background job
 
 `src/lib/background-job.ts` holds one adapter per system; `src/background.ts` drives it.
-[Run in the background](EN-Background.md) is the user's page.
 
-- **The job runs plain `start`**, so `stop` recognizes the process like any other relay.
+- **The job runs plain `start`, with Node linked as `copilot-relay`** (`linkProgram`). Windows and the
+  Login Items of macOS show that file name. `stop` recognizes it like any other relay.
 - **`stop` removes the job before it signals a process.** The system would start the relay again.
 - **Unloading waits until the system no longer lists the job.** launchd returns early, and a load
   that comes too soon fails and leaves no job.
