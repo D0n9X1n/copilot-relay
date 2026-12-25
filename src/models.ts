@@ -6,7 +6,7 @@ import { readSelectionDocument, ConfigValidationError, type AppConfig } from "~/
 import { setupProxyAuth, signInLines } from "~/lib/auth"
 import { readProxyConfig, type ProxyConfig } from "~/lib/config"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
-import { HTTPError } from "~/lib/error"
+import { CopilotUnreachableError, HTTPError } from "~/lib/error"
 import { consola } from "consola"
 
 import { flushLogs, log, registerLogSecret, scrubLogSecrets, setLogLevel, withoutConsoleLogging } from "~/lib/log"
@@ -291,7 +291,7 @@ export const models = defineCommand({
       }
     } catch (error) {
       let detail = "Check configuration, authentication, and upstream connectivity."
-      if (error instanceof ModelsUsageError || error instanceof ConfigValidationError) {
+      if (error instanceof ModelsUsageError || error instanceof ConfigValidationError || error instanceof CopilotUnreachableError) {
         detail = error.message
       } else if (error instanceof HTTPError) {
         // The client wraps local aborts in synthetic HTTP responses that carry a

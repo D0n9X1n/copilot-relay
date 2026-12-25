@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import net from "node:net"
 import test, { type TestContext } from "node:test"
+import timers from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import { unicodeTerminal } from "../fixtures/network"
 import { testHomeEnv } from "../fixtures/test-home.mjs"
@@ -224,6 +225,31 @@ test("preserves recorded transport error names and retry order", async () => {
   assert.equal(timedOut.manifest.status, 504)
   assert.equal(timedOut.requests.length, 1)
   assert.equal((await replayCapture(timedOut.directory)).verdict, "MATCH")
+})
+
+test("a replay retries a failed connection as often as the recorded request, without waiting", async (t) => {
+  const waits = t.mock.method(timers, "setTimeout", async () => {})
+  const refuse = () => {
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("PRIVATE_ADDRESS"), { code: "ECONNREFUSED", syscall: "connect" }) })
+  }
+
+  const reset = () => {
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("PRIVATE_ADDRESS"), { code: "ECONNRESET", syscall: "read" }) })
+  }
+
+  const recovered = await fixture({ respond: (_request, attempt) => attempt <= 3 ? refuse() : Response.json(chatResponse()) })
+  assert.equal(recovered.manifest.status, 200)
+  assert.deepEqual(recovered.manifest.exchanges.map((exchange) => exchange.delivery), ["undelivered", "undelivered", "undelivered", undefined])
+
+  const lost = await fixture({ respond: reset })
+  assert.equal(lost.manifest.status, 502)
+  assert.deepEqual(lost.manifest.exchanges.map((exchange) => exchange.delivery), ["unknown", "unknown"])
+
+  waits.mock.resetCalls()
+  assert.equal((await replayCapture(recovered.directory)).verdict, "MATCH")
+  assert.equal((await replayCapture(lost.directory)).verdict, "MATCH")
+  assert.equal(waits.mock.callCount(), 0)
+  assert.doesNotMatch(JSON.stringify(recovered.manifest), /PRIVATE_ADDRESS/)
 })
 
 test("client SSE comparison ignores framing but checks ordered semantic events", async () => {

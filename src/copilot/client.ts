@@ -4,9 +4,10 @@ import { randomUUID } from "node:crypto"
 import timers from "node:timers/promises"
 
 import type { ProxyConfig } from "~/lib/config"
+import { connectionFailureDelivery } from "~/lib/connection-failure"
 import { CopilotUnreachableError, HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
 import { log, registerLogSecret } from "~/lib/log"
-import { getRequestTrace, markDiscardedResponse, recordedFetch, recordedRefresh } from "~/lib/request-trace"
+import { getReplayRequestId, getRequestTrace, markDiscardedResponse, recordedFetch, recordedRefresh } from "~/lib/request-trace"
 import { fetchUpstream } from "~/lib/upstream-dispatcher"
 
 const copilotVersion = "0.26.7"
@@ -118,53 +119,6 @@ export const isRetryableFetchError = (error: unknown): boolean =>
     && "cause" in error
     && getErrorCode(error.cause) === "ERR_HTTP2_INVALID_SESSION"
   )
-
-// Socket errors that mean a connection to Copilot broke or could not be opened. undici's fetch
-// rejects with a TypeError whose cause carries one of these codes. A local error, such as a
-// blocked port, carries no code and is not a connection failure.
-const connectionFailureCodes = new Set([
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EPIPE",
-  "ETIMEDOUT",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_SOCKET",
-  // A TLS record that failed its integrity check, reported by Copilot or seen locally. The
-  // network path damaged the bytes; like a reset, the next send right after often fails too.
-  "ERR_SSL_TLS_ALERT_BAD_RECORD_MAC",
-  "ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC",
-])
-
-// The socket or TLS error under a failed fetch. Its code can sit one or two causes deep, for
-// example under a proxy's own error.
-const findConnectionFailure = (error: unknown): object | undefined => {
-  let current: unknown = error
-  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
-    const code = getErrorCode(current)
-    if (code !== undefined && connectionFailureCodes.has(code)) {
-      return current
-    }
-
-    current = "cause" in current ? current.cause : undefined
-  }
-
-  return undefined
-}
-
-const failedToConnect = (failure: object): boolean =>
-  ("syscall" in failure && failure.syscall === "connect")
-  || getErrorCode(failure) === "UND_ERR_CONNECT_TIMEOUT"
-  // One error per address tried, when a host has several.
-  || (failure instanceof AggregateError && failure.errors.every((error: object) => failedToConnect(error)))
-
-// True when Copilot cannot have received the whole request: no connection was opened, or the other
-// end reported a record it could not decrypt. TLS records are read in order and nothing follows the
-// request on its connection, so an unreadable record is a missing part of the request. The same
-// failure seen on this side, ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC, is about the answer.
-const wasNotDelivered = (failure: object): boolean =>
-  failedToConnect(failure) || getErrorCode(failure) === "ERR_SSL_TLS_ALERT_BAD_RECORD_MAC"
 
 export const toCopilotAbortHTTPError = (
   error: unknown,
@@ -434,6 +388,7 @@ export const fetchCopilot = async (
   const signal = createCopilotRequestSignal(options.signal)
   let deliverableSends = 0
   let undeliveredSends = 0
+  const failedSends = () => deliverableSends + undeliveredSends
   let authRecoveryUsed = false
 
   // Ends by returning a response or throwing: every failed send counts against a limit below, and
@@ -494,30 +449,29 @@ export const fetchCopilot = async (
         options.requestId,
         `upstream failed method=${init.method ?? "GET"} path=${path} attempt=${attempt} upstream_request_id=${upstreamRequestId}`,
       )
-      const connectionFailure = findConnectionFailure(error)
-      const undelivered = connectionFailure !== undefined && wasNotDelivered(connectionFailure)
-      if (undelivered) {
+      const delivery = connectionFailureDelivery(error)
+      if (delivery === "undelivered") {
         undeliveredSends++
       } else {
         deliverableSends++
       }
 
-      const failedSends = deliverableSends + undeliveredSends
-      if (deliverableSends >= maxDeliverableSends || failedSends >= maxSends) {
+      if (deliverableSends >= maxDeliverableSends || failedSends() >= maxSends) {
         log.error(
           `${formatRequestId(options.requestId)}Copilot ${path} request failed after ${attempt} attempts upstream_request_id=${upstreamRequestId}`,
           error,
         )
-        throw connectionFailure === undefined ? error : new CopilotUnreachableError(attempt, error)
+        throw delivery === undefined ? error : new CopilotUnreachableError(attempt, error)
       }
 
       log.error(
-        `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${failedSends}/${undelivered ? maxSends : maxDeliverableSends}) upstream_request_id=${upstreamRequestId}`,
+        `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${delivery === "undelivered" ? `${failedSends()}/${maxSends}` : `${deliverableSends}/${maxDeliverableSends}`}) upstream_request_id=${upstreamRequestId}`,
         error,
       )
-      if (connectionFailure !== undefined) {
+      // A replay has no network to wait for.
+      if (delivery !== undefined && getReplayRequestId() === undefined) {
         try {
-          await timers.setTimeout(Math.min(connectionResetRetryDelayMs * 2 ** (failedSends - 1), maxRetryDelayMs), undefined, { signal })
+          await timers.setTimeout(Math.min(connectionResetRetryDelayMs * 2 ** (failedSends() - 1), maxRetryDelayMs), undefined, { signal })
         } catch (waitError) {
           throw toCopilotAbortHTTPError(waitError, signal, timeoutMs) ?? waitError
         }
@@ -550,7 +504,12 @@ export const fetchCopilot = async (
       throw new Error("Copilot token recovery failed; request not replayed.")
     }
 
-    if (!shouldRetryResponse(response) || ++deliverableSends >= maxDeliverableSends) {
+    if (!shouldRetryResponse(response)) {
+      return response
+    }
+
+    deliverableSends++
+    if (deliverableSends >= maxDeliverableSends || failedSends() >= maxSends) {
       return response
     }
 

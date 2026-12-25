@@ -343,6 +343,8 @@ const undelivered = {
   "a connect timeout": () => failure("UND_ERR_CONNECT_TIMEOUT"),
   "a refused connection": () => failure("ECONNREFUSED", "connect"),
   "an unreachable network": () => failure("ENETUNREACH", "connect"),
+  "an unreachable host": () => failure("EHOSTUNREACH", "connect"),
+  "a connection the system gave up opening": () => failure("ETIMEDOUT", "connect"),
   "every address refused": () => new TypeError("fetch failed", {
     cause: Object.assign(new AggregateError([Object.assign(new Error("v6"), { syscall: "connect" }), Object.assign(new Error("v4"), { syscall: "connect" })]), { code: "ECONNREFUSED" }),
   }),
@@ -360,6 +362,9 @@ for (const [name, fail] of Object.entries(undelivered)) {
     assert.ok(outcome instanceof CopilotUnreachableError)
     assert.equal(outcome.message, "Could not reach Copilot: network failure after 5 attempts.")
     assert.equal(outcome.response.status, 502)
+
+    // A 5xx answer on the fifth send is the last one.
+    assert.deepEqual(await sendThrough([fail(), fail(), fail(), fail(), 503]), { sends: 5, outcome: 503 })
   })
 }
 
@@ -371,6 +376,7 @@ test("a request Copilot may have received is sent at most twice, whatever else f
     "a broken pipe": () => failure("EPIPE", "write"),
     "a socket closed by the other end": () => failure("UND_ERR_SOCKET"),
     "an open connection that lost its route": () => failure("ENETUNREACH", "read"),
+    "an open connection that stopped answering": () => failure("ETIMEDOUT", "read"),
     "an answer this side could not decrypt": () => failure("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"),
   }
 
@@ -385,7 +391,45 @@ test("a request Copilot may have received is sent at most twice, whatever else f
 
     assert.deepEqual(await sendThrough([refused(), fail(), refused()]), { sends: 4, outcome: 200 }, name)
     // A 5xx answer means the request arrived, so it uses the same allowance.
-    assert.deepEqual(await sendThrough([503, refused(), 503]), { sends: 3, outcome: 503 }, name)
     assert.deepEqual(await sendThrough([fail(), 503]), { sends: 2, outcome: 503 }, name)
   }
+
+  assert.deepEqual(await sendThrough([503, refused(), 503]), { sends: 3, outcome: 503 })
+})
+
+test("a server that reads the whole request and hangs up gets it twice, not more", async (t) => {
+  skipWaits(t)
+  const bodies: string[] = []
+  const server = createServer(async (request) => {
+    let body = ""
+    for await (const chunk of request) {
+      body += chunk
+    }
+
+    bodies.push(body)
+    request.socket.destroy()
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const address = server.address()
+  assert(address && typeof address === "object")
+
+  const body = JSON.stringify({ text: "x".repeat(200_000) })
+  await assert.rejects(
+    fetchCopilot({ ...provider, baseUrl: `http://127.0.0.1:${address.port}` }, "/chat/completions", { method: "POST", body }),
+    CopilotUnreachableError,
+  )
+  assert.deepEqual(bodies, [body, body])
+})
+
+test("the log counts each kind of failure against its own limit", async (t) => {
+  skipWaits(t)
+  const lines: string[] = []
+  t.mock.method(log, "error", (line: string) => {
+    lines.push(/retrying \(.*?\)|failed after \d attempts/.exec(line)![0])
+  })
+  const refused = () => failure("ECONNREFUSED", "connect")
+  await sendThrough([refused(), refused(), failure("ECONNRESET", "read"), failure("ECONNRESET", "read")])
+
+  assert.deepEqual(lines, ["retrying (1/5)", "retrying (2/5)", "retrying (1/2)", "failed after 4 attempts"])
 })

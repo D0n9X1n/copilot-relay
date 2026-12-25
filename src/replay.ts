@@ -10,7 +10,7 @@ import { paths } from "./lib/paths"
 import { scrubSensitiveUrls } from "./lib/redact"
 import { isConfiguredReasoningEffort } from "./lib/models"
 import { parseModelTokenLimits, type CopilotModel } from "./copilot/models"
-import { withRecordedTransport, type CaptureManifest, type CapturedBody } from "./lib/request-trace"
+import { withRecordedTransport, type CaptureManifest, type CapturedBody, type CapturedExchange } from "./lib/request-trace"
 import { withRuntimeState } from "./lib/state"
 import { createServer } from "./server"
 import {
@@ -225,6 +225,11 @@ const validateManifest = (value: unknown): CaptureManifest => {
     if (exchange.error !== undefined) {
       requireValid(exchange.response === undefined && exchange.status === undefined)
     }
+
+    requireValid(
+      exchange.delivery === undefined
+      || exchange.error !== undefined && ["undelivered", "unknown"].includes(String(exchange.delivery)),
+    )
 
     orders.push(exchange.order)
   }
@@ -709,6 +714,16 @@ const normalizeWebSearchIds = (
 
 const recordedError = (name = "Error"): Error => Object.assign(new Error("Recorded transport failure"), { name })
 
+// Rebuilds a failed connection so that it is retried as the recorded one was.
+const recordedConnectionError = ({ error, delivery }: CapturedExchange): Error => {
+  const failure = recordedError(error)
+  if (delivery !== undefined) {
+    failure.cause = { code: delivery === "undelivered" ? "UND_ERR_CONNECT_TIMEOUT" : "UND_ERR_SOCKET" }
+  }
+
+  return failure
+}
+
 // Replays the body in its recorded chunks, so stream parsing meets the same
 // splits it met live.
 const bodyStream = (body: CapturedBody, bytes: Uint8Array): ReadableStream<Uint8Array> | null => {
@@ -938,7 +953,7 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
           differences,
         )
         if (exchange.error) {
-          throw recordedError(exchange.error)
+          throw recordedConnectionError(exchange)
         }
 
         return new Response(
