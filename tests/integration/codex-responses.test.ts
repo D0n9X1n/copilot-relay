@@ -466,10 +466,12 @@ const claudeEvents = [
   { type: "message_stop" },
 ]
 
-const replyClaudeSse: Reply = (response) => {
+const replyClaudeEvents = (events: Array<{ type: string }>): Reply => (response) => {
   response.writeHead(200, { "content-type": "text/event-stream" })
-  response.end(claudeEvents.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""))
+  response.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""))
 }
+
+const replyClaudeSse = replyClaudeEvents(claudeEvents)
 
 const opusEntry: [string, Record<string, unknown>] = ["claude-opus-5.5", {
   supportedEndpoints: ["/v1/messages", "/chat/completions"],
@@ -512,6 +514,17 @@ test("a Claude model reaches Copilot's native Messages API and its stream comes 
   assert.deepEqual(completed?.response.output.map((item: { type: string }) => item.type), ["reasoning", "message", "function_call"])
   assert.equal(completed?.response.output[2].arguments, "{\"cmd\":\"ls\"}")
   assert.equal(completed?.response.usage.input_tokens_details.cached_tokens, 1000)
+})
+
+test("tool arguments that are not JSON reach Codex as they came, so the model can correct them", async (t) => {
+  const broken = '{"cmd":"ls'
+  const events = claudeEvents.map((event) =>
+    event.delta?.type === "input_json_delta" ? { ...event, delta: { ...event.delta, partial_json: broken } } : event)
+  const relay = await startRelay(t, replyClaudeEvents(events), { models: [["gpt-6-astra", astra], opusEntry] })
+
+  const completed = readEvents(await (await relay.send(codexBody({ model: "claude-opus-5.5", tools: [execTool] }))).text()).at(-1)
+  assert.equal(completed?.type, "response.completed")
+  assert.equal(completed?.response.output[2].arguments, broken)
 })
 
 test("the next Codex turn sends Claude's signed thinking and the tool result back upstream", async (t) => {
