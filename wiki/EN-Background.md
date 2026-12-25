@@ -32,6 +32,22 @@ but does not answer is not restarted, because that would cut every answer in pro
 `copilot-relay restart`. On macOS and Linux, the `login job` row in `status` says how the last run
 ended.
 
+## Its name
+
+The relay runs as `copilot-relay`, not `node`, so you can find it among other Node programs:
+
+| System | Where it says `copilot-relay` | Where it does not |
+| --- | --- | --- |
+| macOS | Activity Monitor, `ps`, and **Login Items** in System Settings, which may list it under Node.js Foundation | `top` says `node` |
+| Linux | `ps`, `top`, `htop` | |
+| Windows | **Details** in Task Manager and `tasklist`, as `copilot-relay.exe` | **Processes** in Task Manager shows Node's own description, "Node.js JavaScript Runtime" |
+
+If your computer blocks programs in your own folder, the relay runs as `node` instead.
+
+The job runs Node through a link in `~/.copilot-relay/background`. On Windows that can be a copy of
+Node, about 100 MB; run `copilot-relay restart` after a Node upgrade there, or the job keeps the old
+Node. `copilot-relay stop` removes the link.
+
 ## Good to know
 
 - **Proxy:** the job does not see your terminal's variables. Set the proxy's URL in `upstreamProxy`,

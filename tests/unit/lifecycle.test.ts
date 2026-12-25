@@ -9,7 +9,7 @@ import { testHomeEnv } from "../fixtures/test-home.mjs"
 const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-lifecycle-"))
 Object.assign(process.env, testHomeEnv(tempHome))
 
-const { isRelayStartProcess, writeRelayPidFile } = await import("../../src/lib/lifecycle")
+const { isRelayStartProcess, relayProcessTitle, writeRelayPidFile } = await import("../../src/lib/lifecycle")
 const { ensurePaths, paths } = await import("../../src/lib/paths")
 
 for (const [name, create] of [["credential setup", ensurePaths], ["pid file setup", () => writeRelayPidFile({ host: "127.0.0.1", port: 4142 })]] as const) {
@@ -37,6 +37,24 @@ test("recognizes installed copilot-relay start processes", () => {
     true,
   )
   assert.equal(isRelayStartProcess("copilot-relay start"), true)
+  // The title a relay gives itself, and the job's link before that and on Windows.
+  assert.equal(isRelayStartProcess(relayProcessTitle), true)
+  assert.equal(relayProcessTitle.slice(0, 15).trim(), "copilot-relay", "the name Linux shows")
+  assert.equal(isRelayStartProcess("/home/u/.copilot-relay/background/copilot-relay /usr/local/bin/copilot-relay start"), true)
+  assert.equal(isRelayStartProcess('"C:\\Users\\a b\\.copilot-relay\\background\\copilot-relay.exe" "C:\\npm\\node_modules\\copilot-relay\\dist\\main.js" start'), true)
+})
+
+test("no other command of the relay, and no other program, counts as a running relay", () => {
+  for (const command of [
+    "/usr/local/bin/copilot-relay",
+    "copilot-relay",
+    "copilot-relay logs",
+    "copilot-relay-helper",
+    "/home/u/.copilot-relay/background/copilot-relay /usr/local/bin/copilot-relay launch private-relay",
+    "/home/u/.copilot-relay/background/copilot-relay /srv/other/app.js start",
+  ]) {
+    assert.equal(isRelayStartProcess(command, "/tmp"), false, command)
+  }
 })
 
 test("recognizes local dist start only from relay working directories", () => {

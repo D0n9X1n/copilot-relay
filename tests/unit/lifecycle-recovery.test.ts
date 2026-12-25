@@ -44,6 +44,7 @@ const {
   findRelayOnPort,
   findRelayProcessIds,
   readRelayPidFileEntry,
+  relayProcessTitle,
   stopExistingRelay
 } = await import("../../src/lib/lifecycle")
 const { getLogPath, paths } = await import("../../src/lib/paths")
@@ -335,6 +336,22 @@ for (const source of ["pid", "listener", "global"] as const) {
     })
   }
 }
+
+test("a relay that renames itself while it is being stopped is still signalled", async (t) => {
+  const p = relay()
+  const fixture = inventory(t, [p])
+  let inspections = 0
+  fixture.hooks.beforeInspect = (process) => {
+    inspections++
+    if (inspections === 2) {
+      process.command = relayProcessTitle
+    }
+  }
+
+  fastStopClock(t)
+  assert.deepEqual(await stopExistingRelay({ port: 45001 }), [p.pid])
+  assert.deepEqual(fixture.signals, [[p.pid, "SIGTERM"]])
+})
 
 for (const boundary of ["global", "listener"] as const) {
   test(`unavailable initial ${boundary} discovery fails rather than claiming no relay`, async (t) => {

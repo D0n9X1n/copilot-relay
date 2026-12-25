@@ -30,6 +30,21 @@ copilot-relay start --background
 因为那会切断所有正在进行的回答；请运行 `copilot-relay restart`。在 macOS 和 Linux 上，`status` 的
 `login job` 行说明上一次运行如何结束。
 
+## 它的名称
+
+中继以 `copilot-relay` 而不是 `node` 的名称运行，所以你能在其他 Node 程序中认出它：
+
+| 系统 | 显示 `copilot-relay` 的位置 | 不显示的位置 |
+| --- | --- | --- |
+| macOS | 活动监视器、`ps`，以及系统设置中的**登录项**，它可能列在 Node.js Foundation 之下 | `top` 显示 `node` |
+| Linux | `ps`、`top`、`htop` | |
+| Windows | 任务管理器的**详细信息**和 `tasklist`，名称为 `copilot-relay.exe` | 任务管理器的**进程**页显示 Node 自己的描述 "Node.js JavaScript Runtime" |
+
+如果你的电脑禁止运行用户目录中的程序，中继会以 `node` 的名称运行。
+
+任务通过 `~/.copilot-relay/background` 中的链接运行 Node。在 Windows 上，它可能是一份约 100 MB 的 Node 副本；
+在那里升级 Node 后请运行 `copilot-relay restart`，否则任务继续使用旧的 Node。`copilot-relay stop` 会删除它。
+
 ## 注意事项
 
 - **代理：** 任务看不到终端中的变量。请在 `upstreamProxy` 中写代理的 URL，不要用 `env`；

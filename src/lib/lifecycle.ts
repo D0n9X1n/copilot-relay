@@ -105,14 +105,22 @@ const commandArgs = (command: string): Array<string> => {
   return tokens.map((token) => token.replace(/^(["'])(.*)\1$/, "$2").replaceAll("\\", "/"))
 }
 
+/**
+ * What ps, top and Activity Monitor show for a running relay instead of node. It replaces the command
+ * line, so it still reads as a relay's (isRelayStartProcess). Linux shows the first 15 characters as
+ * the program's name; the second space keeps the word start out of them.
+ */
+export const relayProcessTitle = "copilot-relay  start"
+
 type CommandProof = "relay" | "nonrelay" | "unknown"
 
 const isDaemonCommand = (value: string | undefined) => value === "start" || value === "restart"
 
 // The Node script argument of `node [--import tsx] <entry> start|restart`, or
-// undefined for any other argv shape.
+// undefined for any other argv shape. The background job runs Node through a link
+// named copilot-relay.
 const nodeDaemonEntry = (args: Array<string>): string | undefined => {
-  if (!/^node(?:\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
+  if (!/^(?:node|copilot-relay)(?:\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
     return undefined
   }
 
@@ -143,8 +151,8 @@ const resolveEntry = (entry: string, cwd: string | undefined): string | undefine
 
 export const isRelayStartProcess = (command: string, cwd?: string): boolean => {
   const args = commandArgs(command)
-  if (/^copilot-relay(?:\.cmd|\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
-    return isDaemonCommand(args[1])
+  if (/^copilot-relay(?:\.cmd|\.exe)?$/i.test(posix.basename(args[0] ?? "")) && isDaemonCommand(args[1])) {
+    return true
   }
 
   const entry = nodeDaemonEntry(args)
@@ -733,12 +741,13 @@ const inspectRelay = async (expected: RelayProcessIdentity): Promise<RelayState>
   }
 
   const current = observed.identity
-  if (
-    current.command !== expected.command
-    || current.cwd !== expected.cwd
-    || current.createdAt !== expected.createdAt
-  ) {
+  if (current.createdAt !== expected.createdAt) {
     return "gone"
+  }
+
+  // A starting relay renames itself, so another command is another process only if it is no relay.
+  if (current.command !== expected.command || current.cwd !== expected.cwd) {
+    return await verifyCommand(current.command, current.cwd) === "relay" ? "same" : "gone"
   }
 
   // A flattened command needs the same filesystem proof on every observation.

@@ -186,6 +186,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `backups/`、`imports/` | 被修改设置的首份原件；Claude Desktop 导入文件 |
 | `usage.json` | 按模型与路由的每日 token 与费用合计 |
 | `update-check.json` | npm 最近一次的答复 |
+| `background/` | 后台任务指向 Node 的链接，名为 `copilot-relay` |
 
 每个捕获目录包含 `meta.json`、`client-request.bin`、`client-response.bin`，以及每次上游调用的
 `upstream-<order>-request.bin` 和 `-response.bin`。

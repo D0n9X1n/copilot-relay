@@ -199,6 +199,7 @@ Everything the relay writes for itself is under `~/.copilot-relay/`:
 | `backups/`, `imports/` | First originals of changed settings; the Claude Desktop import file |
 | `usage.json` | Daily token and cost totals per model and route |
 | `update-check.json` | The last answer from npm |
+| `background/` | The background job's link to Node, named `copilot-relay` |
 
 A capture folder holds `meta.json`, `client-request.bin`, `client-response.bin`, and
 `upstream-<order>-request.bin` and `-response.bin` for each upstream call.

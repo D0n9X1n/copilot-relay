@@ -12,7 +12,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
-import { homeRelative } from "~/lib/paths"
+import { homeRelative, paths } from "~/lib/paths"
 
 export const jobName = "copilot-relay-background"
 // Marks a file as this command's own. One without it was written by the user and is never touched.
@@ -92,6 +92,44 @@ export const readJobCommand = (script = process.argv[1] ?? ""): JobCommand => {
   }
 
   return command
+}
+
+// The job runs Node under this name. Task Manager and the Login Items of macOS show a program's file
+// name, which would otherwise be node like that of any other Node program.
+const programPath = (): string =>
+  path.join(paths.appDir, "background", process.platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
+
+const removeProgram = async (): Promise<void> => {
+  // Windows keeps the file of a process that is just ending for a moment longer.
+  await fs.rm(programPath(), { force: true, maxRetries: 10, retryDelay: 200 })
+  await fs.rmdir(path.dirname(programPath())).catch(() => {})
+}
+
+/** The program for the job: Node under the relay's name, or Node itself where that cannot run. */
+const linkProgram = async (node: string): Promise<string> => {
+  const program = programPath()
+  try {
+    await removeProgram()
+    await fs.mkdir(path.dirname(program), { recursive: true })
+    if (process.platform !== "win32") {
+      // Follows a Node upgrade, because it points at the path that stays valid.
+      await fs.symlink(node, program)
+      return program
+    }
+
+    // A symlink needs a special right on Windows, and a hard link the right to change Node's file.
+    await fs.link(node, program).catch(() => fs.copyFile(node, program))
+    // A managed computer can allow only programs outside the user's folder.
+    if ((await run(program, ["--version"])).code === 0) {
+      return program
+    }
+
+    await removeProgram()
+  } catch {
+    // The name is a convenience and must not keep the relay from starting.
+  }
+
+  return node
 }
 
 interface Platform {
@@ -333,9 +371,11 @@ export const findOtherJobs = (): Promise<Array<string>> => platform().others()
  */
 export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
   const { content, file, load, read } = platform()
-  const text = content(command)
   const target = file?.()
-  if (target !== undefined && await readJobFile(target) !== text) {
+  // Read first: a file the user wrote is refused before anything changes.
+  const written = target === undefined ? undefined : await readJobFile(target)
+  const text = content({ ...command, node: await linkProgram(command.node) })
+  if (target !== undefined && written !== text) {
     await fs.mkdir(path.dirname(target), { recursive: true })
     await fs.writeFile(target, text)
   }
@@ -343,8 +383,12 @@ export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
   try {
     await load(text)
   } catch (error) {
-    if (target !== undefined && await read().catch(() => undefined) === undefined) {
-      await fs.rm(target, { force: true })
+    if (await read().catch(() => undefined) === undefined) {
+      if (target !== undefined) {
+        await fs.rm(target, { force: true })
+      }
+
+      await removeProgram().catch(() => {})
     }
 
     throw error
@@ -372,8 +416,13 @@ export const unloadBackgroundJob = async (forget: boolean): Promise<boolean> => 
     await sleep(250)
   }
 
-  if (forget && target !== undefined) {
-    await fs.rm(target, { force: true })
+  if (forget) {
+    if (target !== undefined) {
+      await fs.rm(target, { force: true })
+    }
+
+    // Without the job a leftover does nothing, and the next job replaces it.
+    await removeProgram().catch(() => {})
   }
 
   return true
