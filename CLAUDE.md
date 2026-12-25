@@ -73,7 +73,7 @@ Both audiences live there. High-level architecture *and* precise technical detai
 - `EN-Codex` / `ZH-Codex` — Codex CLI and Codex app setup, model choice, what the relay changes, limits.
 - `EN-Copilot-App` / `ZH-Copilot-App` — GitHub Copilot app and Copilot CLI custom-provider setup, which wire API reaches a relay route, limits.
 - `EN-Logging-Troubleshooting` / `ZH-Logging-Troubleshooting` — log format and operational recipes.
-- Per-platform service pages.
+- `EN-Background` / `ZH-Background` — `start --background`, what it writes on each system, and moving from a hand-written job.
 
 Keep the split clean *within* the wiki: user-facing configuration stays in Configuration, deep mechanics stay in Internals, and pages cross-link rather than restating each other. Duplicated prose is how the two trees drifted in the first place.
 

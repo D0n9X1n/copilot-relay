@@ -16,6 +16,7 @@ src/
   start.ts                    启动序列与热重载接线
   stop.ts                     进程发现与关停升级
   restart.ts                  stop + start
+  background.ts               start --background：检查、加载任务、等待中继响应
   status.ts                   检测、健康探测、--deep、--json、退出码
   auth.ts                     GitHub device login 命令
   setup.ts                    显式客户端配置与各目标结果
@@ -1240,6 +1241,22 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 
 Token 恢复日志只包含状态码、路由和结果，不含 bearer 凭据或响应正文。这不是对原始
 捕获的保证：用户提示词或上游回显本身仍可能包含密钥。
+
+## 后台任务
+
+`src/lib/background-job.ts` 为每个系统提供一个小适配器：任务的文本，以及如何加载、卸载和读取它。
+`src/background.ts` 负责调用。以下几点必须保持：
+
+- 任务运行普通的 `start`，因此 `stop` 像识别其他中继一样识别该进程。
+- `stop` 先删除任务，再向进程发送信号。否则在 SIGKILL 之后系统会再次启动中继。
+- 卸载会等到系统不再列出该任务。launchd 会提前返回，过早再次加载会失败，并且不留下任务。
+- `SuccessfulExit` 是唯一的 `KeepAlive` 条件，因为任一条件成立时 launchd 就会重启。
+- `ProcessType` 为 `Interactive`。作为后台进程时，macOS 在繁忙的机器上会让中继得不到 CPU。
+- 在 macOS 上丢弃任务的输出，因为 launchd 从不轮转它。因此 `start` 会把失败原因写入日志。
+- Windows 只用一个每分钟触发的触发器，并忽略新实例。面向任意用户的登录触发器需要管理员权限。
+  `conhost --headless` 隐藏窗口，也隐藏了中继的退出码。
+- 不会因为响应缓慢而重启中继。在繁忙的机器上，这样的检查曾切断正在进行的回答。真正的卡死需要在
+  进程内部检查：在工作线程中，只有 SIGKILL 能结束被阻塞的主线程。
 
 ## 生命周期：status 和 stop 问的是不同的问题
 

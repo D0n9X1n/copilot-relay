@@ -672,10 +672,8 @@ Upstream request failed without a response. HTTPS_PROXY or HTTP_PROXY is set, bu
 
 ### 后台服务
 
-服务管理器（launchd、任务计划程序、systemd）不是从你的 shell 启动 relay 的，所以 `env`
-看不到你在 shell 配置文件里导出的变量。优先在 `config.yaml` 里写 URL，或在服务定义里
-设置这些变量。见对应平台的服务页面：[macOS](ZH-macOS-LaunchAgent.md)、
-[Windows](ZH-Windows-Service.md)、[Linux](ZH-Linux-systemd.md)。
+后台运行的中继不是从你的 shell 启动的，所以 `env` 看不到你在 shell 配置文件里导出的变量。
+请改为在 `config.yaml` 里写 URL。见[在后台运行](ZH-Background.md)。
 
 ## 内存：新生代大小
 

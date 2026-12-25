@@ -891,7 +891,9 @@ for (const command of ["status", "restart", "stop"] as const) {
         if (${JSON.stringify(command)} !== "stop") return forbidden();
         const joined = args.join(" ");
         let stdout;
-        if (joined.includes("-axo") || joined.includes("ForEach-Object")) stdout = "900001 node /opt/copilot-relay/dist/main.js restart".replace("900001 ", "900001\\t");
+        // There is no background job to remove.
+        if (file === "launchctl" || file === "systemctl" || joined.includes("Get-ScheduledTask")) stdout = "";
+        else if (joined.includes("-axo") || joined.includes("ForEach-Object")) stdout = "900001 node /opt/copilot-relay/dist/main.js restart".replace("900001 ", "900001\\t");
         else if (joined.includes("command=") || joined.includes("CommandLine")) stdout = "node /opt/copilot-relay/dist/main.js restart";
         else if (joined.includes("lstart=") || joined.includes("CreationDate")) stdout = "Tue Sep 29 12:00:00 2026";
         else if (joined.includes("cwd")) stdout = "n/opt/copilot-relay";

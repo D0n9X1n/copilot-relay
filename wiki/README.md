@@ -30,9 +30,7 @@ a service, and working on it. Every page exists in English and 中文.
 
 **Running it as a long-lived background service** — setup, verification, shutdown:
 
-- [Windows Task Scheduler](EN-Windows-Service.md)
-- [macOS LaunchAgent](EN-macOS-LaunchAgent.md)
-- [Linux systemd user service](EN-Linux-systemd.md)
+- [Run in the background](EN-Background.md)
 
 Each service page covers registering the relay so it survives reboots, a
 three-layer check for whether it is *actually* working rather than merely
@@ -60,9 +58,7 @@ the platform's own restart policy.
 
 **后台长期运行** —— 注册、验证、停止：
 
-- [Windows 任务计划程序](ZH-Windows-Service.md)
-- [macOS LaunchAgent](ZH-macOS-LaunchAgent.md)
-- [Linux systemd 用户服务](ZH-Linux-systemd.md)
+- [在后台运行](ZH-Background.md)
 
 每个平台页面都包含：如何注册成重启后仍然存活的服务、如何用三层检查确认它**真的**能用
 （而不只是端口在监听）、以及如何停止它 —— 包括 `copilot-relay stop` 与平台自身重启策略

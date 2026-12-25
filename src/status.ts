@@ -4,6 +4,7 @@ import { defineCommand } from "citty"
 import type { Agent, RequestInit } from "undici"
 
 import type { AppConfig } from "~/lib/app-config"
+import { findMissingJobPath, readBackgroundJob, type JobState } from "~/lib/background-job"
 
 import { readSelectionDocument } from "~/lib/app-config"
 import { statusProbeMaxTokens, statusProbePrompt } from "~/claude/initiator"
@@ -89,6 +90,8 @@ export const toStatusConfig = (config: AppConfig): StatusConfig => ({
 })
 
 export interface RelayStatus {
+  /** The job `start --background` made; absent when there is none. */
+  background?: JobState & { missing?: string }
   baseUrl?: string
   clientSetup: ClientStatusReport
   /**
@@ -375,6 +378,15 @@ const setupBlock = (report: ClientStatusReport, color: boolean, unicode: boolean
   return lines
 }
 
+const backgroundRow = (job: NonNullable<RelayStatus["background"]>, color: boolean, unicode: boolean): string => {
+  if (job.missing !== undefined) {
+    return stateRow("fail", "login job", "broken", ` — ${printableCell(job.missing)} is gone; run copilot-relay restart`, "bad", color, unicode)
+  }
+
+  const failed = !job.running && job.lastExit !== undefined && job.lastExit !== "exit 0"
+  return stateRow(failed ? "warn" : "ok", "login job", "on", job.lastExit === undefined ? "" : ` (last ended: ${job.lastExit})`, failed ? "warning" : "good", color, unicode)
+}
+
 /**
  * Pure state-to-lines mapping, kept free of IO so it can be tested directly
  * without spawning a relay or opening a socket.
@@ -389,6 +401,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
       heading(`copilot-relay ${status.version}`, undefined, color, unicode),
       "",
       stateRow("off", "process", "not running", "", "warning", color, unicode),
+      ...(status.background ? [backgroundRow(status.background, color, unicode)] : []),
       "",
       ...filesBlock(status, color),
       "",
@@ -406,6 +419,10 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
     "",
     stateRow("ok", "process", "running", ` (pid ${status.pid}, up ${formatUptime(status.startedAt)})`, "good", color, unicode),
   ]
+
+  if (status.background) {
+    lines.push(backgroundRow(status.background, color, unicode))
+  }
 
   // Probe details quote what the relay or fetch answered, so each is cleaned of controls, secrets
   // and sensitive URLs before it is placed in a row. JSON keeps the detail as it was.
@@ -519,7 +536,7 @@ const describeError = (error: unknown): string => {
  * itself informative, so it stays optional rather than defaulting to the
  * caller's version - that substitution is the bug.
  */
-const checkHealth = async (
+export const checkHealth = async (
   baseUrl: string,
 ): Promise<{ result: ProbeResult; version?: string }> => {
   try {
@@ -657,7 +674,10 @@ export const collectStatus = async (options: {
   const setup = Object.fromEntries(await Promise.all(setupTargets.map(async (target) =>
     [target, await readSetupSelection(target, appConfig.models)] as const
   )))
+  const job = await readBackgroundJob()
+  const missing = job && await findMissingJobPath()
   const base = {
+    ...(job && { background: { ...job, ...(missing !== undefined && { missing }) } }),
     // logLevel and thinkEffort are derived from the same appConfig as `config`,
     // so they cannot drift from it. They predate the config block and something
     // may parse them out of `status --json`, so they stay.

@@ -53,9 +53,17 @@ copilot-relay models --help
 
 ```sh
 copilot-relay start
+copilot-relay start --background
 ```
 
-在前台运行中继的 HTTP 服务，直到收到 `SIGINT` 或 `SIGTERM`。它没有选项。它依次：
+| 选项 | 说明 |
+| --- | --- |
+| `--background` | 每次登录时运行、崩溃后重新启动，而不是在当前终端运行。copilot-relay stop 可撤销。 |
+
+使用 `--background` 时，它把中继交给系统，等到中继响应后返回。中继已响应或已在后台运行时以 `0`
+退出；无法启动时以 `1` 退出，且不会留下任务。见[在后台运行](ZH-Background.md)。
+
+不使用该选项时，它在前台运行中继的 HTTP 服务，直到收到 `SIGINT` 或 `SIGTERM`。它依次：
 
 1. 加载 `config.yaml`。文件无法加载时，在登录之前就停在这一步。
 2. 读取保存在 `~/.copilot-relay/github_token` 的 GitHub token。没有保存的 token 时，发起设备码
@@ -83,10 +91,6 @@ pid 文件，并在退出前等待捕获/日志写入完成。
 
 启动失败时以 `1` 退出，例如端口已被占用。收到信号后以 `0` 退出；关闭服务失败时以 `1` 退出。
 
-要让中继在注销或重启后继续运行，请把它注册为服务：
-[Windows 任务计划程序](ZH-Windows-Service.md)、[macOS LaunchAgent](ZH-macOS-LaunchAgent.md)
-或 [Linux systemd 用户服务](ZH-Linux-systemd.md)。
-
 ## `stop`
 
 ```sh
@@ -106,7 +110,8 @@ copilot-relay stop
 停止了找到的每个中继，或一个都没有找到时，以 `0` 退出；无法检查进程，或无法停止找到的中继时，
 以 `1` 退出。
 
-服务管理器可能在 `stop` 之后再次启动中继；每个服务页面都说明了 `stop` 与对应服务管理器的关系。
+它先删除 `start --background` 创建的任务，使系统不再启动中继，并说明如何重新启用。你自己编写的任务
+不会被删除，可能会再次启动中继。
 为什么 `stop` 搜索所有端口，而 `status` 只检查配置端口，见[内部实现](ZH-Internals.md)中的
 “生命周期：status 和 stop 问的是不同的问题”。
 
@@ -122,8 +127,9 @@ copilot-relay restart
 与 `stop` 不同，它需要有效的 `config.yaml`：文件无法加载时，它在停止任何东西之前就以 `1` 退出。
 无法停止正在运行的中继时，也以 `1` 退出。此后它的退出方式与 `start` 相同。
 
-升级后运行它，让中继提供你安装的版本。由服务管理器运行的中继应通过该服务管理器重启；见
-[日志与问题排查](ZH-Logging-Troubleshooting.md)中的“新版本似乎没有生效”。
+中继在后台运行时，`restart` 会让它重新在后台启动，而不是在终端里启动，并在它响应后以 `0` 退出。
+
+升级后运行它，让中继提供你安装的版本。
 
 ## `status`
 

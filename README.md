@@ -62,7 +62,7 @@ Tab completion: `eval "$(copilot-relay completion zsh)"` in `~/.zshrc`. Every co
 **[Open the Wiki](https://github.com/D0n9X1n/copilot-relay/wiki)** · **[English / 中文](wiki/README.md)**
 
 - [Configure models and deep checks](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)
-- Run at login: [macOS](wiki/EN-macOS-LaunchAgent.md) · [Windows](wiki/EN-Windows-Service.md) · [Linux](wiki/EN-Linux-systemd.md)
+- [Run in the background](wiki/EN-Background.md) · [中文](wiki/ZH-Background.md)
 - [GitHub Copilot app](wiki/EN-Copilot-App.md) · [Prompt caching](wiki/EN-Prompt-Caching.md) · [Troubleshoot](wiki/EN-Logging-Troubleshooting.md) · [Architecture](wiki/EN-Architecture.md) · [Contribute](wiki/EN-Development.md)
 
 **Personal use only.** All forwarded usage runs on your own Copilot seat and limits; never let another person use your relay

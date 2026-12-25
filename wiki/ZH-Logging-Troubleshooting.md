@@ -613,16 +613,8 @@ copilot-relay 0.3.0
 copilot-relay restart
 ```
 
-如果是以服务方式运行的，请通过服务管理器重启，而不是通过 CLI。在 macOS 上启用了
-`KeepAlive` 时，launchd 可能在 `copilot-relay restart` 之下把任务重新拉起，导致重启
-静默地没有生效 —— 此时用：
-
-```sh
-launchctl kickstart -k "gui/$(id -u)/com.d0n9x1n.copilot-relay"
-```
-
-然后重新检查 `status`。参见 [macOS](ZH-macOS-LaunchAgent.md)、
-[Linux](ZH-Linux-systemd.md) 或 [Windows](ZH-Windows-Service.md) 页面。
+它也会重启用 `start --background` 启动的中继。你自己编写的任务需要通过对应的服务管理器重启；要替换它，见
+[在后台运行](ZH-Background.md)。
 
 `version unknown` 表示守护进程比 v0.3.1 更旧，根本不报告自己的版本；重启之后这一行才
 有意义。版本不一致永远不会改变退出码 —— 中继是能用的，只是它不是你装的那个构建。

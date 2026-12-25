@@ -9,6 +9,7 @@ import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
 import { applyYoungGeneration, reportYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
+import { readBackgroundJob } from "~/lib/background-job"
 import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
@@ -23,6 +24,7 @@ import { loadedTokenizers, preloadTokenizers } from "~/lib/tokenizer"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
+import { startInBackground } from "./background"
 
 /**
  * Narrows the server to one that can close connections directly.
@@ -329,7 +331,30 @@ export const start = defineCommand({
     name: "start",
     description: "Start the copilot-relay HTTP server.",
   },
-  async run() {
-    await startRelay()
+  args: {
+    background: {
+      description: "Run at every login and restart after a crash, instead of in this terminal. copilot-relay stop undoes it.",
+      type: "boolean",
+    },
+  },
+  async run({ args }) {
+    if (args.background) {
+      await startInBackground()
+      return
+    }
+
+    try {
+      await startRelay()
+    } catch (error) {
+      // A background job has no terminal, so the reason a start failed must be in the log.
+      const portTaken = (error as NodeJS.ErrnoException).code === "EADDRINUSE"
+      log.error("copilot-relay could not start:", portTaken ? "the port is already in use" : error)
+      if (portTaken && await readBackgroundJob()) {
+        log.error("The relay already runs in the background: copilot-relay status")
+      }
+
+      await flushLogs()
+      process.exit(1)
+    }
   },
 })

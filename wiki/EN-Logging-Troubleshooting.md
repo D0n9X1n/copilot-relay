@@ -709,16 +709,8 @@ the process already running, so the two disagree until it restarts:
 copilot-relay restart
 ```
 
-Under a service manager, restart through it rather than through the CLI. On macOS
-with `KeepAlive`, launchd can relaunch the job out from under
-`copilot-relay restart`, so the restart silently does not take — use:
-
-```sh
-launchctl kickstart -k "gui/$(id -u)/com.d0n9x1n.copilot-relay"
-```
-
-and re-check `status`. See the [macOS](EN-macOS-LaunchAgent.md),
-[Linux](EN-Linux-systemd.md), or [Windows](EN-Windows-Service.md) page.
+This also restarts a relay started with `start --background`. A job you wrote yourself has to be
+restarted through your service manager; see [Run in the background](EN-Background.md) to replace it.
 
 `version unknown` means the daemon predates v0.3.1 and does not report its
 version at all; restarting it makes the row meaningful. A mismatch never changes
