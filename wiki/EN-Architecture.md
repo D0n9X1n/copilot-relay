@@ -119,7 +119,8 @@ translated history.
 | `src/setup.ts`, `src/lib/client-setup.ts` | Plan and apply client settings, one adapter per client |
 | `src/models.ts`, `src/models-select.ts` | List, probe and choose models |
 | `src/logs.ts`, `src/replay.ts` | Read the log; rerun a captured request offline |
-| `src/cache.ts`, `src/usage.ts` | Prompt-cache hit rates from the log; Copilot plan and quota from GitHub |
+| `src/cache.ts`, `src/usage.ts` | Prompt-cache hit rates from the log; Copilot plan and quota from GitHub, or tokens and estimated cost |
+| `src/lib/usage-totals.ts`, `src/lib/usage-report.ts` | Daily token and cost totals; the `usage --by` reports |
 | **Server and routes** | |
 | `src/server.ts` | Admission, request log, probes, unknown routes |
 | `src/routes/claude.ts` | Messages, token counting, model list |
@@ -195,6 +196,7 @@ Everything the relay writes for itself is under `~/.copilot-relay/`:
 | `codex-models.json` | The model catalog for Codex |
 | `client-picks.json`, `client-verifications/`, `setup-receipts/` | Which clients you chose and what setup wrote |
 | `backups/`, `imports/` | First originals of changed settings; the Claude Desktop import file |
+| `usage.json` | Daily token and cost totals per model and route |
 | `update-check.json` | The last answer from npm |
 
 A capture folder holds `meta.json`, `client-request.bin`, `client-response.bin`, and

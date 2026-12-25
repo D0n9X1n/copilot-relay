@@ -18,6 +18,7 @@ apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
 updateCheck: true
+dailyBudgetUsd:
 logLevel: info
 captureFailures: true
 logRetentionDays: 3
@@ -41,6 +42,7 @@ models:
 | `copilotBaseUrl` | `https://api.githubcopilot.com` | Copilot API 地址。只有公司使用自己的地址时才需要改。见 [copilotBaseUrl 规则](#copilotbaseurl-规则)。 |
 | `upstreamProxy` | 空 | 访问 Copilot、GitHub 和 npm 时使用的代理：留空、`env` 或一个 URL。见[代理](#代理)。 |
 | `updateCheck` | `true` | 允许 `status` 向 npm 查询新版本，每天最多一次。`false` 关闭查询。见[命令](ZH-Commands.md)。 |
+| `dailyBudgetUsd` | 空 | 一个本地日期的估算费用上限（美元），例如 `25` 或 `7.50`。超过时中继记录一条 `error` 日志，`status` 和 `usage --by day` 显示警告。它从不阻止请求。见[命令](ZH-Commands.md)。 |
 | `logLevel` | `info` | `error`、`info` 或 `debug`。`debug` 还会保存每个请求和响应的正文。见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
 | `captureFailures` | `true` | 把失败或结果不明的请求的正文保存在磁盘上，**不脱敏**。`false` 关闭它，但 `debug` 仍会保存全部正文。见[日志与问题排查](ZH-Logging-Troubleshooting.md)。 |
 | `logRetentionDays` | `3` | 日志和捕获保留多少个本地日历日，包含今天。最少为 1。 |

@@ -252,6 +252,16 @@ test("the recent row counts the last hour's failures and names the most common c
   assert.doesNotMatch(render(baseStatus), /^ {2}\S+ recent/m)
 })
 
+test("a daily budget adds one row with today's estimate", () => {
+  const withBudget = (costTodayUsd: number | null | undefined) =>
+    renderStatus({ ...runningStatus, config: { ...runningStatus.config, dailyBudgetUsd: 25 }, costTodayUsd }, false, true)
+
+  assert.ok(withBudget(12.3).includes("  ✓ budget    $12.30 estimated today, within dailyBudgetUsd $25"))
+  assert.ok(withBudget(31).includes("  ! budget    $31.00 estimated today, above dailyBudgetUsd $25"))
+  assert.ok(withBudget(null).includes("  – budget    unknown (could not read usage.json)"))
+  assert.doesNotMatch(renderStatus(runningStatus, false, true).join("\n"), /^ {2}\S+ budget/m)
+})
+
 test("a newer version is one row that names the command, whether or not a relay runs", () => {
   const row = "  ! update    1.1.0 is available: npm install -g copilot-relay@latest"
   for (const status of [baseStatus, runningStatus]) {
@@ -837,6 +847,12 @@ test("names the direct route for an unset upstreamProxy", () => {
   assert.match(out, /^\s+upstreamProxy\s+\(unset — connects directly\)$/m)
 })
 
+test("shows a daily budget, or that none is set, in text and in --json", () => {
+  assert.match(render(runningStatus), /^\s+dailyBudgetUsd\s+\(unset — no daily budget\)$/m)
+  assert.equal(baseConfig.dailyBudgetUsd, null)
+  assert.match(render({ ...runningStatus, config: { ...baseConfig, dailyBudgetUsd: 25 } }), /^\s+dailyBudgetUsd\s+25$/m)
+})
+
 test("prints upstreamProxy env as written", () => {
   const out = render({
     ...runningStatus,
@@ -877,7 +893,7 @@ test("keeps the --json config key set stable when optional keys are unset", () =
     config: Record<string, unknown>
   }
 
-  assert.equal(Object.keys(parsed.config).length, 15)
+  assert.equal(Object.keys(parsed.config).length, 16)
   assert.ok("webSearchBackend" in parsed.config)
   assert.equal(parsed.config.webSearchBackend, null)
   assert.ok("upstreamProxy" in parsed.config)
@@ -986,7 +1002,7 @@ test("hides copilot base url path, query and fragment in --json output", () => {
 
   const parsed = JSON.parse(serialized) as { config: Record<string, unknown> }
   // Key set and count must not shift just because one value is now redacted.
-  assert.equal(Object.keys(parsed.config).length, 15)
+  assert.equal(Object.keys(parsed.config).length, 16)
   assert.ok(String(parsed.config.copilotBaseUrl).includes("https://gateway.example"))
 })
 

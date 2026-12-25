@@ -334,11 +334,12 @@ test("a converted relay with an apiKey admits only keyed clients and applies a r
   assert.equal(await statusOf(`${baseUrl}/v1/models`, { headers: { "x-api-key": firstKey } }), 200)
 
   // Claude Code sends ANTHROPIC_AUTH_TOKEN as Authorization: Bearer.
-  const message = await fetch(`${baseUrl}/v1/messages`, {
+  const sendMessage = (key: string) => fetch(`${baseUrl}/v1/messages`, {
     method: "POST",
-    headers: { authorization: `Bearer ${firstKey}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
     body: JSON.stringify({ model: "gpt-fixture-chat", max_tokens: 16, messages: [{ role: "user", content: "Reply ok" }] }),
   })
+  const message = await sendMessage(firstKey)
   assert.equal(message.status, 200)
   assert.deepEqual((await message.json() as { content: unknown }).content, [{ type: "text", text: "ok" }])
 
@@ -373,7 +374,15 @@ test("a converted relay with an apiKey admits only keyed clients and applies a r
   assert.equal(report.config.apiKey, "[redacted]")
 
   await waitFor(relay, async () => (await reloads()) >= 2)
+
+  // A call made just before the relay stops is in the totals too, beside the first message and the
+  // one status --deep sent. On Windows the stop is a kill, so only a call the relay had time to save is.
+  assert.equal((await sendMessage(secondKey)).status, 200)
   await stopRelay(relay)
+  if (process.platform !== "win32") {
+    const { totals } = JSON.parse(await fs.readFile(path.join(home.appDir, "usage.json"), "utf8")) as { totals: Array<{ requests: number }> }
+    assert.equal(totals.reduce((sum, total) => sum + total.requests, 0), 3)
+  }
 
   const logs = await readLogs(home.appDir)
   assert.match(logs, / -> 401 /)

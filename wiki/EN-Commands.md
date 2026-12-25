@@ -20,7 +20,7 @@ reached through `upstreamProxy` when it is set.
 | `auth` | Signs in to GitHub |
 | `setup` | Writes the settings of Claude Code, Codex and Copilot clients |
 | `models` | Lists, searches, tests or selects Copilot models |
-| `usage` | Shows the Copilot plan and quota |
+| `usage` | Shows the Copilot plan and quota; with `--by`, tokens and estimated cost |
 | `cache` | Reports prompt-cache hit rates |
 | `logs` | Follows the log, or shows one request |
 | `replay` | Runs a recorded request again, offline |
@@ -143,6 +143,11 @@ that stops without an error is not counted as one, because the log does not show
 unknown when the log cannot be read, and with `logLevel: error`, which does not log requests that
 work. `--json` has `requests`, `failed` and `causes` (`network`, `upstream5xx`, `rateLimit`,
 `refused`, `other`) under `recent`, which is `null` when unknown and absent when no relay runs.
+
+### Budget
+
+With `dailyBudgetUsd` set, `budget` compares it with today's estimated cost and is marked `!` above
+it. `--json` has the estimate as `costTodayUsd`, or `null` when it cannot be read.
 
 ### Update check
 
@@ -293,14 +298,60 @@ clients), **Back** and **Choose clients**.
 
 ## `usage`
 
-Shows the Copilot plan of the signed-in account and what is left of each quota. No relay needs to
-run. A quota below 20% is marked `!`, and below 5% `✗`. The numbers are GitHub's own, not rounded.
-`--json` prints the fields as one JSON object, with `null` for a field GitHub did not report.
+```sh
+copilot-relay usage                                  # plan and quota left
+copilot-relay usage --by model                       # cost of the last 30 days
+copilot-relay usage --by day --since 2026-12-01
+```
 
-- **Reads:** `github_token`, `config.yaml`.
+| Option | What it does |
+| --- | --- |
+| `--by` | Show tokens and estimated cost by `model`, `day` or `session`. |
+| `--since` | With `--by`, the start: a duration such as `6h` or `2d`, or an ISO date or time. Without it, the last 30 days, or all kept logs by session. |
+| `--json` | Print the plan and quota as one JSON object, or the `--by` rows as an array. |
+
+Without `--by`, shows the Copilot plan of the signed-in account and what is left of each quota. A
+quota below 20% is marked `!`, and below 5% `✗`. The numbers are GitHub's own, not rounded. In
+`--json`, a field GitHub did not report is `null`. No relay needs to run.
+
+- **Reads:** `github_token`, `config.yaml`; with `--by`, only `usage.json` or `logs/`, and the
+  budget in `config.yaml`.
 - **Writes:** nothing, not even the log.
-- **Contacts:** GitHub. It never signs in: run `copilot-relay auth` first.
-- **Exits:** `0` with the report. `1` with one line on stderr that gives the reason.
+- **Contacts:** GitHub; with `--by`, nothing. It never signs in: run `copilot-relay auth` first.
+- **Exits:** `0` with the report, also an empty one. `1` with one line on stderr that gives the
+  reason.
+
+### Tokens and estimated cost
+
+```text
+Usage by model · estimated cost · last 30 days
+
+  MODEL            REQUESTS  INPUT  CACHED  WRITES  OUTPUT     COST
+  claude-opus-5.5     1,204   2.1M  148.3M    6.4M    1.9M  $137.72
+  gpt-6.2-astra         310   4.8M   21.5M       0  402.1K   $63.08
+```
+
+`--by model` and `--by day` read the daily totals in `~/.copilot-relay/usage.json`,
+which outlive the logs. `--by session` reads the retained logs. None needs a running
+relay, contacts anything or writes a file.
+
+- `COST` is an estimate at the catalog's price when each call ended, not a bill. Without
+  a cache price, cached tokens count at the input price. `–` means no known price; a
+  free model shows `$0`.
+- `REQUESTS` counts calls to Copilot that answered HTTP 200 with token counts. One
+  WebSearch request can make several. The startup check and `models --deep` are not counted.
+- `INPUT`, `CACHED` and `WRITES` never overlap, whatever the route reports.
+- `--by model` and `--by day` count whole local days. `--by session` starts at the exact
+  time, so give a date to compare it with a day.
+- A session is a short one-way hash of the client's own session ID; `unknown` means the
+  client sent none. The table shows the ten dearest; `--json` lists all.
+- `--by day` marks a day above `dailyBudgetUsd` with `!`.
+- The relay saves new calls every 5 seconds and when it stops; a crash can lose the last
+  few seconds. Totals start when an updated relay is restarted.
+
+`--json` prints one object per row, with `estimatedCostUsd` `null` when unknown and
+`unpricedRequests` for the calls it leaves out. An empty report exits `0`; an invalid
+option or an unreadable totals file exits `1`.
 
 ## `cache`
 

@@ -41,7 +41,7 @@ copilot-relay start    # serve in the foreground; never writes client settings
 ```
 
 Then run `claude` in a **second terminal** and enter `/model`. After applying settings, follow the client’s Wiki link to load or finish setup ([client instructions](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)). Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
-Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`. `status` asks npm once a day for a newer version; `updateCheck: false` turns that off. On macOS and Linux with Node 26.1 or later, `youngGenerationMiB` (default `4`) caps V8's young generation to keep resident memory down ([details](wiki/EN-Configuration.md#memory-young-generation-size) · [中文](wiki/ZH-Configuration.md#内存新生代大小)).
+Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`. `status` asks npm once a day for a newer version; `updateCheck: false` turns that off. `dailyBudgetUsd` warns when a day's estimated cost passes it. On macOS and Linux with Node 26.1 or later, `youngGenerationMiB` (default `4`) caps V8's young generation to keep resident memory down ([details](wiki/EN-Configuration.md#memory-young-generation-size) · [中文](wiki/ZH-Configuration.md#内存新生代大小)).
 
 ## Everyday commands
 
@@ -52,7 +52,7 @@ Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model
 | `copilot-relay models --deep --model claude-opus-5.5` | Tests one model end to end (**consumes Copilot usage**) |
 | `copilot-relay cache` | Prompt-cache hit rate per model; `--hourly`, `--daily`, `--timeline`, `--since 6h`, `--json` |
 | `copilot-relay logs` | Follows the local log from its last ten lines; `--errors` shows only errors, `--request <id>` one request |
-| `copilot-relay usage` | Your Copilot plan and quota left, straight from GitHub |
+| `copilot-relay usage` | Your Copilot plan and quota left, straight from GitHub; `--by model`, `day` or `session` shows tokens and estimated cost |
 | `copilot-relay stop` | Stops the relay when you are done |
 
 Tab completion: `eval "$(copilot-relay completion zsh)"` in `~/.zshrc`. Every command and option is in [Commands](wiki/EN-Commands.md).

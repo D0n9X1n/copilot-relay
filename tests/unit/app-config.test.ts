@@ -7,6 +7,7 @@ import {
   normalizeCopilotBaseUrl,
   normalizeLogLevel,
   normalizeThinkEffort,
+  normalizeDailyBudgetUsd,
   normalizeUpstreamProxy,
   normalizeUpstreamTimeoutSeconds,
 } from "../../src/lib/app-config"
@@ -440,6 +441,27 @@ test("rejects a short, spaced, non-ASCII or non-string apiKey without repeating 
     assert.throws(
       () => normalizeApiKey(value),
       { message: "Invalid apiKey: expected empty, or at least 16 visible ASCII characters with no spaces; leave it empty to accept any key" },
+      String(value),
+    )
+  }
+})
+
+test("accepts an empty daily budget or an amount above zero", () => {
+  for (const value of [undefined, "", "  "]) {
+    assert.equal(normalizeDailyBudgetUsd(value), undefined)
+  }
+
+  assert.equal(normalizeDailyBudgetUsd("25"), 25)
+  assert.equal(normalizeDailyBudgetUsd(" 7.50 "), 7.5)
+})
+
+// Why: 0 could mean either no budget or no spending, and the value is never repeated because one
+// typed under the wrong key can be a credential.
+test("rejects a daily budget that is not an amount above zero, without repeating it", () => {
+  for (const value of ["0", "0.00", "-5", "$25", "1e3", "Infinity", "SECRET", "9".repeat(400), true]) {
+    assert.throws(
+      () => normalizeDailyBudgetUsd(value),
+      { message: "Invalid dailyBudgetUsd: expected empty, or an amount above 0 such as 25 or 7.50" },
       String(value),
     )
   }

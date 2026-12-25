@@ -110,7 +110,8 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/setup.ts`、`src/lib/client-setup.ts` | 规划并应用客户端设置，每个客户端一个适配器 |
 | `src/models.ts`、`src/models-select.ts` | 列出、探测和选择模型 |
 | `src/logs.ts`、`src/replay.ts` | 读取日志；离线重放捕获的请求 |
-| `src/cache.ts`、`src/usage.ts` | 从日志读出 prompt 缓存命中率；GitHub 报告的 Copilot 套餐与配额 |
+| `src/cache.ts`、`src/usage.ts` | 从日志读出 prompt 缓存命中率；GitHub 报告的 Copilot 套餐与配额，或 token 与估算费用 |
+| `src/lib/usage-totals.ts`、`src/lib/usage-report.ts` | 每日 token 与费用合计；`usage --by` 报告 |
 | **服务与路由** | |
 | `src/server.ts` | 接入检查、请求日志、探测接口、未知路由 |
 | `src/routes/claude.ts` | Messages、token 计数、模型列表 |
@@ -182,6 +183,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `codex-models.json` | 供 Codex 使用的模型目录 |
 | `client-picks.json`、`client-verifications/`、`setup-receipts/` | 你选了哪些客户端，以及 setup 写了什么 |
 | `backups/`、`imports/` | 被修改设置的首份原件；Claude Desktop 导入文件 |
+| `usage.json` | 按模型与路由的每日 token 与费用合计 |
 | `update-check.json` | npm 最近一次的答复 |
 
 每个捕获目录包含 `meta.json`、`client-request.bin`、`client-response.bin`，以及每次上游调用的

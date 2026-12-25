@@ -498,6 +498,14 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 - **`status` 从日志文本统计请求**（`src/lib/recent-requests.ts`）。改变措辞会破坏统计；
   `tests/integration/recent-requests.test.ts` 用真实条目检查它。
 
+## 用量合计
+
+- `RequestTrace.logCompletion` 为调用计价并写日志，再把 `parseCompletionLine` 读回的结果交给 `recordUsage`，所以日志与 `usage.json` 统计同一批调用。
+- 只有由 `startRelay` 启动的中继才记录。请求从不等待写入：一个定时器每 5 秒加入等待中的数量，关停时再写一次。
+- 写入成功后数量才离开内存，所以重启或第二个中继都不会重复或丢失调用。损坏的文件保持原样。
+- `session=` 是 SHA-256 的 8 位十六进制，从不发给上游。`usage.json` 不含会话，所以 `--by session` 读取日志。
+- 预算警告比较写入前后当天的费用，所以重启不会重复警告。
+
 ## 终端视图
 
 每个命令的视图都用 `src/lib/terminal.ts` 构建。JSON 从不经过它。

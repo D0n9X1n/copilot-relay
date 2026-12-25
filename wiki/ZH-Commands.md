@@ -20,7 +20,7 @@
 | `auth` | 登录 GitHub |
 | `setup` | 写入 Claude Code、Codex 和 Copilot 客户端的设置 |
 | `models` | 列出、搜索、测试或选择 Copilot 模型 |
-| `usage` | 显示 Copilot 套餐和配额 |
+| `usage` | 显示 Copilot 套餐和配额；加 `--by` 时显示 token 与估算费用 |
 | `cache` | 报告 prompt 缓存命中率 |
 | `logs` | 跟踪日志，或显示一个请求 |
 | `replay` | 离线重放一个录制的请求 |
@@ -122,6 +122,11 @@ HTTP 200 之后中断的流算失败，客户端自己结束的请求不算。�
 因为日志看不出来。日志无法读取时状态为未知；`logLevel: error` 不记录成功的请求，因此也是未知。
 `--json` 在 `recent` 下给出 `requests`、`failed` 和 `causes`（`network`、`upstream5xx`、
 `rateLimit`、`refused`、`other`）；未知时 `recent` 为 `null`，没有中继在运行时没有这个键。
+
+### 预算
+
+设置 `dailyBudgetUsd` 后，`budget` 把它与今天的估算费用对比，超过时标记为 `!`。`--json` 以
+`costTodayUsd` 给出估算值，无法读取时为 `null`。
 
 ### 更新检查
 
@@ -262,14 +267,54 @@ apply**（同时应用到客户端）、**Back**（返回）和 **Choose clients
 
 ## `usage`
 
-显示已登录账号的 Copilot 套餐，以及每项配额还剩多少。不需要中继在运行。剩余不足 20% 的配额标记为
-`!`，不足 5% 标记为 `✗`。数字是 GitHub 给出的原值，不取整。`--json` 打印一个 JSON 对象，
-未报告的字段为 `null`。
+```sh
+copilot-relay usage                                  # 套餐和剩余配额
+copilot-relay usage --by model                       # 最近 30 天的费用
+copilot-relay usage --by day --since 2026-12-01
+```
 
-- **读取：** `github_token`、`config.yaml`。
+| 选项 | 作用 |
+| --- | --- |
+| `--by` | 按模型（`model`）、按天（`day`）或按会话（`session`）显示 token 与估算费用。 |
+| `--since` | 与 `--by` 一起使用，指定起点：时长（如 `6h` 或 `2d`），或 ISO 日期或时间。不给出时为最近 30 天；按会话时为全部保留的日志。 |
+| `--json` | 把套餐与配额打印成一个 JSON 对象，或把 `--by` 的各行打印成数组。 |
+
+不加 `--by` 时，显示已登录账号的 Copilot 套餐，以及每项配额还剩多少。剩余不足 20% 的配额标记为
+`!`，不足 5% 标记为 `✗`。数字是 GitHub 给出的原值，不取整。在 `--json` 中，GitHub 未报告的字段为
+`null`。不需要中继在运行。
+
+- **读取：** `github_token`、`config.yaml`；加 `--by` 时只读取 `usage.json` 或 `logs/`，以及
+  `config.yaml` 中的预算。
 - **写入：** 无，日志也不写。
-- **联系：** GitHub。它从不登录：请先运行 `copilot-relay auth`。
-- **退出码：** 打印了报告时为 `0`。否则为 `1`，并在 stderr 打印一行原因。
+- **联系：** GitHub；加 `--by` 时不联系任何服务。它从不登录：请先运行 `copilot-relay auth`。
+- **退出码：** 打印了报告（包括空报告）时为 `0`。否则为 `1`，并在 stderr 打印一行原因。
+
+### Token 与估算费用
+
+```text
+Usage by model · estimated cost · last 30 days
+
+  MODEL            REQUESTS  INPUT  CACHED  WRITES  OUTPUT     COST
+  claude-opus-5.5     1,204   2.1M  148.3M    6.4M    1.9M  $137.72
+  gpt-6.2-astra         310   4.8M   21.5M       0  402.1K   $63.08
+```
+
+`--by model` 和 `--by day` 读取 `~/.copilot-relay/usage.json` 中的每日合计，它比日志保留得更久。
+`--by session` 读取保留的日志。三者都不需要中继在运行，不联系任何服务，也不写文件。
+
+- `COST` 是按每次调用结束时的目录价格得出的估算，不是账单。没有缓存价格时，缓存 token 按输入价格计算。
+  `–` 表示没有已知价格；免费模型显示 `$0`。
+- `REQUESTS` 统计以 HTTP 200 答复并报告 token 数量的 Copilot 调用。一个 WebSearch 请求可能产生多次调用。
+  启动检查和 `models --deep` 不计入。
+- 无论路由怎样报告，`INPUT`、`CACHED` 和 `WRITES` 都不重叠。
+- `--by model` 和 `--by day` 按完整的本地日期统计。`--by session` 从确切时间开始，所以要与某天对比时请给出日期。
+- 会话是客户端自己的会话 ID 的简短单向哈希；`unknown` 表示客户端没有发送。表格显示费用最高的十个，
+  `--json` 列出全部。
+- `--by day` 用 `!` 标记超过 `dailyBudgetUsd` 的日期。
+- 中继每 5 秒以及停止时保存新的调用；崩溃可能丢失最后几秒。合计从更新后的中继重启时开始。
+
+`--json` 每行打印一个对象，未知费用的 `estimatedCostUsd` 为 `null`，`unpricedRequests` 是没有计入费用的
+调用数。空报告以 `0` 退出；选项无效或合计文件无法读取时以 `1` 退出。
 
 ## `cache`
 

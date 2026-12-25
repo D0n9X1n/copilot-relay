@@ -21,6 +21,7 @@ import { runtimeState } from "~/lib/state"
 import { printableCell, terminalText } from "~/lib/terminal"
 import { loadedTokenizers, preloadTokenizers } from "~/lib/tokenizer"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
+import { setDailyBudget, startUsageTotals, stopUsageTotals } from "~/lib/usage-totals"
 import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
 import { startInBackground } from "./background"
@@ -193,6 +194,7 @@ export async function startRelay(
     // Admission reads this for every request, so a changed key applies to the next one.
     config.apiKey = nextConfig.apiKey
     config.captureFailures = nextConfig.captureFailures
+    setDailyBudget(nextConfig.dailyBudgetUsd)
     runtimeState.modelRouting = { models: nextConfig.models }
   }
 
@@ -240,6 +242,7 @@ export async function startRelay(
     log.error("Tokenizer preload failed; count_tokens loads tokenizers on first use:", error)
   }
 
+  startUsageTotals()
   const server = await startServer(config)
   await writeRelayPidFile(config)
 
@@ -323,6 +326,7 @@ export async function startRelay(
     clearInterval(configWatcher)
     await clearRelayPidFile()
     await flushCaptures()
+    await stopUsageTotals()
     await flushLogs()
   }
 }

@@ -336,7 +336,7 @@ copilot-relay status --deep
 | `send upstream`、`return from upstream` | 一次 Copilot 调用，带有 `path`、`status`、`ms` 和 `attempt` |
 | `request failed; retrying (1/5)` | 连接中断并再次发送，附有原因 |
 | `Failed to create responses`、`Failed to create chat completions` | Copilot 的错误，后面是请求的一部分 |
-| `completion path=…` | 一次 Copilot 回答如何结束，以及它的 token |
+| `completion path=…` | 一次 Copilot 回答如何结束，以及它的 token；客户端给出会话时有 `session`（简短的单向哈希）；模型有价格时有 `estimated_cost_usd` |
 | `stream completed` | 流已关闭。这**不**表示回答是好的 |
 | `request outcome` | 整个请求如何结束：`stop_reason` 或 `finish_reason`、`terminal`、`error` 和 token |
 | `capture=… capture_state=complete` | 失败的请求保存在哪里 |

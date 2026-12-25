@@ -44,6 +44,8 @@ export interface AppConfig {
   webSearchBackend?: string
   upstreamProxy?: string
   claudeUpstreamApi?: "auto" | "messages" | "chat-completions"
+  // The estimated cost per local day above which the relay logs a warning; it never blocks a request.
+  dailyBudgetUsd?: number
 }
 
 /**
@@ -72,6 +74,7 @@ const defaultConfig: AppConfig = {
   // install with an unrelated HTTPS_PROXY set must not silently change its route.
   upstreamProxy: undefined,
   claudeUpstreamApi: "auto",
+  dailyBudgetUsd: undefined,
 }
 
 const isLogLevelName = (value: unknown): value is LogLevelName =>
@@ -416,6 +419,22 @@ export const normalizeUpstreamTimeoutSeconds = (
   return timeout
 }
 
+// Zero is refused rather than read as "no budget" or "no spending". The value is never repeated, for
+// the reason given in normalizeLogLevel.
+export const normalizeDailyBudgetUsd = (value: unknown): number | undefined => {
+  const text = typeof value === "string" ? value.trim() : value
+  if (text === undefined || text === "") {
+    return undefined
+  }
+
+  const amount = typeof text === "string" && /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new ConfigValidationError("Invalid dailyBudgetUsd: expected empty, or an amount above 0 such as 25 or 7.50")
+  }
+
+  return amount
+}
+
 const readDefaultConfigTemplate = async (): Promise<string> => {
   let currentDir = dirname(fileURLToPath(import.meta.url))
 
@@ -454,6 +473,7 @@ const configAliases: Record<string, string> = {
   upstream_timeout_seconds: "upstreamTimeoutSeconds",
   web_search_backend: "webSearchBackend",
   claude_upstream_api: "claudeUpstreamApi",
+  daily_budget_usd: "dailyBudgetUsd",
 }
 
 const configKeys = Object.keys(defaultConfig) as Array<keyof AppConfig>
@@ -696,6 +716,10 @@ const serializeConfig = (config: AppConfig): string =>
     "# Claude upstream protocol: auto, messages, or chat-completions.",
     `claudeUpstreamApi: ${config.claudeUpstreamApi ?? "auto"}`,
     "",
+    "# Log a warning when a day's estimated cost in USD passes this amount. Empty sets none;",
+    "# requests are never blocked.",
+    `dailyBudgetUsd: ${config.dailyBudgetUsd ?? ""}`,
+    "",
     "# Ordered upstream Copilot model IDs. The first is the default.",
     "models:",
     ...config.models.map((id) => `  - ${id}`),
@@ -723,6 +747,7 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   webSearchBackend: normalizeString(raw.webSearchBackend),
   upstreamProxy: normalizeUpstreamProxy(raw.upstreamProxy),
   claudeUpstreamApi: normalizeClaudeUpstreamApi(raw.claudeUpstreamApi) ?? defaultConfig.claudeUpstreamApi,
+  dailyBudgetUsd: normalizeDailyBudgetUsd(raw.dailyBudgetUsd),
 })
 
 // Replace the first old field with the list. A validated old scalar cannot contain a literal

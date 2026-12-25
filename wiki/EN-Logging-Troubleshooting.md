@@ -356,7 +356,7 @@ midnight. Each entry is one line, `<UTC time> <level> <message>`:
 | `send upstream`, `return from upstream` | One call to Copilot, with its `path`, `status`, `ms` and `attempt` |
 | `request failed; retrying (1/5)` | A lost connection that is sent again, with the cause |
 | `Failed to create responses`, `Failed to create chat completions` | Copilot's error, then a part of the request |
-| `completion path=…` | How one Copilot answer ended, with its tokens |
+| `completion path=…` | How one Copilot answer ended, with its tokens; `session`, a short one-way hash, when the client named its session; `estimated_cost_usd` when the model has a price |
 | `stream completed` | The stream closed. It does **not** mean that the answer was good |
 | `request outcome` | How the whole request ended: `stop_reason` or `finish_reason`, `terminal`, `error` and tokens |
 | `capture=… capture_state=complete` | Where the failed request is stored |

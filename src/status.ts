@@ -25,6 +25,8 @@ import {
 } from "~/lib/redact"
 import { readRecentRequests, type FailureCause, type RecentRequests } from "~/lib/recent-requests"
 import { loadUndici } from "~/lib/undici"
+import { formatUsd } from "~/lib/usage-report"
+import { readCostToday } from "~/lib/usage-totals"
 import { findNewerVersion, npmRegistry } from "~/lib/update-check"
 import { appVersion } from "~/lib/version"
 import { boldText, colorEnabled, colorText, displayWidth, heading, mark, printableCell, unicodeEnabled, withoutHiddenCharacters, wrapText } from "~/lib/terminal"
@@ -61,7 +63,7 @@ interface ProbeResult {
  * Derived from AppConfig rather than restated, so a new config key cannot be
  * added without this type following it automatically. Deliberate differences:
  *
- * `webSearchBackend` and `upstreamProxy` are null rather than undefined when
+ * `webSearchBackend`, `upstreamProxy` and `dailyBudgetUsd` are null rather than undefined when
  * unset. JSON.stringify drops undefined properties, so leaving them optional
  * would make `status --json` omit those keys on a default install but emit
  * them on a customized one; anything parsing that deserves a stable key set.
@@ -77,7 +79,8 @@ interface ProbeResult {
  * `upstreamProxy` is the display form too: a proxy URL can carry a user name
  * and password, so only its origin is shown.
  */
-type StatusConfig = Omit<AppConfig, "upstreamProxy" | "webSearchBackend"> & {
+type StatusConfig = Omit<AppConfig, "dailyBudgetUsd" | "upstreamProxy" | "webSearchBackend"> & {
+  dailyBudgetUsd: number | null
   upstreamProxy: string | null
   webSearchBackend: string | null
 }
@@ -89,6 +92,7 @@ export const toStatusConfig = (config: AppConfig): StatusConfig => ({
   upstreamProxy: config.upstreamProxy === undefined ? null : formatUpstreamProxyForDisplay(config.upstreamProxy),
   webSearchBackend: config.webSearchBackend ?? null,
   claudeUpstreamApi: config.claudeUpstreamApi ?? "auto",
+  dailyBudgetUsd: config.dailyBudgetUsd ?? null,
 })
 
 export interface RelayStatus {
@@ -103,6 +107,8 @@ export interface RelayStatus {
    */
   config: StatusConfig
   configPath: string
+  /** Today's estimated cost; null when it cannot be read. Set while running, with a daily budget. */
+  costTodayUsd?: number | null
   /**
    * The version the running daemon reports about itself, which is not
    * necessarily `version` — that one is whichever CLI was invoked. Undefined
@@ -221,6 +227,7 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   claudeUpstreamApi: 12,
   captureFailures: 13,
   updateCheck: 14,
+  dailyBudgetUsd: 15,
 }
 
 const configRowKeys = (
@@ -233,6 +240,7 @@ const unsetConfigText: Partial<Record<keyof StatusConfig, string>> = {
   apiKey: "(unset — clients need no key)",
   upstreamProxy: "(unset — connects directly)",
   webSearchBackend: "(unset — first eligible selected Responses model)",
+  dailyBudgetUsd: "(unset — no daily budget)",
 }
 
 /**
@@ -394,6 +402,21 @@ const backgroundRow = (job: NonNullable<RelayStatus["background"]>, color: boole
   return stateRow(failed ? "warn" : "ok", "login job", "on", job.lastExit === undefined ? "" : ` (last ended: ${job.lastExit})`, failed ? "warning" : "good", color, unicode)
 }
 
+const budgetRows = ({ config, costTodayUsd }: RelayStatus, color: boolean, unicode: boolean): Array<string> => {
+  const budget = config.dailyBudgetUsd
+  if (budget === null || costTodayUsd === undefined) {
+    return []
+  }
+
+  if (costTodayUsd === null) {
+    return [stateRow("off", "budget", "unknown", " (could not read usage.json)", "muted", color, unicode)]
+  }
+
+  const isAbove = costTodayUsd > budget
+  const detail = ` estimated today, ${isAbove ? "above" : "within"} dailyBudgetUsd $${budget}`
+  return [stateRow(isAbove ? "warn" : "ok", "budget", formatUsd(costTodayUsd, unicode), detail, isAbove ? "warning" : "good", color, unicode)]
+}
+
 const updateRows = ({ update }: RelayStatus, color: boolean, unicode: boolean): Array<string> =>
   update ?
     [stateRow("warn", "update", update.version, " is available: npm install -g copilot-relay@latest", "warning", color, unicode)]
@@ -481,7 +504,7 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
     lines.push(stateRow("off", "upstream", "not checked", " (use --deep)", "muted", color, unicode))
   }
 
-  lines.push(recentRow(status, color, unicode))
+  lines.push(recentRow(status, color, unicode), ...budgetRows(status, color, unicode))
 
   // The heading names the installed build. A version row appears only when the daemon serves another
   // build, or does not say which: then the heading alone would not answer whether an upgrade landed.
@@ -780,6 +803,7 @@ export const collectStatus = async (options: {
     pid: relay.pid,
     port: relay.port,
     recent,
+    ...(appConfig.dailyBudgetUsd !== undefined && { costTodayUsd: await readCostToday().catch(() => null) }),
     running: true,
     ...(relay.startedAt ? { startedAt: relay.startedAt } : {}),
     ...await readUpdate(),

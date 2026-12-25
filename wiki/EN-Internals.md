@@ -562,6 +562,14 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 - **`status` counts requests from log text** (`src/lib/recent-requests.ts`). A changed wording
   breaks the count; `tests/integration/recent-requests.test.ts` checks it against real entries.
 
+## Usage totals
+
+- `RequestTrace.logCompletion` prices a call, logs it and passes what `parseCompletionLine` reads back to `recordUsage`, so logs and `usage.json` count the same calls.
+- Only a relay started by `startRelay` records. No request waits for a write: one timer adds waiting counts every 5 seconds, and shutdown does so once more.
+- Counts leave memory only after a successful write, so a restart or a second relay repeats and drops nothing. A damaged file is left alone.
+- `session=` is 8 hex digits of a SHA-256, never sent upstream. `usage.json` holds no session, so `--by session` reads the logs.
+- The budget warning compares a day's cost before and after a write, so a restart does not repeat it.
+
 ## Terminal views
 
 Every command's view is built with `src/lib/terminal.ts`. JSON never passes through it.

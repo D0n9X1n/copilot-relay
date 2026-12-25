@@ -236,6 +236,18 @@ test("an invalid youngGenerationMiB stops config loading", async () => {
   }
 })
 
+test("the daily budget is unset by default, and a set one is kept as written", async () => {
+  assert.equal((await readAppConfig()).dailyBudgetUsd, undefined)
+  assert.match(await readConfigFile(), /^dailyBudgetUsd: *$/m)
+
+  await writeConfigFile("daily_budget_usd: 12.50\n")
+  assert.equal((await readAppConfig()).dailyBudgetUsd, 12.5)
+  assert.match(await readConfigFile(), /^daily_budget_usd: 12\.50$/m)
+
+  await writeConfigFile("dailyBudgetUsd: 0\n")
+  await assert.rejects(readAppConfig(), /Invalid dailyBudgetUsd/)
+})
+
 test("failure capture defaults on and persists strict boolean settings and aliases", async () => {
   assert.equal((await readAppConfig()).captureFailures, true)
   assert.match(await readConfigFile(), /^captureFailures: true$/m)

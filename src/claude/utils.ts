@@ -3,6 +3,24 @@ import type { ClaudeMessagesPayload, ClaudeResponse } from "~/claude/types"
 import { HTTPError } from "~/lib/error"
 import { getRequestReasoningEffort, isConfiguredReasoningEffort, resolveReasoningEffort, type ConfiguredReasoningEffort } from "~/lib/models"
 
+/**
+ * The session a request belongs to: the `session_id` in the JSON that Claude Code sends as
+ * metadata.user_id, or the whole value from a client that sends a plain string.
+ */
+export const claudeSessionId = (userId: unknown): unknown => {
+  if (typeof userId !== "string") {
+    return undefined
+  }
+
+  try {
+    const identity: unknown = JSON.parse(userId)
+    // An identity without a session names a device or an account, not one session.
+    return typeof identity === "object" && identity !== null ? (identity as { session_id?: unknown }).session_id : userId
+  } catch {
+    return userId
+  }
+}
+
 export const isEffortOnlyControl = (control: unknown): control is { effort: ConfiguredReasoningEffort } =>
   control !== null
   && typeof control === "object"

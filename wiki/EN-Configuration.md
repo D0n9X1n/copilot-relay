@@ -19,6 +19,7 @@ apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
 updateCheck: true
+dailyBudgetUsd:
 logLevel: info
 captureFailures: true
 logRetentionDays: 3
@@ -42,6 +43,7 @@ models:
 | `copilotBaseUrl` | `https://api.githubcopilot.com` | The Copilot API address. Change it only if your company uses its own. See [copilotBaseUrl rules](#copilotbaseurl-rules). |
 | `upstreamProxy` | empty | The proxy for all calls to Copilot, GitHub and npm: empty, `env` or a URL. See [Proxy](#proxy). |
 | `updateCheck` | `true` | Lets `status` ask npm for a newer version, at most once a day. `false` turns it off. See [Commands](EN-Commands.md). |
+| `dailyBudgetUsd` | empty | A local day's estimated cost in USD, such as `25` or `7.50`. Above it, the relay logs one `error` entry and `status` and `usage --by day` show a warning. It never blocks a request. See [Commands](EN-Commands.md). |
 | `logLevel` | `info` | `error`, `info` or `debug`. `debug` also stores every request and response body. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md). |
 | `captureFailures` | `true` | Keeps the bodies of failed or unclear requests on disk, **not redacted**. `false` stops this, but `debug` still stores all of them. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md). |
 | `logRetentionDays` | `3` | How many local days of logs and captures to keep, today included. At least 1. |
