@@ -40,7 +40,7 @@ test("the picker uses real models, labels and the common safe budgets without mo
   assert.deepEqual(settings.permissions, { allow: ["Read"] })
   const { COPILOT_RELAY_MANAGED_DESCRIPTIONS, ...otherEnv } = settings.env
   assert.match(COPILOT_RELAY_MANAGED_DESCRIPTIONS, /^[0-9a-f]{64} [0-9a-f]{64}$/)
-  assert.deepEqual(otherEnv, { ANTHROPIC_BASE_URL: input.baseUrl, ANTHROPIC_AUTH_TOKEN: "dummy", KEEP: "yes", CLAUDE_CODE_AUTO_MODE_SERVER: "0", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "16000", COPILOT_RELAY_MANAGED_LIMITS: "200000:16000" })
+  assert.deepEqual(otherEnv, { ANTHROPIC_BASE_URL: input.baseUrl, ANTHROPIC_AUTH_TOKEN: "dummy", KEEP: "yes", CLAUDE_CODE_AUTO_MODE_SERVER: "0", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "16000", COPILOT_RELAY_MANAGED_LIMITS: "200000:16000", ANTHROPIC_DEFAULT_HAIKU_MODEL: "alpha[1m]", COPILOT_RELAY_MANAGED_BACKGROUND_MODEL: "alpha[1m]" })
   assert.equal((await (await planClaudeConfig(input)).apply()).status, "unchanged")
   const current = await planClaudeConfig(input)
   await fs.writeFile(input.configPath, '{"model":"new choice"}')
@@ -275,6 +275,55 @@ test("changing the selection updates only picker-owned token limits, including r
   const next = await read()
   assert.equal(next.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined)
   assert.equal(next.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, "4096")
+})
+
+test("background work gets the cheapest priced selection, or the first one when none has a price", async () => {
+  const price = (input: number, output: number) => ({ capabilities: { price: { input, output } } })
+  for (const [selection, id, cost] of [
+    [[{ id: "dear", ...price(1, 40) }, { id: "cheap", ...price(4, 20) }, { id: "unknown" }], "cheap", "$4 input / $20 output per 1M tokens"],
+    [[{ id: "same-output", ...price(3, 9) }, { id: "less-input", ...price(2, 9) }], "less-input", "$2 input / $9 output per 1M tokens"],
+    [[{ id: "first" }, { id: "second", capabilities: { multiplier: 0 } }], "first", ""],
+  ] as const) {
+    const input = { ...await fixture(), models: [...selection] }
+    const plan = await planClaudeConfig(input)
+    assert.equal(plan.summary, `Background model: ${id}${cost && ` (${cost})`}.`)
+    assert.equal((await plan.apply()).status, "applied")
+    const settings = JSON.parse(await fs.readFile(input.configPath, "utf8"))
+    assert.equal(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, id)
+    assert.equal(settings.env.CLAUDE_CODE_SUBAGENT_MODEL, undefined)
+    assert.equal((await (await planClaudeConfig(input)).apply()).status, "unchanged")
+  }
+})
+
+test("a changed selection moves the background model setup wrote, never one the user chose", async () => {
+  const input = await fixture()
+  const read = async () => JSON.parse(await fs.readFile(input.configPath, "utf8"))
+  await (await planClaudeConfig(input)).apply()
+  const changed = { ...input, models: [models[1]!] }
+  assert.equal((await (await planClaudeConfig(changed)).apply()).status, "applied")
+  const settings = await read()
+  assert.equal(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "beta")
+
+  settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "my-model"
+  await fs.writeFile(input.configPath, JSON.stringify(settings))
+  const plan = await planClaudeConfig(input)
+  assert.equal((await plan.apply()).status, "overridden")
+  assert.match(plan.detail ?? "", /ANTHROPIC_DEFAULT_HAIKU_MODEL/)
+  assert.doesNotMatch(plan.summary ?? "", /Background model/)
+  assert.equal((await read()).env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "my-model")
+  assert.equal((await read()).env.COPILOT_RELAY_MANAGED_BACKGROUND_MODEL, undefined)
+})
+
+test("a background model set in the shell is reported beside the one setup wrote", async () => {
+  process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "shell-model"
+  try {
+    const plan = await planClaudeConfig(await fixture())
+    assert.equal(plan.status, "overridden")
+    assert.match(plan.summary ?? "", /override your picks\. Background model: Alpha Display\./)
+    assert.match(plan.detail ?? "", /ANTHROPIC_DEFAULT_HAIKU_MODEL/)
+  } finally {
+    delete process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL
+  }
 })
 
 test("refuses malformed picker entries, credentials and limits instead of replacing their values", async () => {
