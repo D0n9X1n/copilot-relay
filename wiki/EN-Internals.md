@@ -2,12 +2,8 @@
 
 [中文](ZH-Internals.md)
 
-This page is for a maintainer or a coding agent about to change the relay. It lists the rules that
-must hold, why, and the source file and symbol that holds each one. Search for the symbol.
-
-[Architecture](EN-Architecture.md) has the map of modules and flows. Settings are on
-[Configuration](EN-Configuration.md), and the log format is on
-[Logs and troubleshooting](EN-Logging-Troubleshooting.md).
+For a maintainer or a coding agent about to change the relay: the rules that must hold, why, and the
+source symbol that holds each one. [Architecture](EN-Architecture.md) maps modules and flows.
 
 ## Startup
 
@@ -54,6 +50,9 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
   nothing is signalled.
 - **`stop` works without a valid config.** The port is only a hint, and a bad edit must not leave
   the old relay running.
+- **A private relay of `launch` runs as `launch private-relay`, not `start`, and writes no pid file.**
+  So `status` and `stop` never take it for the main one. It exits when its IPC channel closes, which
+  happens even if the launcher is killed (`servePrivately` in `src/launch.ts`).
 
 ### Exit codes are a contract
 
@@ -137,6 +136,8 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
   `src/lib/setup-files.ts`. Setup then reads the result back before it reports success.
 - **A provider, key or table the relay did not write is refused, not replaced**, in
   `planClaudeConfig` and in `editCodexConfig` in `src/codex/setup.ts`.
+- **A value setup may change later has a marker beside it in `env`** (`COPILOT_RELAY_MANAGED_*`). When
+  the two differ, the user changed it and it stays.
 - **`editCodexConfig` edits lines, which keeps comments, then parses the result.** It must match the
   original except for the values the relay manages, types included.
 - **Setup asks the installed Codex for its own model entries** (`readInstalledCodexModels` in

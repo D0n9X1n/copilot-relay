@@ -20,28 +20,33 @@ flowchart LR
 
 ## Features
 
-- **Claude Code, unchanged** — Messages API with streaming and tool calls; Codex CLI and app too, with no ChatGPT sign-in ([Codex](wiki/EN-Codex.md) · [中文](wiki/ZH-Codex.md)).
-- **One ordered model allowlist** — client requests must name an exact selected ID under `models:` or get HTTP 400; no alias or default fallback. The first is the setup/preflight default. Fresh installs select `gpt-6.2-astra`, then `claude-opus-5.5`. Context limits come from Copilot’s catalog ([Models](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
-- **See what each model costs** — `copilot-relay models` lists chat models with their reported prices, from green for the cheapest to red for the dearest.
-- **Full advertised capacity** — discovered context and output limits, with no silent trimming of your input.
-- **WebSearch that fits the conversation** — relay-managed search, then an answer that can still use your tools.
-- **Prompt-cache report** — measured hit rates per model and route; a selected model with no measurements shows an unknown rate, not a miss.
-- **Diagnose offline** — `captureFailures: true` (default) retains failed/uncertain requests; debug retains all. Bodies are unredacted, even while temporarily stored ([privacy and replay limits](wiki/EN-Logging-Troubleshooting.md) · [中文](wiki/ZH-Logging-Troubleshooting.md)).
-- **Runs anywhere** — foreground or as a login service on macOS, Windows and Linux; set `apiKey` before binding beyond loopback.
+- **Claude Code and Codex, unchanged** — streaming, tool calls and web search, with no Anthropic or OpenAI account ([Codex](wiki/EN-Codex.md) · [中文](wiki/ZH-Codex.md)).
+- **Runs by itself** — `start --background` starts the relay at login and after a crash on macOS, Linux and Windows, with nothing to write by hand ([Background](wiki/EN-Background.md) · [中文](wiki/ZH-Background.md)).
+- **Survives a bad network** — a request that Copilot never received whole is sent again, up to five times; one it may have received is sent at most twice.
+- **Shows what it costs** — list prices per model, then tokens and estimated cost per model, day and session, with an optional daily budget warning.
+- **Uses only the models you choose** — an exact ID under `models:`, or HTTP 400. No alias, no silent fallback, and no silent trimming of your input ([Models](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
+- **Keeps the prompt cache warm** — and measures it: hit rates per model and route from your own traffic.
+- **Explains failures** — `status` shows the last hour's failed requests, and a failed request can be replayed offline. `captureFailures: true` (default) keeps its body on your disk, unredacted ([privacy](wiki/EN-Logging-Troubleshooting.md) · [中文](wiki/ZH-Logging-Troubleshooting.md)).
 
 ## Quick start
 
-You need **Node.js 22+**, **Claude Code**, and a GitHub account with Copilot access to the models you pick.
+You need **Node.js 22+**, **Claude Code**, and a GitHub account with Copilot access.
 
 ```sh
 npm install -g copilot-relay
-copilot-relay auth     # sign in with a device code
-copilot-relay setup claude-code-cli   # explicitly configure this client
-copilot-relay start    # serve in the foreground; never writes client settings
+copilot-relay launch claude   # signs in, then runs one session; changes no Claude Code settings
 ```
 
-Then run `claude` in a **second terminal** and enter `/model`. After applying settings, follow the client’s Wiki link to load or finish setup ([client instructions](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)). Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
-Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`. `status` asks npm once a day for a newer version; `updateCheck: false` turns that off. `dailyBudgetUsd` warns when a day's estimated cost passes it. On macOS and Linux with Node 26.1 or later, `youngGenerationMiB` (default `4`) caps V8's young generation to keep resident memory down ([details](wiki/EN-Configuration.md#memory-young-generation-size) · [中文](wiki/ZH-Configuration.md#内存新生代大小)).
+To keep it, save the settings and leave the relay running. Then `claude` alone is enough:
+
+```sh
+copilot-relay setup claude-code-cli
+copilot-relay start --background   # or `copilot-relay start` in this terminal
+```
+
+`/model` in Claude Code lists your models. `copilot-relay models select` changes the list, and `copilot-relay setup` also sets up Codex and the Copilot clients ([client instructions](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)).
+
+Settings are in `~/.copilot-relay/config.yaml` ([Configuration](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` before you sign in. Set `apiKey` before you let other devices connect. `dailyBudgetUsd` warns when a day's estimated cost passes it. `updateCheck: false` stops `status` from asking npm once a day for a newer version. If a file in an older format is converted, the original is kept as a backup.
 
 ## Everyday commands
 
@@ -53,7 +58,8 @@ Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model
 | `copilot-relay cache` | Prompt-cache hit rate per model; `--hourly`, `--daily`, `--timeline`, `--since 6h`, `--json` |
 | `copilot-relay logs` | Follows the local log from its last ten lines; `--errors` shows only errors, `--request <id>` one request |
 | `copilot-relay usage` | Your Copilot plan and quota left, straight from GitHub; `--by model`, `day` or `session` shows tokens and estimated cost |
-| `copilot-relay stop` | Stops the relay when you are done |
+| `copilot-relay auth` | Signs in again, or as another account |
+| `copilot-relay stop` | Stops the relay, and the background job if there is one |
 
 Tab completion: `eval "$(copilot-relay completion zsh)"` in `~/.zshrc`. Every command and option is in [Commands](wiki/EN-Commands.md).
 
@@ -62,7 +68,6 @@ Tab completion: `eval "$(copilot-relay completion zsh)"` in `~/.zshrc`. Every co
 **[Open the Wiki](https://github.com/D0n9X1n/copilot-relay/wiki)** · **[English / 中文](wiki/README.md)**
 
 - [Configure models and deep checks](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)
-- [Run in the background](wiki/EN-Background.md) · [中文](wiki/ZH-Background.md)
 - [GitHub Copilot app](wiki/EN-Copilot-App.md) · [Prompt caching](wiki/EN-Prompt-Caching.md) · [Troubleshoot](wiki/EN-Logging-Troubleshooting.md) · [Architecture](wiki/EN-Architecture.md) · [Contribute](wiki/EN-Development.md)
 
 **Personal use only.** All forwarded usage runs on your own Copilot seat and limits; never let another person use your relay

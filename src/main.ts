@@ -7,6 +7,7 @@ import { auth } from "./auth"
 import { cache } from "./cache"
 import { completion } from "./completion"
 import { showHelp } from "./lib/help"
+import { launch } from "./launch"
 import { logs } from "./logs"
 import { models } from "./models"
 import { replay } from "./replay"
@@ -23,7 +24,7 @@ const main = defineCommand({
     description:
       "Yet, just another relay for Claude Code and Codex to use a GitHub Copilot subscription.",
   },
-  subCommands: { auth, cache, logs, models, replay, restart, setup, start, status, stop, usage, completion },
+  subCommands: { auth, cache, launch, logs, models, replay, restart, setup, start, status, stop, usage, completion },
 })
 
 // A search accepts arbitrary words. Only this leading pair selects the editing command; handing
@@ -33,5 +34,7 @@ if (rawArgs[0] === "models" && rawArgs[1] === "select") {
   const { modelsSelect } = await import("./models-select")
   await runMain(modelsSelect, { rawArgs: rawArgs.slice(2), showUsage: showHelp })
 } else {
-  await runMain(main, { rawArgs, showUsage: showHelp })
+  // What follows launch's -- belongs to the client it starts, whose --help is not the relay's.
+  const end = rawArgs[0] === "launch" ? rawArgs.indexOf("--") : -1
+  await runMain(main, { rawArgs: end === -1 ? rawArgs : rawArgs.slice(0, end), showUsage: showHelp })
 }

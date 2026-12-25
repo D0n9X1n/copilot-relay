@@ -29,7 +29,7 @@ const isPortFree = (host: string, port: number): Promise<boolean> =>
 
 // The last error the relay logged since `since`, which is why it did not start. Only the end of the
 // log is read, because a day's log can be large.
-const readStartFailure = async (since: string): Promise<string | undefined> => {
+export const readStartFailure = async (since: string): Promise<string | undefined> => {
   const file = await fs.open(getLogPath()).catch(() => undefined)
   if (file === undefined) {
     return undefined

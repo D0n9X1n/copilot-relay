@@ -30,10 +30,11 @@ The one the request names, or none. The name must be a selected ID; spaces aroun
 case and `[1m]` do not matter. Any other or missing name gets HTTP 400, with no alias and no
 fallback to the default. `GET /v1/models` lists the selection.
 
-This also holds for Claude Code's background work, such as titles, Explore, Haiku and subagents.
-Setup does not set `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` or
-`CLAUDE_CODE_SUBAGENT_MODEL`. If you set one, add its model to `models`. `webSearchBackend` may name
-a model outside the list; clients still cannot request it.
+This also holds for Claude Code's background work, such as titles and quick exploration. Setup points
+it at your cheapest selected model with `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and keeps a value you set
+yourself. It never sets `CLAUDE_CODE_SUBAGENT_MODEL`, nor the deprecated
+`ANTHROPIC_SMALL_FAST_MODEL`. If you set one of these, add its model to `models`. `webSearchBackend`
+may name a model outside the list; clients still cannot request it.
 
 ## 1M context
 
@@ -56,6 +57,9 @@ Copilot. On 2026-11-20 both default models qualified, with 1,050,000 tokens for 
 For Codex see [Codex](EN-Codex.md). For Copilot see [Copilot app and CLI](EN-Copilot-App.md).
 
 ### Claude Code CLI
+
+To try it first, run `copilot-relay launch claude`. It gives one session these settings and saves
+nothing. To set up every session:
 
 1. Run `copilot-relay setup claude-code-cli` and choose **Save and apply**. It writes
    `$CLAUDE_CONFIG_DIR/settings.json`, normally `~/.claude/settings.json`. If Claude Code never ran

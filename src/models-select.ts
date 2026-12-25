@@ -1,13 +1,13 @@
 import { defineCommand } from "citty"
 
-import { loadStandaloneModelCatalog } from "~/copilot/models"
+import { loadStandaloneModelCatalog, type CopilotModelCatalog } from "~/copilot/models"
 import { getRelayBaseUrl } from "~/lib/address"
 import { readSelectionDocument, ConfigValidationError, writeModelSelection } from "~/lib/app-config"
 import { FileConflictError, sameFileSnapshot } from "~/lib/atomic-file"
 import { setupProxyAuth, signInLines } from "~/lib/auth"
 import { applyClientSetup, planClientSetup, setupTargets, type ClientSetupPlan, type SetupTarget } from "~/lib/client-setup"
 import { ClientPicksError, readClientPicks, recordClientVerification, saveClientPicks } from "~/lib/client-status"
-import { readProxyConfig } from "~/lib/config"
+import { readProxyConfig, type ProxyConfig } from "~/lib/config"
 import { PrivateStorePermissionsError } from "~/lib/first-original"
 import { flushLogs, registerLogSecret, setLogLevel, withoutConsoleLogging } from "~/lib/log"
 import { choiceLine, ModelPicker } from "~/lib/model-picker"
@@ -129,6 +129,26 @@ const reviewPage = (summary: ReviewLine[], plan: ClientSetupPlan, requested: num
   return { lines, page, canConfirm: true }
 }
 
+/** Signs in, with a device code when allowed, and reads the model catalog. Both stay off the console. */
+export const readSignedInCatalog = (config: ProxyConfig, allowDeviceLogin: boolean): Promise<CopilotModelCatalog> =>
+  withoutConsoleLogging(async () => {
+    const lookup = new AbortController()
+    try {
+      await setupProxyAuth(config, {
+        allowDeviceLogin,
+        loginSignal: lookup.signal,
+        onDeviceCode: (url, code) => console.error(signInLines(url, code).map(printableCell).join("\n")),
+      }).catch(() => {
+        throw new SelectionError("Could not authenticate. Run copilot-relay auth interactively, then retry.")
+      })
+      return await loadStandaloneModelCatalog(config).catch(() => {
+        throw new SelectionError("Could not read the upstream model catalog. No settings changed.")
+      })
+    } finally {
+      lookup.abort()
+    }
+  })
+
 const run = async (options: SelectionOptions): Promise<void> => {
   const color = colorEnabled()
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !options.yes)
@@ -154,23 +174,7 @@ const run = async (options: SelectionOptions): Promise<void> => {
   setLogLevel(appConfig.logLevel)
   configureUpstreamDispatcher(appConfig.upstreamProxy)
   const config = readProxyConfig(appConfig)
-  const catalog = await withoutConsoleLogging(async () => {
-    const lookup = new AbortController()
-    try {
-      await setupProxyAuth(config, {
-        allowDeviceLogin: interactive,
-        loginSignal: lookup.signal,
-        onDeviceCode: (url, code) => console.error(signInLines(url, code).map(printableCell).join("\n")),
-      }).catch(() => {
-        throw new SelectionError("Could not authenticate. Run copilot-relay auth interactively, then retry.")
-      })
-      return await loadStandaloneModelCatalog(config).catch(() => {
-        throw new SelectionError("Could not read the upstream model catalog. No settings changed.")
-      })
-    } finally {
-      lookup.abort()
-    }
-  })
+  const catalog = await readSignedInCatalog(config, interactive)
   // Only exact, safe catalog identities can be persisted. In particular a display ID scrubbed to
   // another model's spelling must not be used as evidence that the raw ID was advertised.
   const safeCatalog = { ...catalog, models: new Map([...catalog.models].filter(([id]) =>

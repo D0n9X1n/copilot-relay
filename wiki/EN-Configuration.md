@@ -343,7 +343,10 @@ variables to `~/.claude/settings.json`:
 | `ANTHROPIC_AUTH_TOKEN` | Your `apiKey`, or `dummy` when there is none. Never your GitHub or Copilot token. |
 | `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | The **smallest** limits of your models, because Claude Code has one budget for all |
 | `CLAUDE_CODE_AUTO_MODE_SERVER` | `0`, only when you have not set it |
+| `ANTHROPIC_DEFAULT_HAIKU_MODEL` | The model for background work such as titles: your cheapest one by output price, then input price, or the first when none has a price |
 
+- A background model you set yourself stays. Setup later changes only a value it wrote, which it
+  records in `COPILOT_RELAY_MANAGED_BACKGROUND_MODEL`.
 - A budget you set yourself stays, and setup reports it. If the catalog lacks a limit, setup writes
   no budget. The relay still applies each model's own limit.
 - `CLAUDE_CODE_AUTO_MODE_SERVER=0` stops a notice about auto mode that cannot apply through the

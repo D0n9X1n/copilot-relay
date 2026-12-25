@@ -4,6 +4,7 @@ import { defineCommand } from "citty"
 
 import { auth } from "./auth"
 import { cache } from "./cache"
+import { launch } from "./launch"
 import { logs } from "./logs"
 import { models } from "./models"
 import { replay } from "./replay"
@@ -29,6 +30,7 @@ import {
 const completionHints: CompletionHints = {
   "setup <>": { kind: "words", words: [...setupTargets] },
   "completion <>": { kind: "words", words: [...completionShells] },
+  "launch <>": { kind: "words", words: ["claude"] },
   "replay <>": { kind: "directories" },
   "models <>": { kind: "words", words: ["select"] },
   "models --model": { kind: "models" },
@@ -77,6 +79,7 @@ export const completion = defineCommand({
 const completionCommands = (): Record<string, CompletionSource> => ({
   auth,
   cache,
+  launch,
   logs,
   models,
   replay,

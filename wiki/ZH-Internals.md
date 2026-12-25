@@ -46,6 +46,9 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
   （`packageEntryProof`）。按文本匹配会让 `stop` 杀掉编辑器。
 - **命令行有两种读法时，由文件决定**（`verifyCommand`）。没有证据就不发送信号。
 - **没有有效配置时 `stop` 也能工作。** 端口只是提示，一次错误的编辑不能让旧中继留下来。
+- **`launch` 的私有中继以 `launch private-relay` 运行，而不是 `start`，也不写 pid 文件。** 因此 `status`
+  和 `stop` 不会把它当成主中继。IPC 通道关闭时它就退出，启动它的进程被强制结束时也一样
+  （`src/launch.ts` 的 `servePrivately`）。
 
 ### 退出码是一份契约
 
@@ -123,6 +126,8 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
   setup 随后从磁盘读回结果，再报告成功。
 - **不是中继写下的 provider、密钥或表会被拒绝，而不是被替换**，见 `planClaudeConfig` 以及
   `src/codex/setup.ts` 的 `editCodexConfig`。
+- **setup 以后可能修改的值，在 `env` 中旁边有一个标记**（`COPILOT_RELAY_MANAGED_*`）。两者不同说明用户
+  改过它，就保留用户的值。
 - **`editCodexConfig` 逐行编辑，从而保留注释，然后解析结果。** 除中继管理的值以外，结果必须与原文件
   一致，类型也要一致。
 - **setup 向已安装的 Codex 询问它自带的模型条目**（`src/codex/installed-models.ts` 的

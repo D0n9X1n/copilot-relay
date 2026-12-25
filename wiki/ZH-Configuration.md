@@ -321,7 +321,10 @@ copilot base url: https://gateway.example (path/query/fragment hidden)
 | `ANTHROPIC_AUTH_TOKEN` | 你的 `apiKey`，没有时为 `dummy`。从不写入 GitHub 或 Copilot token。 |
 | `CLAUDE_CODE_MAX_CONTEXT_TOKENS`、`CLAUDE_CODE_MAX_OUTPUT_TOKENS` | 所选模型中**最小的**上限，因为 Claude Code 对所有模型只有一个预算 |
 | `CLAUDE_CODE_AUTO_MODE_SERVER` | `0`，仅在你没有设置它时写入 |
+| `ANTHROPIC_DEFAULT_HAIKU_MODEL` | 标题等后台工作使用的模型：所选模型中输出价格最低的，相同时比较输入价格；都没有价格时用第一个 |
 
+- 你自己设置的后台模型会保留。setup 之后只修改它自己写入的值，该值记录在
+  `COPILOT_RELAY_MANAGED_BACKGROUND_MODEL` 中。
 - 你自己设置的预算会保留，setup 会提示。目录缺少某个上限时，setup 不写预算。
   中继仍会应用每个模型自己的上限。
 - `CLAUDE_CODE_AUTO_MODE_SERVER=0` 会停止一条经过中继时无法满足的 auto mode 提示，见

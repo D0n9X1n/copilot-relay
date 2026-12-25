@@ -114,6 +114,7 @@ translated history.
 | **Commands** | |
 | `src/main.ts`, `src/completion.ts` | Register the commands; shell completion |
 | `src/start.ts`, `src/stop.ts`, `src/restart.ts` | Run and end the relay |
+| `src/launch.ts`, `src/lib/windows-command.ts` | `launch`: one Claude Code session, with its own relay if needed |
 | `src/background.ts`, `src/lib/background-job.ts` | `start --background`: the login job on each system |
 | `src/status.ts`, `src/lib/recent-requests.ts` | Relay state, health, and the last hour's requests |
 | `src/setup.ts`, `src/lib/client-setup.ts` | Plan and apply client settings, one adapter per client |

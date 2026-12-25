@@ -17,6 +17,7 @@
 | `stop` | 停止本机上的每个中继 |
 | `restart` | 停止每个中继，再启动一个 |
 | `status` | 显示中继是否在运行、是否可用 |
+| `launch` | 通过中继运行一次 Claude Code 会话 |
 | `auth` | 登录 GitHub |
 | `setup` | 写入 Claude Code、Codex 和 Copilot 客户端的设置 |
 | `models` | 列出、搜索、测试或选择 Copilot 模型 |
@@ -26,7 +27,7 @@
 | `replay` | 离线重放一个录制的请求 |
 | `completion` | 打印 shell 补全脚本 |
 
-`auth`、`stop`、`status`、`models`、`cache`、`usage` 和 `completion --models` 读取 `config.yaml`，
+`auth`、`launch`、`stop`、`status`、`models`、`cache`、`usage` 和 `completion --models` 读取 `config.yaml`，
 但从不修改它。遇到支持的旧格式时，只在内存中转换。`logs`、`replay` 和补全脚本不读取它。
 
 `start` 和 `restart` 会创建 `config.yaml`，或补上缺少的默认值。转换旧格式的文件之前，它们会先备份；
@@ -145,6 +146,25 @@ npm 上有更新的版本时会出现 `update` 行，并给出安装命令：`np
 
 `--json` 在 `clientSetup` 下给出这些检查。其中的 `setup` 只比较上次 setup 的模型列表与当前列表：
 `current`（相同）、`stale`（不同），没有记录时为 `unknown`。
+
+## `launch`
+
+```sh
+copilot-relay launch claude                # 一次会话，不需要 setup
+copilot-relay launch claude -- --resume    # -- 之后的选项交给 Claude Code
+```
+
+通过中继运行一次 Claude Code 会话。`<CLIENT>` 是 `claude`，它必须在 `PATH` 中。尚未登录时，终端会先显示设备码登录。
+
+- **中继：** 确认配置端口上的进程确实是 copilot-relay 后，使用它。否则在空闲端口上只为这次会话启动一个。
+  它随会话结束，关闭终端时也一样。`status` 和 `stop` 看不到它，它也忽略之后的配置修改。
+- **设置：** 地址、密钥和模型写入一个私有临时文件，通过 `--settings` 交给 Claude Code，所以你不能再传自己的
+  `--settings`。该文件在退出时删除。你自己的设置文件从不被读取或修改。
+- **读取：** `config.yaml` 和 token 文件。
+- **写入：** 上述临时文件、token 文件和 `logs/`。
+- **联系：** GitHub、Copilot。
+- **退出码：** 与 Claude Code 相同，被信号结束时为 128 加信号编号。找不到 Claude Code、登录失败或中继没有启动时
+  也是 `1`，并用一行说明原因。
 
 ## `auth`
 

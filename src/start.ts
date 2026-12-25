@@ -1,5 +1,6 @@
 // `copilot-relay start`: loads config, validates upstream access, and starts the local Claude Code proxy.
 import { statSync } from "node:fs"
+import type { AddressInfo } from "node:net"
 
 import { type ServerType } from "@hono/node-server"
 import { defineCommand } from "citty"
@@ -127,6 +128,9 @@ export const prepareStartup = async (): Promise<{ appConfig: AppConfig; youngGen
 export async function startRelay(
   appConfig?: AppConfig,
   youngGeneration?: YoungGenerationOutcome,
+  // Makes the relay private to one launch: it gets the port instead of the pid file, so status, stop
+  // and start never take it for the main relay, and later config edits cannot cut its session off.
+  onPrivatePort?: (port: number) => void,
 ): Promise<void> {
   if (appConfig === undefined) {
     ({ appConfig, youngGeneration } = await prepareStartup())
@@ -244,7 +248,12 @@ export async function startRelay(
 
   startUsageTotals()
   const server = await startServer(config)
-  await writeRelayPidFile(config)
+  if (onPrivatePort) {
+    config.port = (server.address() as AddressInfo).port
+    onPrivatePort(config.port)
+  } else {
+    await writeRelayPidFile(config)
+  }
 
   log.info(`copilot-relay version: ${appVersion}`)
   // Logged whenever the lookup answers. Waiting for it here would hold back config watching and the
@@ -257,7 +266,7 @@ export async function startRelay(
     }
   })
 
-  const configWatcher = watchAppConfig((nextConfig) => {
+  const configWatcher = onPrivatePort ? undefined : watchAppConfig((nextConfig) => {
     const previousApiKey = config.apiKey
     applyRuntimeConfig(nextConfig)
     log.info(

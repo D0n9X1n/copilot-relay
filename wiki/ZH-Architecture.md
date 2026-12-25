@@ -105,6 +105,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | **命令** | |
 | `src/main.ts`、`src/completion.ts` | 注册各个命令；Shell 补全 |
 | `src/start.ts`、`src/stop.ts`、`src/restart.ts` | 运行和结束中继 |
+| `src/launch.ts`、`src/lib/windows-command.ts` | `launch`：一次 Claude Code 会话，需要时自带中继 |
 | `src/background.ts`、`src/lib/background-job.ts` | `start --background`：各系统上的登录任务 |
 | `src/status.ts`、`src/lib/recent-requests.ts` | 中继状态、健康检查和最近一小时的请求 |
 | `src/setup.ts`、`src/lib/client-setup.ts` | 规划并应用客户端设置，每个客户端一个适配器 |

@@ -17,6 +17,7 @@ reached through `upstreamProxy` when it is set.
 | `stop` | Stops every relay on this machine |
 | `restart` | Stops every relay, then starts one |
 | `status` | Shows whether the relay runs and works |
+| `launch` | Runs one Claude Code session through the relay |
 | `auth` | Signs in to GitHub |
 | `setup` | Writes the settings of Claude Code, Codex and Copilot clients |
 | `models` | Lists, searches, tests or selects Copilot models |
@@ -26,8 +27,8 @@ reached through `upstreamProxy` when it is set.
 | `replay` | Runs a recorded request again, offline |
 | `completion` | Prints a shell completion script |
 
-`auth`, `stop`, `status`, `models`, `cache`, `usage` and `completion --models` read `config.yaml` but
-never change it. They read a supported older format in memory. `logs`, `replay` and the completion
+`auth`, `launch`, `stop`, `status`, `models`, `cache`, `usage` and `completion --models` read
+`config.yaml` but never change it. They read a supported older format in memory. `logs`, `replay` and the completion
 scripts do not read it.
 
 `start` and `restart` create `config.yaml` or add missing defaults. They back up a file in the older
@@ -168,6 +169,28 @@ not prove that an app loaded it; open the app and look at its model picker.
 
 `--json` has these checks under `clientSetup`. Its `setup` field only compares the model list of the
 last setup with the current one: `current`, `stale`, or `unknown` without a record.
+
+## `launch`
+
+```sh
+copilot-relay launch claude                # one session; needs no setup
+copilot-relay launch claude -- --resume    # options after -- go to Claude Code
+```
+
+Runs one Claude Code session through the relay. `<CLIENT>` is `claude`, which must be on your
+`PATH`. If you are not signed in, a terminal shows the device login first.
+
+- **Relay:** the one on the configured port, once the process there is proven to be a copilot-relay.
+  Otherwise it starts one on a free port, for this session only. That one ends with the session,
+  also when the terminal closes. `status` and `stop` do not see it, and it ignores later config edits.
+- **Settings:** the address, key and models go to Claude Code in a private temporary file through
+  `--settings`, so you cannot pass your own `--settings`. The file is removed at exit. Your own
+  settings file is never read or changed.
+- **Reads:** `config.yaml` and the token files.
+- **Writes:** that temporary file, the token files and `logs/`.
+- **Contacts:** GitHub, Copilot.
+- **Exits:** with Claude Code's own code, or 128 plus the signal number. `1` also when Claude Code
+  was not found, sign-in failed or the relay did not start; one line says which.
 
 ## `auth`
 

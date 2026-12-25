@@ -28,10 +28,10 @@ models:
 请求指明的那个，否则没有。名称必须是已选 ID；首尾空白、大小写和 `[1m]` 不影响匹配。
 其他名称或缺少名称都会得到 HTTP 400。没有别名，也不会回退到默认模型。`GET /v1/models` 列出所选模型。
 
-Claude Code 的后台工作也遵守这条规则，例如标题、Explore、Haiku 和子代理。setup 不设置
-`ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。
-如果你设置了其中之一，请把它的模型加入 `models`。`webSearchBackend` 可以指定列表之外的模型；
-客户端仍然不能请求它。
+Claude Code 的后台工作也遵守这条规则，例如标题和快速探索。setup 用 `ANTHROPIC_DEFAULT_HAIKU_MODEL`
+让它使用所选模型中最便宜的一个，并保留你自己设置的值。它从不设置 `CLAUDE_CODE_SUBAGENT_MODEL`，
+也不设置已弃用的 `ANTHROPIC_SMALL_FAST_MODEL`。如果你设置了其中之一，请把它的模型加入 `models`。
+`webSearchBackend` 可以指定列表之外的模型；客户端仍然不能请求它。
 
 ## 1M context
 
@@ -53,6 +53,9 @@ token 时，中继会加上它，并在调用 Copilot 之前去掉。2026-11-20 
 Codex 见 [Codex](ZH-Codex.md)，Copilot 见 [Copilot app 与 CLI](ZH-Copilot-App.md)。
 
 ### Claude Code CLI
+
+想先试用，运行 `copilot-relay launch claude`。它只给这一次会话使用这些设置，不保存任何内容。
+要让每次会话都使用：
 
 1. 运行 `copilot-relay setup claude-code-cli`，选择 **Save and apply**。它写入
    `$CLAUDE_CONFIG_DIR/settings.json`，通常是 `~/.claude/settings.json`。如果 Claude Code
