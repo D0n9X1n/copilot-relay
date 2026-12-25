@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import test from "node:test"
 
-import { loadedTokenizers, preloadTokenizers } from "../../src/lib/tokenizer"
+import { getTokenCount, loadedTokenizers, preloadTokenizers } from "../../src/lib/tokenizer"
 
 // node --test runs this file in a process of its own, so nothing has loaded cl100k_base before the
 // preload below.
@@ -25,3 +25,17 @@ test("startup preloads tokenizers only for the selected upstream IDs", async () 
 
   assert.deepEqual(preloads, ["preloadTokenizers(getUpstreamModelIds().map((id) => getCachedCopilotModel(config, id)?.tokenizer))"])
 })
+
+for (const tokenizer of ["o200k_base", "cl100k_base", "p50k_base", "p50k_edit", "r50k_base"]) {
+  test(`text that spells a special token is counted as text by ${tokenizer}`, async () => {
+    const count = async (content: string) =>
+      (await getTokenCount({ model: "m", messages: [{ role: "user", content }] } as never, { id: "m", capabilities: { tokenizer } })).input
+    const plain = await count("Explain this: ")
+
+    for (const special of ["<|endoftext|>", "<|fim_prefix|>", "<|im_start|>"]) {
+      const added = await count(`Explain this: ${special}`) - plain
+      // A special token read as one would add 1.
+      assert.ok(added > 1 && added < 15, `${special} added ${added}`)
+    }
+  })
+}

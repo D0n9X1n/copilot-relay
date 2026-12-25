@@ -1460,16 +1460,30 @@ test("GET /v1/models returns configured Claude Code models", async () => {
   }
 })
 
-const countTokens = async (app: ReturnType<typeof createTestProxy>, model: string): Promise<{ status: number; tokens: number }> => {
+const countTokens = async (app: ReturnType<typeof createTestProxy>, model: string, extra = ""): Promise<{ status: number; tokens: number }> => {
   const response = await app.fetch(new Request("http://localhost/v1/messages/count_tokens", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model, max_tokens: 16, messages: [{ role: "user", content: "Count the tokens in this sentence, please." }] }),
+    body: JSON.stringify({ model, max_tokens: 16, messages: [{ role: "user", content: `Count the tokens in this sentence, please.${extra}` }] }),
   }))
   const body = await response.json() as { input_tokens: number }
 
   return { status: response.status, tokens: body.input_tokens }
 }
+
+test("count_tokens counts a conversation that spells a special token", async () => {
+  const mock = await startMockCopilot()
+  try {
+    const app = createTestProxy(mock.baseUrl)
+    const plain = await countTokens(app, "gpt-5.5")
+    const special = await countTokens(app, "gpt-5.5", " <|endoftext|>")
+
+    assert.equal(special.status, 200)
+    assert.ok(special.tokens > plain.tokens, `${special.tokens} > ${plain.tokens}`)
+  } finally {
+    await mock.close()
+  }
+})
 
 test("count_tokens counts with the routed model and calls no upstream", async () => {
   const mock = await startMockCopilot()
