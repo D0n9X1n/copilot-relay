@@ -221,7 +221,7 @@ test("release graph validates tags then gates immutable publishers on every plat
 
   assert.match(jobs.test, /needs: \[validate, candidates\]/)
   for (const workflow of [jobs.test, ci]) {
-    assert.match(workflow, /node-version: \[22, 26\]/)
+    assert.doesNotMatch(workflow, /node-version: (?!26\r?\n)/)
     assert.match(workflow, /os: \[ubuntu-latest, macos-latest, windows-latest\]/)
     assert.match(workflow, /npm ci/)
     // The wiki publisher and code-style tests run Python.
