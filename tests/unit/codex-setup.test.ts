@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test"
 
 import { buildCodexCatalog } from "../../src/codex/catalog"
 import { findWindowsCodex, readInstalledCodexModels } from "../../src/codex/installed-models"
-import { applyCodexSetup, CodexConfigError, editCodexConfig, planCodexSetup } from "../../src/codex/setup"
+import { CodexConfigError, editCodexConfig, planCodexSetup } from "../../src/codex/setup"
 
 // No Codex is on PATH unless a test installs a fake one, so a real one never answers here.
 process.env.PATH = await fs.mkdtemp(path.join(os.tmpdir(), "no-codex-"))
@@ -46,6 +46,8 @@ const installFakeCodex = async (t: TestContext, script: string): Promise<void> =
     await fs.rm(bin, { recursive: true, force: true, maxRetries: 3 })
   })
 }
+
+const applySetup = async (setup: Parameters<typeof planCodexSetup>[0]) => (await planCodexSetup(setup)).apply()
 
 const input = {
   baseUrl: "http://127.0.0.1:4142",
@@ -204,21 +206,21 @@ test("buildCodexCatalog keeps a window below Copilot's input limit and never pub
   assert.equal(Object.hasOwn(unknownLimits!, "max_context_window"), false)
 })
 
-test("applyCodexSetup skips a machine without Codex and writes both files when Codex is installed", async (t) => {
+test("setup skips a machine without Codex and writes both files when Codex is installed", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "relay-codex-setup-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const codexHome = path.join(root, ".codex")
   const catalogPath = path.join(root, ".copilot-relay", "codex-models.json")
   const setup = { baseUrl: "http://127.0.0.1:4142", catalogPath, codexHome, models: [{ id: "gpt-6-astra" }, { id: "claude-opus-5.5" }] }
 
-  const skipped = await applyCodexSetup(setup)
-  assert.equal(skipped.skipped, true)
+  const skipped = await applySetup(setup)
+  assert.equal(skipped.status, "skipped")
   await assert.rejects(fs.stat(catalogPath))
 
   await fs.mkdir(codexHome)
-  const first = await applyCodexSetup(setup)
-  const second = await applyCodexSetup(setup)
-  assert.deepEqual([first.skipped, first.changed, second.changed], [false, true, false])
+  const first = await applySetup(setup)
+  const second = await applySetup(setup)
+  assert.deepEqual([first.status, second.status], ["applied", "unchanged"])
 
   const catalog = JSON.parse(await fs.readFile(catalogPath, "utf8")) as { models: Array<{ slug: string }> }
   assert.deepEqual(catalog.models.map((model) => model.slug), ["gpt-6-astra", "claude-opus-5.5"])
@@ -383,7 +385,7 @@ test("editCodexConfig refuses an edit it cannot make without changing other valu
   assert.throws(() => editCodexConfig(existing, input), CodexConfigError)
 })
 
-test("applyCodexSetup makes a config.toml holding the apiKey owner-only again", { skip: process.platform === "win32" }, async (t) => {
+test("setup makes a config.toml holding the apiKey owner-only again", { skip: process.platform === "win32" }, async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "relay-codex-mode-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const codexHome = path.join(root, ".codex")
@@ -397,12 +399,12 @@ test("applyCodexSetup makes a config.toml holding the apiKey owner-only again", 
   }
   const configPath = path.join(codexHome, "config.toml")
 
-  await applyCodexSetup(setup)
+  await applySetup(setup)
   assert.equal((await fs.stat(configPath)).mode & 0o777, 0o600)
 
   await fs.chmod(configPath, 0o644)
-  const again = await applyCodexSetup(setup)
-  assert.equal(again.changed, true)
+  const again = await applySetup(setup)
+  assert.equal(again.status, "applied")
   assert.equal((await fs.stat(configPath)).mode & 0o777, 0o600)
 })
 
@@ -425,7 +427,7 @@ test("a malformed Codex config leaves the catalog and its directory untouched", 
   const configPath = path.join(codexHome, "config.toml")
   await fs.writeFile(configPath, "not valid TOML")
   const catalogDir = path.join(codexHome, "catalog")
-  await assert.rejects(applyCodexSetup({ ...input, codexHome, catalogPath: path.join(catalogDir, "models.json"), models: [{ id: "model" }] }), CodexConfigError)
+  await assert.rejects(applySetup({ ...input, codexHome, catalogPath: path.join(catalogDir, "models.json"), models: [{ id: "model" }] }), CodexConfigError)
   assert.deepEqual(await fs.readdir(codexHome), ["config.toml"])
   assert.equal(await fs.readFile(configPath, "utf8"), "not valid TOML")
 })
@@ -457,13 +459,13 @@ test("an unclaimed catalog or malformed known TOML key leaves every related file
   const catalogPath = path.join(codexHome, "catalog.json")
   const setup = { ...input, codexHome, catalogPath, models: [{ id: "alpha" }] }
   await fs.writeFile(catalogPath, '{"private":"keep"}')
-  await assert.rejects(applyCodexSetup(setup), /catalog/i)
+  await assert.rejects(applySetup(setup), /catalog/i)
   assert.equal(await fs.readFile(catalogPath, "utf8"), '{"private":"keep"}')
   await assert.rejects(fs.stat(configPath), { code: "ENOENT" })
   await fs.rm(catalogPath)
   for (const key of ["model", "model_provider", "model_catalog_json"]) {
     await fs.writeFile(configPath, `${key} = 123`)
-    await assert.rejects(applyCodexSetup(setup), /string/)
+    await assert.rejects(applySetup(setup), /string/)
     assert.equal(await fs.readFile(configPath, "utf8"), `${key} = 123`)
     await assert.rejects(fs.stat(catalogPath), { code: "ENOENT" })
   }

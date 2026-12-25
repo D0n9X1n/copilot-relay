@@ -4,8 +4,9 @@
 import type { ClaudeMessagesPayload } from "~/claude/types"
 import type { NativeEvent } from "~/copilot/native"
 import { clampReasoningEffort, type CopilotModel } from "~/copilot/models"
+import { PromptTooLongError } from "~/lib/error"
 import type { CodexPayload } from "./request"
-import { decodeThinking, encodeThinking } from "./thinking"
+import { decodeThinking, encodeSearches, encodeThinking, isRelaySearchItem, isSearchBlock, relaySearchId, type CarriedSearches } from "./thinking"
 
 export { decodeThinking }
 
@@ -15,13 +16,13 @@ type ClaudeTurn = { role: "user" | "assistant"; content: Array<ClaudeBlock> }
 
 // What a Claude tool name stands for in Codex: a function tool, possibly inside a namespace, or a
 // freeform custom tool such as apply_patch.
-export interface CodexToolTarget {
+interface CodexToolTarget {
   kind: "function" | "custom"
   name: string
   namespace?: string
 }
 
-export interface ClaudeRequestForCodex {
+interface ClaudeRequestForCodex {
   payload: ClaudeMessagesPayload
   tools: CodexToolNames
   // Input item and tool types Claude has no equivalent for, for the request log.
@@ -49,7 +50,8 @@ const nameLimit = 64
  */
 export class CodexToolNames {
   private readonly byKey = new Map<string, string>()
-  private readonly byClaudeName = new Map<string, CodexToolTarget>()
+  // The relay runs any tool named WebSearch as its own search, so a Codex tool never gets that name.
+  private readonly byClaudeName = new Map<string, CodexToolTarget>([["WebSearch", { kind: "function", name: "WebSearch" }]])
 
   claudeName(target: CodexToolTarget): string {
     const key = `${target.kind}\u0000${target.namespace ?? ""}\u0000${target.name}`
@@ -123,8 +125,15 @@ const convertTool = (tool: JsonRecord, names: CodexToolNames, namespace: string 
   return undefined
 }
 
+// Codex's hosted web_search tool as the Claude search tool the relay runs itself.
+const searchTool = { type: "web_search_20250305", name: "web_search", description: "Search the web. Returns the titles and URLs of the pages found." }
+
+// The relay's search cannot be limited to a list of domains or forced, and a client tool keeps its name.
+const canSearch = (tool: JsonRecord, choice: unknown, converted: Array<JsonRecord>): boolean =>
+  !tool.filters && choice !== "required" && converted.every((other) => other.name !== searchTool.name)
+
 const convertTools = (
-  tools: unknown,
+  { tools, tool_choice: choice }: CodexPayload,
   names: CodexToolNames,
   dropped: Set<string>,
 ): Array<JsonRecord> => {
@@ -133,6 +142,7 @@ const convertTools = (
   }
 
   const converted: Array<JsonRecord> = []
+  let search: JsonRecord | undefined
   for (const tool of tools) {
     if (!isRecord(tool) || typeof tool.type !== "string") {
       continue
@@ -155,12 +165,23 @@ const convertTools = (
       continue
     }
 
+    if (tool.type === "web_search") {
+      search = tool
+      continue
+    }
+
     const claudeTool = convertTool(tool, names, undefined)
     if (claudeTool) {
       converted.push(claudeTool)
     } else {
       dropped.add(`tool:${tool.type}`)
     }
+  }
+
+  if (search && canSearch(search, choice, converted)) {
+    converted.push({ ...searchTool, ...(typeof search.external_web_access === "boolean" && { external_web_access: search.external_web_access }) })
+  } else if (search) {
+    dropped.add("tool:web_search")
   }
 
   return converted
@@ -228,6 +249,22 @@ const pushBlocks = (turns: Array<ClaudeTurn>, role: ClaudeTurn["role"], blocks: 
     last.content.push(...blocks)
   } else {
     turns.push({ role, content: [...blocks] })
+  }
+}
+
+// Puts a reply's searches back into its assistant message, each call where Claude made it. The native
+// route restores one group of searches per message, so another group starts its own.
+const pushSearches = (turns: Array<ClaudeTurn>, { blocks, after }: CarriedSearches): void => {
+  const last = turns.at(-1)
+  if (last?.role !== "assistant" || last.content.some(isSearchBlock)) {
+    turns.push({ role: "assistant", content: [] })
+  }
+
+  const { content } = turns.at(-1)!
+  let call = 0
+  for (const block of blocks) {
+    const following = block.type === "server_tool_use" ? after[call++] : 0
+    content.splice(Math.max(0, content.length - following), 0, block)
   }
 }
 
@@ -311,8 +348,9 @@ const jsonSchemaFormat = (text: unknown): string | undefined => {
  *
  * Instructions and leading developer or system messages become the system prompt; a later developer
  * message becomes user text in place, so the history keeps its order. Function, custom and namespace
- * tools become Claude tools; hosted tools such as web_search are dropped. Calls and their outputs
- * become tool_use and tool_result blocks, and the relay's reasoning items become Claude thinking.
+ * tools become Claude tools, web_search becomes the search the relay runs, and other hosted tools are
+ * dropped. Calls and their outputs become tool_use and tool_result blocks, and the relay's reasoning
+ * items become Claude thinking or the searches they carry.
  */
 export const toClaudeRequest = (
   payload: CodexPayload,
@@ -321,7 +359,7 @@ export const toClaudeRequest = (
 ): ClaudeRequestForCodex => {
   const names = new CodexToolNames()
   const dropped = new Set<string>()
-  const tools = convertTools(payload.tools, names, dropped)
+  const tools = convertTools(payload, names, dropped)
   const system: Array<ClaudeBlock> = []
   const turns: Array<ClaudeTurn> = []
 
@@ -353,8 +391,10 @@ export const toClaudeRequest = (
       pushBlocks(turns, role, contentBlocks(item.content, role === "user"))
     } else if (type === "reasoning") {
       const block = decodeThinking(item.encrypted_content)
-      if (block) {
-        pushBlocks(turns, "assistant", [block])
+      if (block?.type === "web_search") {
+        pushSearches(turns, block as CarriedSearches)
+      } else if (block) {
+        pushBlocks(turns, "assistant", [block as ClaudeBlock])
       } else {
         dropped.add("reasoning")
       }
@@ -374,7 +414,7 @@ export const toClaudeRequest = (
       }])
     } else if (type === "function_call_output" || type === "custom_tool_call_output") {
       pushBlocks(turns, "user", [toolResult(toolId(item.call_id), item.output)])
-    } else {
+    } else if (!isRelaySearchItem(item)) {
       dropped.add(type)
     }
   }
@@ -422,7 +462,9 @@ export const toClaudeRequest = (
 type Block =
   | { kind: "message"; text: string }
   | { kind: "reasoning"; thinking: string; signature: string }
-  | { kind: "redacted"; data: string }
+  // Kept only for Claude's next turn: redacted thinking, or a turn's searches with their results.
+  | { kind: "opaque"; encrypted: string }
+  | { kind: "search"; query: string; failed: boolean }
   | { kind: "call"; callId: string; target: CodexToolTarget; json: string }
 
 type CallBlock = Extract<Block, { kind: "call" }>
@@ -478,7 +520,7 @@ const newBlock = (start: JsonRecord, names: CodexToolNames, fallbackCallId: stri
   }
 
   if (start.type === "redacted_thinking") {
-    return { kind: "redacted", data: typeof start.data === "string" ? start.data : "" }
+    return { kind: "opaque", encrypted: encodeThinking({ type: "redacted_thinking", data: typeof start.data === "string" ? start.data : "" }) }
   }
 
   if (start.type === "tool_use" && typeof start.name === "string") {
@@ -555,12 +597,16 @@ const itemFor = (block: Placed): JsonRecord => {
     }
   }
 
-  if (block.kind === "redacted") {
+  if (block.kind === "opaque") {
+    return { type: "reasoning", id: block.id, summary: [], encrypted_content: block.encrypted }
+  }
+
+  if (block.kind === "search") {
     return {
-      type: "reasoning",
-      id: block.id,
-      summary: [],
-      encrypted_content: encodeThinking({ type: "redacted_thinking", data: block.data }),
+      type: "web_search_call",
+      id: relaySearchId(block.id),
+      status: block.failed ? "failed" : "completed",
+      action: { type: "search", query: block.query },
     }
   }
 
@@ -598,8 +644,12 @@ const startEvents = (block: Placed): Array<JsonRecord> => {
     ]
   }
 
-  if (block.kind === "redacted") {
+  if (block.kind === "opaque") {
     return [{ type: "response.output_item.added", output_index: block.index, item: { type: "reasoning", id: block.id, summary: [] } }]
+  }
+
+  if (block.kind === "search") {
+    return [{ type: "response.output_item.added", output_index: block.index, item: { ...itemFor(block), status: "in_progress" } }]
   }
 
   return [{ type: "response.output_item.added", output_index: block.index, item: callItem(block, "in_progress") }]
@@ -666,10 +716,6 @@ const incompleteReasons: Record<string, string> = {
   refusal: "content_filter",
 }
 
-// While blocks are held Codex would see nothing, and its SSE idle timeout (300 seconds in Codex
-// 0.164) would end a turn Claude is still writing. A response.in_progress event this often keeps it.
-const heldProgressMs = 30_000
-
 const count = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) ? value : 0
 
@@ -688,16 +734,30 @@ const responsesUsage = (usage: JsonRecord): JsonRecord => {
 }
 
 /**
+ * What a search result adds to the reply, given every search block so far and the number of other
+ * blocks after each call: its web_search_call and, after the turn's last result, the item that
+ * carries all of them to the next request.
+ */
+const searchResultBlocks = (result: JsonRecord, blocks: Array<JsonRecord>, after: Array<number>): Array<Block> => {
+  const calls = blocks.filter((block) => block.type === "server_tool_use")
+  const input = calls.find((call) => call.id === result.tool_use_id)?.input
+  const query = isRecord(input) && typeof input.query === "string" ? input.query : ""
+  const call: Block = { kind: "search", query, failed: !Array.isArray(result.content) }
+  return blocks.length === calls.length * 2 ? [call, { kind: "opaque", encrypted: encodeSearches(blocks, after) }] : [call]
+}
+
+/**
  * The Responses events for a Claude Messages stream.
  *
  * Text becomes a message item, thinking a reasoning item whose summary is the thinking text and
  * whose encrypted_content carries the signed block back on the next turn, and tool_use a
- * function_call or custom_tool_call. Codex runs a call as soon as its item is done, so from the first
- * tool_use on, blocks are held in order until Claude stops: released with their calls when it stops
+ * function_call or custom_tool_call. A search the relay ran becomes a web_search_call, and a ping a
+ * response.in_progress, since Codex ends a stream that is silent too long. Codex runs a call as soon
+ * as its item is done, so from the first tool_use on, blocks are held in order until Claude stops: released with their calls when it stops
  * with tool_use, released without them when it stops any other way, as when max_tokens cuts a call
  * short. The stream ends with response.completed, or response.incomplete when Claude stopped at
  * max_tokens or refused. An upstream failure, or a stream that ends with a block still open, ends it
- * with response.failed, which Codex retries.
+ * with response.failed, which Codex retries, or compacts for when the prompt was too long.
  */
 export async function* toCodexEvents(
   events: AsyncIterable<NativeEvent>,
@@ -709,8 +769,9 @@ export async function* toCodexEvents(
   const output: Array<JsonRecord> = []
   const open = new Map<number, OpenEntry>()
   const held: Array<Block> = []
+  const searches: Array<JsonRecord> = []
+  const afterSearches: Array<number> = []
   let holding = false
-  let lastProgress = 0
   let usage: JsonRecord = {}
   let stopReason: unknown
   let nextIndex = 0
@@ -732,14 +793,19 @@ export async function* toCodexEvents(
     return { ...block, id: `${responseId}_${index}`, index }
   }
 
+  // The events of a block that is already whole.
+  const wholeEvents = (block: Block): Array<JsonRecord> => {
+    const placed = place(block)
+    const item = itemFor(placed)
+    output[placed.index] = item
+    return [...startEvents(placed), ...deltaEvents(placed, streamed(placed)), ...doneEvents(placed, item)]
+  }
+
   try {
     for await (const event of events) {
-      if (holding && Date.now() - lastProgress >= heldProgressMs) {
-        lastProgress = Date.now()
+      if (event.type === "ping") {
         yield { type: "response.in_progress", response: response("in_progress") }
-      }
-
-      if (event.type === "message_start") {
+      } else if (event.type === "message_start") {
         const message: JsonRecord = isRecord(event.message) ? event.message : {}
         if (typeof message.id === "string") {
           responseId = `resp_${message.id}`
@@ -748,11 +814,30 @@ export async function* toCodexEvents(
         usage = { ...usage, ...(isRecord(message.usage) ? message.usage : {}) }
         yield { type: "response.created", response: response("in_progress") }
         yield { type: "response.in_progress", response: response("in_progress") }
+      } else if (event.type === "content_block_start" && isSearchBlock(event.content_block)) {
+        searches.push(event.content_block)
+        if (event.content_block.type === "server_tool_use") {
+          afterSearches.push(0)
+          continue
+        }
+
+        for (const block of searchResultBlocks(event.content_block, searches, afterSearches)) {
+          if (holding) {
+            held.push(block)
+          } else {
+            yield* wholeEvents(block)
+          }
+        }
       } else if (event.type === "content_block_start" && typeof event.index === "number" && isRecord(event.content_block)) {
         const block = newBlock(event.content_block, names, `${responseId}_call_${event.index}`)
-        if (block?.kind === "call" && !holding) {
+        if (block?.kind === "call") {
           holding = true
-          lastProgress = Date.now()
+        }
+
+        if (block !== undefined) {
+          afterSearches.forEach((following, call) => {
+            afterSearches[call] = following + 1
+          })
         }
 
         if (block !== undefined && holding) {
@@ -797,12 +882,7 @@ export async function* toCodexEvents(
             continue
           }
 
-          const placed = place(block)
-          const item = itemFor(placed)
-          output[placed.index] = item
-          yield* startEvents(placed)
-          yield* deltaEvents(placed, streamed(placed))
-          yield* doneEvents(placed, item)
+          yield* wholeEvents(block)
         }
 
         const incompleteReason = incompleteReasons[String(stopReason)]
@@ -827,7 +907,7 @@ export async function* toCodexEvents(
     yield {
       type: "response.failed",
       response: response("failed", {
-        error: { code: "server_error", message: error instanceof Error ? error.message : "Claude stream failed." },
+        error: { code: error instanceof PromptTooLongError ? "context_length_exceeded" : "server_error", message: error instanceof Error ? error.message : "Claude stream failed." },
       }),
     }
   }

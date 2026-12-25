@@ -343,7 +343,7 @@ jobs:
           sections="release-notes/${tag}.md"
           sections_entry="$(git ls-tree "$VALIDATED_COMMIT" -- "$sections")"
           case "$sections_entry" in
-            "" | "100644 blob "*) ;;
+            "" | "100644 blob "* | "100755 blob "*) ;;
             *) printf '%s\n' "${sections} is not a regular file; refusing." >&2; exit 1 ;;
           esac
           {

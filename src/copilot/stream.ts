@@ -98,7 +98,7 @@ const incompleteStreamError = (): HTTPError => {
  * reads it without parsing `data` again; `data` is serialized only if something reads it. Consumers
  * read chunks and never modify them.
  */
-export interface NormalizedChatEvent {
+interface NormalizedChatEvent {
   readonly data: string
   readonly chunk?: ChatCompletionChunk
 }

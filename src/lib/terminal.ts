@@ -19,7 +19,7 @@ export type TerminalTone = "good" | "bad" | "warning" | "muted"
 const ansiColorCodes: Record<TerminalTone, number> = { good: 32, bad: 31, warning: 33, muted: 90 }
 
 // A named tone, or the SGR parameters of one shade on a ramp, such as "38;5;178".
-export type TerminalShade = TerminalTone | string
+type TerminalShade = TerminalTone | string
 
 // Colors a terminal can show: 0 when color is off, then 16, 256 and 16 million colors.
 export type ColorDepth = 0 | 4 | 8 | 24

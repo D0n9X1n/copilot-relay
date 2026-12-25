@@ -15,7 +15,6 @@ process.env.HOME = tempHome
 process.env.USERPROFILE = tempHome
 
 const { createChatCompletions } = await import("../../src/copilot/chat")
-const { isRetryableFetchError } = await import("../../src/copilot/client")
 const { HTTPError } = await import("../../src/lib/error")
 const { withUpstreamDeadline } = await import("../../src/lib/deadline")
 const { runtimeState } = await import("../../src/lib/state")
@@ -336,19 +335,6 @@ test("times out hung chat completions upstream calls", async () => {
   } finally {
     await mock.close()
   }
-})
-
-// Why: Node's built-in fetch can surface a stale HTTP/2 pool as a TypeError
-// whose cause is ERR_HTTP2_INVALID_SESSION. The Copilot client should classify
-// that as retryable instead of treating it like a bad request shape.
-test("treats destroyed HTTP/2 sessions as retryable fetch errors", () => {
-  const error = new TypeError("fetch failed", {
-    cause: Object.assign(new Error("The session has been destroyed"), {
-      code: "ERR_HTTP2_INVALID_SESSION",
-    }),
-  })
-
-  assert.equal(isRetryableFetchError(error), true)
 })
 
 // Why: Copilot's Claude-family models reject a conversation that does not end

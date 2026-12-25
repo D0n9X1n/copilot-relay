@@ -941,6 +941,21 @@ test("the Python checker reports compound one-liners, continued ones and case cl
   ])
 })
 
+// An export that no other file names is either dead code or a needless keyword.
+test("every export in src is named in another file", () => {
+  const withoutComments = (text: string) => text.replace(/^\s*(?:\/\/|\/?\*).*$/gm, "")
+  const names = new Map(scriptFiles.map((file) => [file, new Set(withoutComments(fs.readFileSync(file, "utf8")).match(/[\w$]+/g))]))
+  const exported = /^export (?:async )?(?:const|function|class|type|interface)\s*\*?\s*([\w$]+)/gm
+
+  const unused = scriptFiles.filter((file) => displayPath(file).startsWith("src/")).flatMap((file) => {
+    return [...fs.readFileSync(file, "utf8").matchAll(exported)]
+      .filter(([, name]) => !scriptFiles.some((other) => other !== file && names.get(other)?.has(name ?? "")))
+      .map(([, name]) => `${displayPath(file)} ${name}`)
+  })
+
+  assert.deepEqual(unused, [])
+})
+
 test("Python scripts keep one simple statement per line", () => {
   assert.deepEqual(runPythonChecker(pythonFiles.map(displayPath)), [])
 })

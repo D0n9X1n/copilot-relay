@@ -42,7 +42,7 @@ import { claudeUpstreamPolicy, type ProxyEnv } from "~/lib/config"
 import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
 import { terminalText } from "~/lib/terminal"
-import { getRequestReasoningEffort, getSelectedModelIds, isClaudeModelId, normalizeCopilotModelId, routeModelId } from "~/lib/models"
+import { getRequestReasoningEffort, getSelectedModelIds, isClaudeModelId, normalizeCopilotModelId, refusedModelField, routeModelId } from "~/lib/models"
 import { claudeSessionId, getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
 import { getTokenCount, isSupportedTokenizer, type TokenizerModel } from "~/lib/tokenizer"
 import type { ChatCompletionChunk, ChatCompletionResponse } from "~/copilot/types"
@@ -663,7 +663,7 @@ claudeRoutes.post("/messages", async (c) => {
       trace.recordFailure("local-validation")
     }
 
-    log.error(`request_id=${requestId} ${error.message}`)
+    log.error(`request_id=${requestId} ${error.message}${refusedModelField(error, claudePayload.model)}`)
     // Decoded error bytes need fresh framing and must survive upstream-body cleanup.
     const headers = new Headers()
     for (const name of ["content-type", "retry-after", "x-request-id", "x-github-request-id", "x-copilot-service-request-id"]) {
@@ -765,10 +765,12 @@ claudeRoutes.post("/messages", async (c) => {
 })
 
 claudeRoutes.post("/messages/count_tokens", async (c) => {
+  let requestedModel: unknown
   try {
     const claudeBeta = c.req.header("claude-beta")
     // Count the system prompt the routes send, without Claude Code's billing line.
     const claudePayload = removeBillingLine(await c.req.json<ClaudeMessagesPayload>())
+    requestedModel = claudePayload.model
     const routedModel = routeModelId(claudePayload.model)
     const nativeRoute = shouldUseNativeMessages(c.get("config"), routedModel)
     // Validate the messages as the selected route would, before reading them, so a malformed
@@ -837,7 +839,7 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
 
     return c.json({ input_tokens: Math.max(1, finalTokenCount) })
   } catch (error) {
-    log.error("Error counting tokens:", error)
+    log.error(`request_id=${c.get("requestId")} Error counting tokens:${refusedModelField(error, requestedModel)}`, error)
     c.get("requestTrace")?.recordFailure(error instanceof HTTPError ? "local-validation" : "internal-error")
     if (error instanceof HTTPError) {
       c.set("requestErrorMessage", error.message)

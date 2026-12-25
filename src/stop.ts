@@ -41,11 +41,7 @@ export const stop = defineCommand({
     // The job goes first, or the system would start the relay again. A job that will not go must not
     // keep the relays from being stopped.
     const removed = await unloadBackgroundJob(true).catch((error: unknown) => {
-      if (!(error instanceof BackgroundJobError)) {
-        throw error
-      }
-
-      log.error(error.message)
+      log.error(error instanceof BackgroundJobError ? error.message : "Could not remove the background job:", ...(error instanceof BackgroundJobError ? [] : [error]))
       process.exitCode = 1
       return false
     })

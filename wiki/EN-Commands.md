@@ -40,7 +40,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `start` | Runs the relay in the foreground | GitHub, Copilot |
 | `stop` | Stops every relay it finds, on any port | Nothing |
 | `restart` | Runs `stop`, then `start` | GitHub, Copilot |
-| `status` | Shows whether the relay on the configured port is running and usable | The relay; with `--deep`, Copilot through it |
+| `status` | Shows whether the relay on the configured port is running and usable | The relay; npm, at most once a day; with `--deep`, Copilot through the relay |
 | `auth` | Signs in to GitHub with a device code | GitHub |
 | `setup` | Applies reviewed client settings or supplies manual steps | GitHub, Copilot |
 | `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
@@ -193,6 +193,7 @@ copilot-relay 0.8.0 · http://127.0.0.1:4142
   ✓ process   running (pid 65686, up 2d 21h)
   ✓ health    ok (3ms)
   – upstream  not checked (use --deep)
+  ! recent    58 requests, 7 failed (network)
   ✓ models    gpt-6.2-astra[1m], claude-opus-5.5[1m]
 
 Files
@@ -206,6 +207,26 @@ Config
     host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
+
+The `recent` row counts the last hour's requests to `/v1/messages` and `/v1/responses`. It reads them from the local log, so it needs no request of its own. A stream that broke after HTTP 200 counts as failed. A request the client ended itself does not. Nor does a Codex stream that simply stops without an error, because the log does not record that as a failure. The row names the most common cause:
+
+| Cause | `--json` key | Meaning |
+| --- | --- | --- |
+| `network` | `network` | Copilot could not be reached, or the connection broke. |
+| `upstream 5xx` | `upstream5xx` | Copilot answered with a server error. |
+| `rate limit` | `rateLimit` | Copilot answered `429`. |
+| `refused locally` | `refused` | The relay refused the request, for example for a model that is not selected. |
+| `other` | `other` | Anything else, such as a request Copilot rejected or a timeout. |
+
+The mark is `✓` with no failures, `!` with any, and `–` with no requests. It is also `–` when the log is missing or cannot be read, and with `logLevel: error`, which does not log requests that work. `status --json` has the counts under `recent`: `requests`, `failed` and every cause under `causes`. `recent` is `null` when the hour is unknown, and absent when no relay runs. Failed requests never change the exit code.
+
+An `update` row appears when npm has a newer version. It names the version and the command that installs it:
+
+```text
+  ! update    1.1.0 is available: npm install -g copilot-relay@latest
+```
+
+`status` asks `registry.npmjs.org` for the latest `copilot-relay`, at most once a day, through `upstreamProxy`. The request is a plain `GET` with no version, account or machine data. The whole check has two seconds. One that fails says nothing and also waits a day. The answer is kept in `~/.copilot-relay/update-check.json`. Before that directory exists, `status` does not ask. A prerelease is named only when the installed version is one. `status --json` has `update` with a `version` only when the row would show. The check never changes the exit code, and nothing is updated by itself. The relay process never contacts npm. Set `updateCheck: false` in `config.yaml` to turn the check off.
 
 Each time you run `status`, it checks the settings files for the clients you picked in setup and lists the other clients separately. “Changed since setup” compares the file with **this client’s** last verified setup. Any byte can differ, even whitespace. For example, setting up just the Codex app can refresh a catalog shared with Codex CLI; the CLI then correctly shows a change. This does not mean someone edited the file or the client is broken. For a GUI that needs an import or a manual step, a prepared file or instructions do not prove the app used them. To confirm that, reopen the app and check its model picker.
 
@@ -361,8 +382,8 @@ copilot-relay usage --by day --since 2026-12-01
 
 | Option | Description |
 | --- | --- |
-| `--by` | Show tokens and estimated cost by model or day, from local records. Contacts nothing. |
-| `--since` | With --by, the start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the last 30 days. |
+| `--by` | Show tokens and estimated cost by model, day or session, from local records. Contacts nothing. |
+| `--since` | With --by, the start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the last 30 days, or every retained log by session. |
 | `--json` | Print the plan and quota as a JSON object, or the --by rows as a JSON array. |
 
 Without `--by`, shows the Copilot plan of the account behind the stored GitHub token, and how much
@@ -392,50 +413,36 @@ keep every decimal GitHub sent; `--json` prints them as GitHub sent them.
 
 ### Tokens and estimated cost
 
-`usage --by model` and `usage --by day` show what the relay's traffic used:
-
 ```text
 Usage by model · estimated cost · last 30 days
 
   MODEL            REQUESTS  INPUT  CACHED  WRITES  OUTPUT     COST
   claude-opus-5.5     1,204   2.1M  148.3M    6.4M    1.9M  $137.72
   gpt-6.2-astra         310   4.8M   21.5M       0  402.1K   $63.08
-  gpt-4.1                12  30.2K       0       0    1.1K       $0
-
-Total: 1,526 requests, $200.80 estimated.
-INPUT leaves out input read from the cache (CACHED) or written to it (WRITES).
 ```
 
-The figures come from `~/.copilot-relay/usage.json`, the daily totals the running
-relay keeps. The command only reads: it needs no running relay or token, contacts
-nothing and writes nothing. A relay from before these totals existed recorded none,
-so they start when an updated relay is restarted.
+`--by model` and `--by day` read the daily totals in `~/.copilot-relay/usage.json`,
+which outlive the logs. `--by session` reads the retained logs. None needs a running
+relay, contacts anything or writes a file.
 
-- **`COST` is an estimate, not a bill.** It uses the token prices in Copilot's model
-  catalog when each call ended. A price that changes later does not change earlier
-  days. When the catalog gives no price for cache reads or cache writes, those tokens
-  count at the input price.
-- **`–` means unknown.** A model for which the catalog gives only a multiplier, or
-  nothing, has no cost and a line under the table counts its requests. A free model
-  shows `$0`.
-- **`REQUESTS` counts calls to Copilot** that returned HTTP 200 and reported their
-  tokens. One WebSearch request can make several. A call cut off before Copilot
-  reported tokens is not counted, nor are the startup check and `models --deep`;
-  `status --deep` is.
-- **Input is counted once.** `INPUT`, `CACHED` and `WRITES` never overlap, whatever
-  the upstream route reports. A call that reports no cached count is all `INPUT`.
-- **Days are whole local days.** `--since 6h` includes all of the day it starts in.
+- `COST` is an estimate at the catalog's price when each call ended, not a bill. Without
+  a cache price, cached tokens count at the input price. `–` means no known price; a
+  free model shows `$0`.
+- `REQUESTS` counts calls to Copilot that answered HTTP 200 with token counts. One
+  WebSearch request can make several. The startup check and `models --deep` are not counted.
+- `INPUT`, `CACHED` and `WRITES` never overlap, whatever the route reports.
+- `--by model` and `--by day` count whole local days. `--by session` starts at the exact
+  time, so give a date to compare it with a day.
+- A session is a short one-way hash of the client's own session ID; `unknown` means the
+  client sent none. The table shows the ten dearest; `--json` lists all.
+- `--by day` marks a day above `dailyBudgetUsd` with `!`.
+- The relay saves new calls every 5 seconds and when it stops; a crash can lose the last
+  few seconds. Totals start when an updated relay is restarted.
 
-The relay adds new calls to the file about every 5 seconds and when it stops, so a
-report can be a few seconds behind, and a crash can lose those seconds.
-`logRetentionDays` does not apply to the file. It holds the day, model ID, route,
-token counts and cost, and no prompt, request ID or session. Delete it to start again from zero.
+`--json` prints one object per row, with `estimatedCostUsd` `null` when unknown and
+`unpricedRequests` for the calls it leaves out. An empty report exits `0`; an invalid
+option or an unreadable totals file exits `1`.
 
-`--json` prints one object per row with `model` or `day`, `requests`,
-`uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`,
-`estimatedCostUsd` (`null` when unknown) and `unpricedRequests`, the requests left
-out of the cost. An empty report exits `0`. An invalid option, or a totals file the
-command cannot read, exits `1` with one line on stderr.
 
 ## `cache`
 
@@ -466,15 +473,24 @@ The default summary includes configured models even when there was no eligible c
 
 ```sh
 copilot-relay logs
+copilot-relay logs --errors
+copilot-relay logs --request 3b241101
 ```
 
-Follows today's local log file (`~/.copilot-relay/logs/copilot-relay.<local-date>.log`), printing its last ten lines and then new lines as they are appended. It has no options and prints no banner or extra formatting.
+| Option | Description |
+| --- | --- |
+| `--errors` | Only error entries. |
+| `--request` | Print every retained entry of one request, by its ID or at least its first 8 characters, then exit. |
 
-On macOS and Linux it runs native `tail -n 10 -f`; on Windows it runs a native PowerShell child that streams raw UTF-8 bytes from a shared .NET `FileStream` cursor so new appends appear immediately while preserving line endings and encoding. It resolves today's local calendar date once at startup and does not roll over automatically at local midnight; restart `copilot-relay logs` after midnight to follow the new day's file.
+Prints the last ten lines of today's local log file (`~/.copilot-relay/logs/copilot-relay.<local-date>.log`), then new lines as they are appended. When the relay writes the first entry of the next local day, it moves to that day's file. A file that is cut short or replaced is read again from its start. The lines are printed as they are, with no banner or extra formatting.
 
-It only reads today's log file: it does not read `config.yaml` or tokens, contact the relay or Copilot, or create or modify any file. If today's log file is empty, it waits for new lines. If today's log file does not exist yet, or if the path or its log directories are symlinks or non-regular files, it writes a message to stderr and exits `1` without creating anything.
+With `--errors` it prints the last ten `error` entries of today's file and then follows only `error` entries.
 
-Press Ctrl+C to stop following (exits `0`). It also cleans up its follower process and exits `0` on `SIGTERM` or a closed downstream stdout pipe on POSIX, and exits `1` when today's log file is missing, unsafe, or unreadable, or when the platform follower cannot start or fails. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for the log format and search recipes.
+With `--request` it searches every retained day, prints the entries of that request in time order and exits `0`. It exits `1` with one line when nothing matches, or when the start of an ID matches more than one request. With `--errors` as well, it prints only the error entries of that request. Find the ID in the relay's error message, in the `x-copilot-relay-request-id` response header or in any log entry.
+
+It only reads log files, in the same way on macOS, Linux and Windows. It does not read `config.yaml` or tokens, contact the relay or Copilot, or create or modify any file. If today's log file is empty, it waits for new lines. If today's log file does not exist yet, or if a log file or its directories are symlinks or not regular, it writes a message to stderr and exits `1` without creating anything.
+
+Press Ctrl+C to stop following (exits `0`). It also exits `0` on `SIGTERM` on POSIX and when the program that reads its output closes the pipe. It exits `1` when a log file is unsafe or unreadable, or when its output cannot be written. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for the log format and search recipes.
 
 ## `replay`
 
@@ -497,9 +513,9 @@ are ambiguous and refused. An explicit directory can be outside `~/.copilot-rela
 Replay opens no socket, uses no real credentials, writes no token, config or new
 capture, and does not read `config.yaml` or run retention cleanup.
 
-The existing path allowlist accepts only `/v1/messages` and
-`/v1/messages/count_tokens`. `/v1/responses` and unknown paths are inspection-only
-captures: replay reports `MALFORMED`, not a new provider call. Partial recordings
+Replay runs captures of `/v1/messages`, `/v1/messages/count_tokens` and
+`/v1/responses`. A capture of any other path is inspection-only: replay reports
+`UNSUPPORTED`, not a new provider call. Partial recordings
 cannot produce `MATCH`; replay reports `INCOMPLETE` for unfinished supported captures.
 
 The result names the verdict with a mark and what it means, the recorded request,
@@ -520,8 +536,8 @@ Replay · POST /v1/messages
   1  /chat/completions     200  stop      7    3       5        –
 ```
 
-It exits `0` for `MATCH`, `2` for `DIFF` or `INCOMPLETE`, and `1` for `MISSING` or
-`MALFORMED`. What each verdict means, and why a capture must not be shared whole,
+It exits `0` for `MATCH`, `2` for `DIFF` or `INCOMPLETE`, and `1` for `MISSING`,
+`UNSUPPORTED` or `MALFORMED`. What each verdict means, and why a capture must not be shared whole,
 are under "Debug captures and offline replay" in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 

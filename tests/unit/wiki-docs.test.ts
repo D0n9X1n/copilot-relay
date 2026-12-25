@@ -717,6 +717,18 @@ test("both Configuration guides document failure capture defaults, opt-out and r
   }
 })
 
+test("both guides say what the update check sends, how often it asks and how to turn it off", () => {
+  for (const language of ["EN", "ZH"]) {
+    const configuration = readPage(`${language}-Configuration.md`)
+    assert.match(configuration, /^updateCheck: true\r?$/m)
+    assert.match(configuration, /^\| `updateCheck` \|[^\n]*`false`/m)
+    const status = commandSections(readPage(`${language}-Commands.md`)).get("status")!
+    for (const term of ["registry.npmjs.org", "`updateCheck: false`", "`upstreamProxy`", "`update`", "npm install -g copilot-relay@latest"]) {
+      assert.ok(status.includes(term), `${language} status: ${term}`)
+    }
+  }
+})
+
 test("both troubleshooting guides distinguish probe evidence from private replay", () => {
   for (const name of ["EN-Logging-Troubleshooting.md", "ZH-Logging-Troubleshooting.md"]) {
     const page = readPage(name)

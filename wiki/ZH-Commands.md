@@ -35,7 +35,7 @@ copilot-relay models --help
 | `start` | 在前台运行中继 | GitHub、Copilot |
 | `stop` | 停止找到的每个中继，不限端口 | 无 |
 | `restart` | 先执行 `stop`，再执行 `start` | GitHub、Copilot |
-| `status` | 显示配置端口上的中继是否在运行、是否可用 | 中继；加 `--deep` 时经中继联系 Copilot |
+| `status` | 显示配置端口上的中继是否在运行、是否可用 | 中继；npm，每天最多一次；加 `--deep` 时经中继联系 Copilot |
 | `auth` | 用设备码登录 GitHub | GitHub |
 | `setup` | 应用核对后的客户端设置或给出手动步骤 | GitHub、Copilot |
 | `models` | 列出、搜索、测试或选择 Copilot 模型 | GitHub、Copilot |
@@ -161,6 +161,7 @@ copilot-relay 0.8.0 · http://127.0.0.1:4142
   ✓ process   running (pid 65686, up 2d 21h)
   ✓ health    ok (3ms)
   – upstream  not checked (use --deep)
+  ! recent    58 requests, 7 failed (network)
   ✓ models    gpt-6.2-astra[1m], claude-opus-5.5[1m]
 
 Files
@@ -174,6 +175,26 @@ Config
     host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
+
+`recent` 一行统计最近一小时发往 `/v1/messages` 和 `/v1/responses` 的请求。数据来自本地日志，因此不需要另外发送请求。返回 HTTP 200 之后中断的流计为失败；客户端自己结束的请求不计为失败。没有报错就停止的 Codex 流也不计入，因为日志不把它记录为失败。这一行写明最常见的原因：
+
+| 原因 | `--json` 键 | 含义 |
+| --- | --- | --- |
+| `network` | `network` | 无法连接 Copilot，或连接中断。 |
+| `upstream 5xx` | `upstream5xx` | Copilot 返回服务器错误。 |
+| `rate limit` | `rateLimit` | Copilot 返回 `429`。 |
+| `refused locally` | `refused` | 中继拒绝了请求，例如请求的模型未选中。 |
+| `other` | `other` | 其他情况，例如请求被 Copilot 拒绝，或超时。 |
+
+没有失败时标记为 `✓`，有失败时为 `!`，没有请求时为 `–`。日志不存在或无法读取时也是 `–`；`logLevel: error` 不记录成功的请求，因此同样是 `–`。`status --json` 在 `recent` 下给出这些数字：`requests`、`failed`，以及 `causes` 下的每种原因。无法得知这一小时的情况时 `recent` 为 `null`；没有中继在运行时没有这个键。失败的请求从不改变退出码。
+
+npm 上有更新的版本时，会显示 `update` 一行，写明版本和安装命令：
+
+```text
+  ! update    1.1.0 is available: npm install -g copilot-relay@latest
+```
+
+`status` 经 `upstreamProxy` 向 `registry.npmjs.org` 查询最新的 `copilot-relay`，每天最多一次。这是一个普通的 `GET`，不含版本、账号或机器数据。整个检查最多用两秒；失败时不显示任何内容，同样要等一天才再查询。结果保存在 `~/.copilot-relay/update-check.json`；该目录还不存在时不查询。只有已安装的版本是预发布版本时，才会提示预发布版本。只有这一行会显示时，`status --json` 才有 `update` 及其中的 `version`。这项检查从不改变退出码，也不会自动更新任何东西。中继进程从不联系 npm。在 `config.yaml` 中设置 `updateCheck: false` 可关闭这项检查。
 
 每次运行 `status` 都会检查你在 setup 中选过的客户端的设置文件，其他客户端单独列出。“自 setup 后已更改”表示文件与**该客户端**上次经核验的设置有所不同，哪怕只改了一个空格。例如，只为 Codex app 运行 setup，也可能刷新它与 Codex CLI 共用的模型目录，因此 CLI 会显示文件已更改。这不代表有人手动编辑了文件，也不代表客户端已损坏。对于需要导入或手动操作的桌面应用，已准备好文件或操作说明不代表应用已经采用设置；请重新打开应用，检查模型列表。
 
@@ -314,8 +335,8 @@ copilot-relay usage --by day --since 2026-12-01
 
 | 选项 | 说明 |
 | --- | --- |
-| `--by` | 根据本地记录，按模型（`model`）或按天（`day`）显示 token 与估算费用。不联系任何服务。 |
-| `--since` | 与 `--by` 一起使用，指定窗口起点：时长（如 6h 或 2d），或 ISO 日期或时间。不给出时为最近 30 天。 |
+| `--by` | 根据本地记录，按模型（`model`）、按天（`day`）或按会话（`session`）显示 token 与估算费用。不联系任何服务。 |
+| `--since` | 与 `--by` 一起使用，指定窗口起点：时长（如 6h 或 2d），或 ISO 日期或时间。不给出时为最近 30 天；按会话时为全部保留的日志。 |
 | `--json` | 把套餐与配额打印成一个 JSON 对象，或把 `--by` 的各行打印成 JSON 数组。 |
 
 不加 `--by` 时，显示已保存 GitHub token 所属账号的 Copilot 套餐，以及每项配额还剩多少。它把
@@ -340,42 +361,31 @@ SKU copilot_enterprise_seat
 
 ### Token 与估算费用
 
-`usage --by model` 和 `usage --by day` 显示经过中继的流量用了多少：
-
 ```text
 Usage by model · estimated cost · last 30 days
 
   MODEL            REQUESTS  INPUT  CACHED  WRITES  OUTPUT     COST
   claude-opus-5.5     1,204   2.1M  148.3M    6.4M    1.9M  $137.72
   gpt-6.2-astra         310   4.8M   21.5M       0  402.1K   $63.08
-  gpt-4.1                12  30.2K       0       0    1.1K       $0
-
-Total: 1,526 requests, $200.80 estimated.
-INPUT leaves out input read from the cache (CACHED) or written to it (WRITES).
 ```
 
-数字来自 `~/.copilot-relay/usage.json`，即运行中的中继保存的每日合计。命令只读取：不需要中继在运行，
-也不需要 token，不联系任何服务，也不写入任何东西。还没有这些合计的旧版中继没有留下记录，所以合计从更新后的
-中继重启时开始。
+`--by model` 和 `--by day` 读取 `~/.copilot-relay/usage.json` 中的每日合计，它比日志保留得更久。
+`--by session` 读取保留的日志。三者都不需要中继在运行，不联系任何服务，也不写文件。
 
-- **`COST` 是估算，不是账单。** 它使用每次调用结束时 Copilot 模型目录中的 token 价格。之后价格变化不会
-  改变以前的日期。目录没有给出缓存读取或缓存写入价格时，这些 token 按输入价格计算。
-- **`–` 表示未知。** 目录只给出倍率或什么都没给出的模型没有费用，表格下方会用一行列出这些请求的数量。
-  免费模型显示 `$0`。
-- **`REQUESTS` 统计的是对 Copilot 的调用**，即返回 HTTP 200 并报告了 token 的调用。一个 WebSearch 请求
-  可能产生多次调用。在 Copilot 报告 token 之前就中断的调用不计入，启动检查和 `models --deep` 也不计入；
-  `status --deep` 计入。
-- **输入只计一次。** 无论上游路由怎样报告，`INPUT`、`CACHED` 和 `WRITES` 都不重叠。没有报告缓存数量的
-  调用全部计入 `INPUT`。
-- **日期是完整的本地日期。** `--since 6h` 包含起点所在的一整天。
+- `COST` 是按每次调用结束时的目录价格得出的估算，不是账单。没有缓存价格时，缓存 token 按输入价格计算。
+  `–` 表示没有已知价格；免费模型显示 `$0`。
+- `REQUESTS` 统计以 HTTP 200 答复并报告 token 数量的 Copilot 调用。一个 WebSearch 请求可能产生多次调用。
+  启动检查和 `models --deep` 不计入。
+- 无论路由怎样报告，`INPUT`、`CACHED` 和 `WRITES` 都不重叠。
+- `--by model` 和 `--by day` 按完整的本地日期统计。`--by session` 从确切时间开始，所以要与某天对比时请给出日期。
+- 会话是客户端自己的会话 ID 的简短单向哈希；`unknown` 表示客户端没有发送。表格显示费用最高的十个，
+  `--json` 列出全部。
+- `--by day` 用 `!` 标记超过 `dailyBudgetUsd` 的日期。
+- 中继每 5 秒以及停止时保存新的调用；崩溃可能丢失最后几秒。合计从更新后的中继重启时开始。
 
-中继大约每 5 秒以及停止时把新的调用加入文件，所以报告可能落后几秒，崩溃时可能丢失这几秒。
-`logRetentionDays` 不适用于这个文件。文件只有日期、模型 ID、路由、token 数量和费用，没有提示词、请求 ID 或会话信息。
-删除它即可从零开始。
+`--json` 每行打印一个对象，未知费用的 `estimatedCostUsd` 为 `null`，`unpricedRequests` 是没有计入费用的
+调用数。空报告以 `0` 退出；选项无效或合计文件无法读取时以 `1` 退出。
 
-`--json` 每行打印一个对象，包含 `model` 或 `day`、`requests`、`uncachedInputTokens`、`cacheReadTokens`、
-`cacheWriteTokens`、`outputTokens`、`estimatedCostUsd`（未知时为 `null`）和 `unpricedRequests`（没有计入
-费用的请求数）。空报告以 `0` 退出。选项无效，或命令无法读取合计文件时，在 stderr 打印一行并以 `1` 退出。
 
 ## `cache`
 
@@ -406,15 +416,24 @@ copilot-relay cache --timeline
 
 ```sh
 copilot-relay logs
+copilot-relay logs --errors
+copilot-relay logs --request 3b241101
 ```
 
-跟踪当天的本地日志文件（`~/.copilot-relay/logs/copilot-relay.<local-date>.log`），先输出最后十行，再持续输出新追加的内容。它没有选项，也不打印横幅或额外格式。
+| 选项 | 说明 |
+| --- | --- |
+| `--errors` | 只显示 error 条目。 |
+| `--request` | 按 ID 或至少前 8 个字符，打印一个请求的全部保留条目，然后退出。 |
 
-在 macOS 和 Linux 上它直接调用原生 `tail -n 10 -f`；在 Windows 上它通过原生 PowerShell 子进程使用共享的 .NET `FileStream` 游标直接流式输出原始 UTF-8 字节，在保留原有换行与编码的同时让新追加内容立即可见。它在启动时按本地日历日期解析一次当天日志路径，跨过本地零点不会自动切换；零点后需要重新运行 `copilot-relay logs` 以跟踪新一天的日志文件。
+先输出当天本地日志文件（`~/.copilot-relay/logs/copilot-relay.<local-date>.log`）的最后十行，再持续输出新追加的行。中继写入下一个本地日期的第一条日志后，它会转到那一天的文件。文件被截短或替换时，从头重新读取。各行原样输出，不打印横幅或额外格式。
 
-它只读取当天日志文件：不读取 `config.yaml` 或 token，不联系中继或 Copilot，也不创建或修改任何文件。当天日志文件为空时，它会静默等待新日志写入。当天日志文件尚不存在，或路径及其日志目录是符号链接或非常规文件时，它向 stderr 输出提示并以 `1` 退出，不创建任何文件。
+使用 `--errors` 时，先输出当天文件中最后十条 `error` 条目，之后只跟踪 `error` 条目。
 
-按 Ctrl+C 停止跟踪（以 `0` 退出）。在 POSIX 上收到 `SIGTERM` 或下游 stdout 管道关闭时，它也会清理跟踪子进程并以 `0` 退出；当天日志缺失、不安全、不可读，或平台跟踪命令启动失败/异常退出时，以 `1` 退出。日志格式与检索命令见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+使用 `--request` 时，它搜索所有保留的日期，按时间顺序打印该请求的条目，并以 `0` 退出。没有匹配，或 ID 的开头匹配多个请求时，它输出一行说明并以 `1` 退出。同时使用 `--errors` 时，只打印该请求的 error 条目。ID 可以在中继的错误消息、`x-copilot-relay-request-id` 响应头或任意日志条目中找到。
+
+它只读取日志文件，在 macOS、Linux 和 Windows 上的做法相同。它不读取 `config.yaml` 或 token，不联系中继或 Copilot，也不创建或修改任何文件。当天日志文件为空时，它会等待新日志写入。当天日志文件尚不存在，或日志文件及其目录是符号链接或非常规文件时，它向 stderr 输出提示并以 `1` 退出，不创建任何文件。
+
+按 Ctrl+C 停止跟踪（以 `0` 退出）。在 POSIX 上收到 `SIGTERM`，或读取其输出的程序关闭管道时，它也以 `0` 退出。日志文件不安全、不可读，或输出无法写入时，以 `1` 退出。日志格式与检索命令见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## `replay`
 
@@ -435,8 +454,8 @@ copilot-relay replay /absolute/path/to/capture-directory
 可以不在 `~/.copilot-relay` 之内。重放不打开 socket，不使用真实凭据，不写入 token、配置
 或新捕获，不读取 `config.yaml`，也不运行保留期清理。
 
-现有路径允许列表只接受 `/v1/messages` 和 `/v1/messages/count_tokens`。
-`/v1/responses` 及未知路径的捕获只供查看：重放报告 `MALFORMED`，不会重新调用上游。
+重放支持 `/v1/messages`、`/v1/messages/count_tokens` 和 `/v1/responses` 的捕获。
+其他路径的捕获只供查看：重放报告 `UNSUPPORTED`，不会重新调用上游。
 部分记录不能产生 `MATCH`；对支持路径的未完成捕获，重放报告 `INCOMPLETE`。
 
 结果用一个标记给出结论及其含义，然后是记录的请求，以及每个上游交换一行：状态、结果和 token 数。`DIFF`
@@ -454,7 +473,7 @@ Replay · POST /v1/messages
   1  /chat/completions     200  stop      7    3       5        –
 ```
 
-`MATCH` 以 `0` 退出，`DIFF` 或 `INCOMPLETE` 以 `2` 退出，`MISSING` 或 `MALFORMED` 以 `1` 退出。
+`MATCH` 以 `0` 退出，`DIFF` 或 `INCOMPLETE` 以 `2` 退出，`MISSING`、`UNSUPPORTED` 或 `MALFORMED` 以 `1` 退出。
 每种结论的含义，以及为什么不能整份分享捕获，见
 [日志与问题排查](ZH-Logging-Troubleshooting.md)中的“Debug 捕获与离线重放”。
 

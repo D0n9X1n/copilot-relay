@@ -58,6 +58,7 @@ port: 4142
 apiKey:
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
+updateCheck: true
 logLevel: info
 captureFailures: true
 logRetentionDays: 3
@@ -66,6 +67,7 @@ upstreamTimeoutSeconds: 180
 youngGenerationMiB: 4
 webSearchBackend:
 claudeUpstreamApi: auto
+dailyBudgetUsd:
 models:
   - gpt-6.2-astra
   - claude-opus-5.5
@@ -80,6 +82,7 @@ models:
 | `apiKey` | Optional key that clients must send as `x-api-key` or `Authorization: Bearer`. Empty, the default, disables the check. A set key is at least 16 visible ASCII characters with no spaces; a shorter one is rejected and the previous key stays. With it empty the relay accepts any key, and setup gives each client a placeholder. Hot-reloads. See [Require a client key](#require-a-client-key). |
 | `copilotBaseUrl` | GitHub Copilot API base URL. Must be an absolute `http://` or `https://` URL, and may not contain credentials. Keep the default unless you know you need a tenant-specific endpoint. See [copilotBaseUrl rules](#copilotbaseurl-rules). |
 | `upstreamProxy` | Outbound proxy for Copilot and GitHub calls, sign-in included. Empty (the default) connects directly; `env` uses `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`; otherwise an absolute `http://` or `https://` proxy URL. Requires restart. See [upstreamProxy rules](#upstreamproxy-rules). |
+| `updateCheck` | `true` (default) lets `copilot-relay status` ask npm, at most once a day, whether a newer version exists; `false` turns that off. Only `true` or `false` is valid. The relay never reads it: each `status` does. See [`status`](EN-Commands.md). |
 | `logLevel` | One of `error`, `info`, `debug`. `debug` automatically captures full observed request/response bodies as well as bounded logs; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) before enabling it. Any other value fails startup. |
 | `captureFailures` | `true` (default) retains failure/indeterminate captures; `false` disables failure-only capture, but `debug` still records all admitted `/v1/*` POSTs. Only `true` or `false` is valid. Hot-reloads for new requests. See the privacy rules below. |
 | `logRetentionDays` | Local calendar days to retain normal relay logs, failure captures and debug captures, including today; positive integer, default `3`. Active/unknown captures are protected; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for cleanup rules. |
@@ -88,6 +91,7 @@ models:
 | `youngGenerationMiB` | Size in MiB of each of V8's two young generation semi-spaces, from `0` to `64`. Default: `4`, which keeps resident memory down for a few milliseconds of extra garbage collection on large requests. `0` keeps Node's own sizing. Requires restart; applied on macOS and Linux with Node 26.1 or later. See [Memory: young generation size](#memory-young-generation-size). |
 | `webSearchBackend` | Optional Copilot Responses model for bridge-managed WebSearch. Empty uses the first compatible selected Responses model. An explicit backend takes precedence. |
 | `claudeUpstreamApi` | Claude upstream protocol: `auto` (default), `messages`, or `chat-completions`. Does not change non-Claude routing. |
+| `dailyBudgetUsd` | A local day's estimated cost in USD, such as `25` or `7.50`; empty (the default) sets none. When the estimate passes it, the relay logs one `error` entry and `usage --by day` marks the day. It never blocks a request. Hot-reloads. |
 | `models` | Ordered nonempty block list of unique Copilot IDs. IDs that differ only by case or `[1m]` are duplicates. The list is the client allowlist; unselected or missing request IDs return HTTP 400, never the default. The first is the setup/preflight default; `GET /v1/models` advertises the selection. See [Models](EN-Models.md). |
 
 Failure-only mode temporarily streams **every admitted `/v1/*` POST** to private disk,
@@ -722,8 +726,8 @@ change:
 ## upstreamProxy rules
 
 `upstreamProxy` sends the relay's outbound calls through an HTTP proxy: every
-Copilot request, the startup check, token refresh, GitHub sign-in, and the
-`copilot-relay usage` request. Calls to the relay's own listener, such as the
+Copilot request, the startup check, token refresh, GitHub sign-in, the
+`copilot-relay usage` request, and the update check `status` makes. Calls to the relay's own listener, such as the
 `status` probes, never use it, nor a proxy from the environment, even when
 `NODE_USE_ENV_PROXY=1` makes Node's own `fetch` use `HTTP_PROXY`.
 
@@ -841,8 +845,11 @@ Hot-reloaded, applying to work that starts after the change:
 - `copilotBaseUrl`
 - `webSearchBackend`
 - `claudeUpstreamApi`
+- `dailyBudgetUsd`
 - `models`
 - `apiKey`
+
+The relay does not use `updateCheck`; the next `copilot-relay status` reads it.
 
 Requires restart:
 

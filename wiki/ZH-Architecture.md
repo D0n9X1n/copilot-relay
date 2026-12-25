@@ -2,334 +2,211 @@
 
 [English](EN-Architecture.md)
 
-`copilot-relay` 只是又一个让 Claude Code 和 Codex 使用 GitHub Copilot 订阅的中继。它在
-本地暴露 Claude 兼容接口，并把这些请求翻译成 GitHub Copilot 上游调用；对于公开的 Responses 路由，中继根据目标模型决定转发到 Copilot Responses 还是翻译成原生 Claude Messages。
-
-本页是一张地图：有哪些部件、一个请求如何穿过它们、边界在哪里。每个边界背后的
-精确机制 —— 模块名、不变量，以及固定它们的理由 —— 见
-[内部实现](ZH-Internals.md)。日常使用见[配置说明](ZH-Configuration.md)和
-[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+`copilot-relay` 是一个本地服务，让 Claude Code 和 Codex 使用 GitHub Copilot 订阅。
+客户端用自己的协议与中继通信；中继选择上游路由，协议不同时进行翻译，再用客户端的协议作答。
+本页是给维护者的地图：有哪些部件，请求如何穿过它们，边界在哪里。
+各部件内部的规则及其理由见[内部实现](ZH-Internals.md)。
 
 ## 整体形状
 
-Claude Code 以为自己在和 Anthropic Messages API 通信。实际上它在和一个本地 Hono
-server 通信 —— 该 server 讲同样的协议，但用 GitHub Copilot 订阅来作答。
-
 ```mermaid
 flowchart TD
-    Client["Claude Code"] -->|"Claude Messages HTTP"| Server["本地接入检查与 Hono server"]
-    Server --> Routes["Claude 路由与请求策略快照"]
+    Claude["Claude Code"] -->|"Messages"| Server["接入检查与 Hono 服务"]
+    Codex["Codex"] -->|"Responses"| Server
+    Server --> Routes["路由与请求策略快照"]
     Routes --> Translate["Chat / Responses 翻译"]
-    Routes --> Native["原生 Claude Messages 适配器"]
-    Translate --> Copilot["Copilot chat / Responses 适配器"]
-    Copilot -->|"带认证的 HTTP"| Upstream["GitHub Copilot"]
-    Native -->|"POST /v1/messages"| Upstream
-    Config["解析后的配置与目录"] -.-> Routes
-    Auth["实时 token 刷新"] -.-> Copilot
-    Auth -.-> Native
-    Routes -->|"Claude JSON 或 SSE"| Client
-    Routes -.->|"失败或 debug 捕获：已观察正文"| Capture["私有捕获与完成元数据"]
+    Routes --> Native["原生 Claude Messages"]
+    Routes --> Pass["Responses 直通"]
+    Translate --> Upstream["GitHub Copilot"]
+    Native --> Upstream
+    Pass --> Upstream
+    Config["配置与模型目录"] -.-> Routes
+    Auth["实时 token 刷新"] -.-> Upstream
+    Routes -.-> Capture["私有请求捕获"]
 ```
-
-公开边界讲 Claude，编排层选择翻译路径或原生上游路径。源码地图：
-`src/server.ts`（`createServer`）、`src/routes/claude.ts`
-（`claudeRoutes`、`handleClaudeMessageRequest`）、`src/claude/translate.ts`
-（`translateToOpenAI`、`translateToClaude`）、`src/copilot/chat.ts`
-（`createChatCompletions`）及 `src/copilot/native.ts`
-（`shouldUseNativeMessages`、`handleNativeMessages`）。`src/lib/request-trace.ts`
-观察这些边界上实际消费的正文；`src/replay.ts` 可用记录的传输代替 Copilot，让当前
-handler 离线执行。
 
 ## 请求流程
 
 ```mermaid
 sequenceDiagram
     participant C as Claude Code
-    participant R as 本地 Claude 路由
-    participant T as 翻译层
-    participant A as Copilot 适配器
+    participant R as 本地路由
     participant U as GitHub Copilot
-    participant D as 私有正文捕获
     C->>R: POST /v1/messages
-    R->>R: 接入检查，在读取正文前快照策略
+    R->>R: 接入检查，固定策略，再读取正文
     alt 选择了原生 Claude
-        R->>A: 保留 Claude 历史及控制字段
-        A->>U: POST /v1/messages
+        R->>U: POST /v1/messages，保留历史与控制字段
     else 翻译路径
-        R->>T: 映射模型、工具和消息历史
-        T-->>R: 内部 chat payload
-        R->>A: 带取消信号与超时预算的请求
-        A->>U: POST /responses 或 /chat/completions
+        R->>U: POST /responses 或 /chat/completions
     end
-    U-->>A: JSON 或 SSE
-    A-->>R: 原生事件或翻译结果
+    U-->>R: JSON 或 SSE
     R-->>C: Claude JSON 或 SSE
-    opt 接入时启用了失败或 debug 捕获
-        R-->>D: 已观察正文、有序交换及完成结果
-    end
 ```
 
-`handleClaudeMessageRequest` 在 chat 翻译之前选择原生 Claude；翻译路径由
-`createChatCompletions` 选择 chat 或 Responses。`src/claude/stream.ts`
-（`translateChunkToClaudeEvents`）负责翻译后的 SSE block 状态转换。WebSearch 回合
-可能增加检索和最终模型调用，见[内部实现](ZH-Internals.md)。
-
-`snapshotProxyConfig` 和 `snapshotRuntimeState` 让活动请求在重试与搜索调用间使用
-同一份策略/目录视图。Bearer token 仍实时读取，因此下一次尝试会使用成功刷新的凭据。
-捕获记录的是实际观察到的字节，不会另开一路去独立读取尚未消费的流。
+- `src/routes/claude.ts`（`claudeRoutes`、`handleClaudeMessageRequest`）先尝试原生 Claude；否则由
+  `src/copilot/chat.ts` 中的 `createChatCompletions` 选择 chat 或 Responses。
+- `src/routes/responses.ts` 服务 Codex：转发到 Copilot `/responses`，或为 Claude 模型翻译成原生
+  Messages。见 [Codex](ZH-Codex.md)。
+- `snapshotProxyConfig` 和 `snapshotRuntimeState` 在整个请求期间固定策略和目录，包括重试和搜索轮次。
+  只有 bearer token 保持实时，所以下一次尝试会使用刷新后的 token。
+- WebSearch 回合可能增加搜索和一次最终的模型调用。
 
 ## 公开 API
 
-公开的是面向 Claude Code 的接口，以及 Codex 使用的 Responses 路由：
+| 路由 | 由谁应答 |
+| --- | --- |
+| `POST /v1/messages` | Copilot，经三条上游路由之一 |
+| `POST /v1/messages/count_tokens` | 中继，用本地 tokenizer |
+| `GET /v1/models` | 中继，依据 `models` 和缓存的目录 |
+| `POST /v1/responses` | Copilot；供 Codex 使用 |
+| `GET /healthz` | 中继：`{"ok": true, "version": "..."}` |
+| `GET\|HEAD /api/hello` | 中继：空的 `200`，供 Claude Code 探测连通性 |
 
-- `POST /v1/messages`
-- `POST /v1/messages/count_tokens`
-- `GET /v1/models`
-- `GET /healthz`
-- `GET|HEAD /api/hello`
-- `POST /v1/responses`（Codex）
+没有产品决策，不要增加公开路由。`POST /v1/responses` 是唯一的 OpenAI 兼容路由。
 
-内部会调用 Copilot `/chat/completions`、`/responses` 或原生 `/v1/messages`。唯一公开的
-OpenAI 兼容路由是 `POST /v1/responses`，它把 Codex 的 GPT 请求转发给 Copilot `/responses`，
-把 Claude 请求翻译为原生 Messages，见
-[Codex](ZH-Codex.md) 和[内部实现](ZH-Internals.md)。通过接入检查的未知路由返回 `500`，并记录有界诊断供兼容性排查。
+### 接入检查
 
-`src/server.ts` 校验请求 authority/Host 是否为 loopback 或配置的主机名，以及是否匹配
-实际监听端口。若携带 Origin，必须与该 origin 一致；不匹配返回 `403`。设置了 `apiKey`
-时，除 `GET /healthz` 和 `GET`/`HEAD /api/hello` 外，每个请求随后都必须以 `x-api-key`
-或 `Authorization: Bearer` 携带该密钥，否则在读取正文、执行任何路由之前返回 `401`。
-Messages/token 计数/Responses的非空 POST 正文必须使用 `application/json`，否则返回 `415`。没有
-`apiKey` 时，这些是**本地接入控制，不是网络认证**：Claude 占位 token 不能保护 LAN
-监听器。请保持 loopback 绑定，或先设置 `apiKey`；见[配置](ZH-Configuration.md)。
+`src/server.ts` 在读取正文之前，按以下顺序检查每个请求：
 
-### 廉价接口能证明什么，不能证明什么
+| 检查 | 不通过时返回 |
+| --- | --- |
+| `Host` 是 loopback 或配置的主机名，且端口是实际监听端口 | `403` |
+| 如果带有 `Origin`，它必须是同一个 origin | `403` |
+| 设置了 `apiKey` 时，`x-api-key` 或 `Authorization: Bearer` 带有该密钥；`/healthz` 和 `/api/hello` 不需要 | `401` |
+| 发往消息、计数或 Responses 路由的非空 POST 正文是 `application/json` | `415` |
 
-`/api/hello` 是 Claude Code 在启动以及正常请求前后发送的静态连通性探测，由
-`src/server.ts` 直接应答，永远不访问 Copilot。
+此后，`model` 不是已选 ID 时返回 `400`。未知路由返回 `500`，其 payload 会记入日志，供兼容性排查。
 
-`/healthz` 返回 `{ok: true, version}`，同样是进程本地的 —— 它也不访问 Copilot。
+没有 `apiKey` 时，这些检查**不是网络认证**：任何能连到该端口的程序都能使用你的 Copilot 账号。请让
+`host` 保持在 loopback，或先设置 `apiKey`。见[配置说明](ZH-Configuration.md)。
 
-一个 Copilot token 一小时前就过期的中继，这两个接口照样返回 `200`。`200` 只说明
-中继在监听，不代表它能处理请求。`POST /v1/messages` 和 `POST /v1/responses` 会真正触发 token 刷新和
-一次真实的 Copilot 调用 —— 这正是 `copilot-relay status --deep` 存在的原因，也是
-廉价检查不够用的原因。
+### 廉价接口能证明什么
 
-`/healthz` 里的 `version` 是**正在应答的那个进程**的版本 —— 运行中的守护进程，而
-不是发起询问的 CLI。它是唯一报告这一点的接口，也正因如此
-`copilot-relay status` 才能告诉你：新版本装上了，但还没重启。
+`/healthz`、`/api/hello` 和 `/v1/models` 从不联系 Copilot。Copilot token 过期后它们照样返回 `200`，
+所以 `200` 只说明中继在监听。`POST /v1/messages` 和 `POST /v1/responses` 会使用 token 并调用
+Copilot，这正是 `copilot-relay status --deep` 存在的原因。
+
+`/healthz` 里的 `version` 属于正在应答的进程，不是 CLI。`status` 比较两者，提示升级后需要重启。
 
 ## 模型路由
 
-`models` 是非空有序的客户端允许列表，第一项为 setup/启动探测的默认 ID。Messages、token 计数和 Responses 在规范首尾空白、大小写及 `[1m]` 后要求精确匹配已选 ID。缺失、格式错误或未选中的 ID 会在请求触发的目录发现或流式响应前返回 HTTP 400，没有系列别名或模型回退。仅存在于目录中不赋予权限。旧桌面配置中的虚构路由也会被拒绝。后台标题/Explore/Haiku/子代理请求遵守相同规则。`GET /v1/models` 公布所选列表。显式内部搜索后端与临时深度探测选择保持独立。见[选择模型](ZH-Models.md)。 `src/lib/models.ts` 负责此规则及 `thinkEffort` 默认值校验（`low`、`medium`、`high`、`xhigh`、`max`）。
+`models` 是客户端允许列表。`src/lib/models.ts` 先去掉请求 ID 的首尾空白、忽略大小写并移除 `[1m]`，
+再做匹配。没有别名，也不会回退到默认模型。见[选择模型](ZH-Models.md)。
 
-模型走哪个上游 **API** 和跑哪个模型是两个问题。`src/copilot/endpoint.ts` 从当前
-提供方目录选择公布的 Chat 或 Responses 接口；两者都可用或元数据缺失时，保留
-已有偏好。新增兼容模型 ID 不需要修改名称名单。对 Claude 模型，默认的
-`claudeUpstreamApi: auto` 优先选择已公布的原生 `/v1/messages`，否则按目录选择翻译接口；
-`messages` 强制原生，`chat-completions` 固定走 `/chat/completions`。该 Claude 专属设置不改变非 Claude
-选择规则。所有路径都公开 Claude Messages
-响应，但原生签名历史与旧 chat bridge 历史不能透明互换。原生错误和拒答不会触发隐蔽
-回退。选择方法见[配置说明](ZH-Configuration.md)，历史与缓存边界见[内部实现](ZH-Internals.md)。
+模型走哪条上游路由是另一个问题，由 `src/copilot/endpoint.ts` 根据目录列出的端点决定。
+新增模型不需要改代码。`claudeUpstreamApi` 可以为 Claude 模型强制指定路由，
+见[配置说明](ZH-Configuration.md)。原生请求失败或被拒答时，绝不会暗中改走其他路由；
+原生签名历史也不能与翻译后的历史混用。
 
 ## 主要模块
 
-| 模块 | 职责 |
+| 模块 | 作用 |
 | --- | --- |
-| `src/server.ts` | 创建 Hono server，挂载请求日志，注册 Claude routes，暴露 health/root 接口。 |
-| `src/routes/claude.ts` | 本地 Claude API 表面：解析请求、记录模型路由、调用翻译层、处理流式与非流式响应、实现 `count_tokens`。 |
-| `src/claude/types.ts` | 只包含代理需要的那部分 Claude Messages API 类型。刻意不做成完整 SDK。 |
-| `src/claude/translate.ts` | 双向非流式翻译，包括 tool call 与 thinking/text block。 |
-| `src/claude/billing-line.ts` | 在任何路由读取之前，从顶层 system prompt 移除 Claude Code 的计费归属行。 |
-| `src/claude/initiator.ts` | 判定请求由本人还是 Claude Code 发起，用于 `x-initiator` header。 |
-| `src/claude/stream.ts` | 把流式 Copilot chunk 转成 Claude SSE 事件。有状态，因为 Claude 要求显式的 block start/delta/stop。 |
-| `src/claude/web-search-stream.ts` | 让声明了 WebSearch 的回合依然可以流式输出。 |
-| `src/claude/tool-names.ts` | 把 Claude 工具名规范化成 Copilot 可接受的名字，并在响应里映射回来。 |
-| `src/copilot/client.ts` | 底层 Copilot HTTP 客户端：必需 header、bearer token、耗时日志、瞬时 5xx 重试。 |
-| `src/copilot/chat.ts` | 供 routes 和启动 preflight 共用的内部 chat 抽象。应用模型路由与 think effort。 |
-| `src/copilot/models.ts` | 按提供方保留能力/限制、固定接入请求的目录、解析可选 effort 并约束输出预算。 |
-| `src/copilot/endpoint.ts` | 共用目录驱动的接口选择、显式协议策略及有界回退许可。 |
-| `src/copilot/responses.ts` | 在 Copilot Responses API 与 chat-completion 风格结果之间翻译。 |
-| `src/copilot/native.ts` | 原生 Claude Messages、签名历史、终止结果及原生 WebSearch bridge 续接。 |
-| `src/lib/request-trace.ts` | 请求级正文捕获、有序上游/刷新记录及完成元数据。 |
-| `src/replay.ts` | 严格校验捕获，用当前进程内 handler 离线重放。 |
-| `src/cache.ts` | `copilot-relay cache`：按模型与上游路由统计 prompt 缓存命中率。只读已有的本地配置和日志；不加 HTTP 路由，不调用上游，不写任何文件。 |
-| `src/lib/cache-report.ts` | 解析上游 `completion` 日志条目，按路由归一化总输入，按本地小时或日期分桶，并渲染报告。 |
-| `src/usage.ts` | `copilot-relay usage`：显示 GitHub 为已保存 GitHub token 报告的 Copilot 套餐与配额；加 `--by` 时根据本地记录显示 token 与估算费用。不需要中继在运行；不加 HTTP 路由，不换取 Copilot token，不写任何文件。 |
-| `src/lib/usage-totals.ts` | 为结束的调用计价，并维护 `usage.json`，即按模型与路由的每日合计。只有运行中的中继写它。 |
-| `src/lib/usage-report.ts` | 把合计按模型或按天分组，并渲染报告。 |
-| `src/lib/usage.ts` | 读取已保存的 token 和 `upstreamProxy`（不改写 `config.yaml`），通过 `getCopilotUsage` 请求 `copilot_internal/user`，只保留套餐与配额字段，渲染报告，并把每种失败转换为一行消息。 |
-| `src/lib/atomic-file.ts` | 用户文件的快照冲突检查与原子目标替换。 |
-| `src/lib/file-identity.ts` | 判断两次 stat 是否指向同一个文件：两次路径 stat 用 `sameFile`（比较 `dev` 和 `ino`）；句柄 stat 与路径 stat 用 `sameOpenedFile`，它在 Windows 上把为 0 的 `dev` 视为未报告。 |
-| `src/lib/address.ts` | 安全格式化监听/客户端 URL，包括 IPv6 与通配监听地址。 |
-| `src/copilot/stream.ts` | 共用流聚合逻辑；让 JSON 调用方使用必须通过上游 SSE 才能取得的输出长度，同时拒绝不完整的响应。 |
-| `src/lib/app-config.ts` | 读写 `~/.copilot-relay/config.yaml`，运行期热重载。 |
-| `src/lib/models.ts` | 配置驱动的模型路由与 `thinkEffort` 校验。 |
-| `src/lib/client-setup.ts` | 为指定目标预览并应用兼容的客户端设置，或给出手动指引；`start` 不调用它。 |
-| `src/lib/auth.ts` | GitHub device login、token 存储、到期前刷新 Copilot bearer token，以及 `copilot-relay usage` 背后的 `copilot_internal/user` 请求。 |
-| `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 调用共用的那个 undici dispatcher，按 `upstreamProxy` 构建：直连、代理变量或单个代理 URL。 |
-| `src/lib/preflight.ts` | 绑定前按目录校验全部 ID 和路由，只向默认模型发送探测。 |
+| **命令** | |
+| `src/main.ts`、`src/completion.ts` | 注册各个命令；Shell 补全 |
+| `src/start.ts`、`src/stop.ts`、`src/restart.ts` | 运行和结束中继 |
+| `src/background.ts`、`src/lib/background-job.ts` | `start --background`：各系统上的登录任务 |
+| `src/status.ts`、`src/lib/recent-requests.ts` | 中继状态、健康检查和最近一小时的请求 |
+| `src/setup.ts`、`src/lib/client-setup.ts` | 规划并应用客户端设置，每个客户端一个适配器 |
+| `src/models.ts`、`src/models-select.ts` | 列出、探测和选择模型 |
+| `src/logs.ts`、`src/replay.ts` | 读取日志；离线重放捕获的请求 |
+| `src/cache.ts`、`src/usage.ts` | 从日志读出 prompt 缓存命中率；GitHub 报告的 Copilot 套餐与配额，或 token 与估算费用 |
+| `src/lib/usage-totals.ts`、`src/lib/usage-report.ts` | 每日 token 与费用合计；`usage --by` 报告 |
+| **服务与路由** | |
+| `src/server.ts` | 接入检查、请求日志、探测接口、未知路由 |
+| `src/routes/claude.ts` | Messages、token 计数、模型列表 |
+| `src/routes/responses.ts` | 供 Codex 使用的 Responses 路由 |
+| **Claude 协议** | |
+| `src/claude/translate.ts`、`src/claude/stream.ts` | Claude 与 chat 互译；`stream.ts` 维护 SSE block 状态 |
+| `src/claude/web-search.ts`、`src/claude/web-search-stream.ts` | 由中继自己执行的搜索，同时保持流式输出 |
+| `src/claude/billing-line.ts` | 从 system prompt 移除 Claude Code 的计费行 |
+| `src/claude/initiator.ts` | 判断请求由人还是 Claude Code 发起（`x-initiator`） |
+| `src/claude/tool-names.ts`、`src/claude/tool-changes.ts` | Copilot 接受的工具名；对话中途加入的工具 |
+| **Codex 协议** | |
+| `src/codex/request.ts`、`src/codex/item-ids.ts` | 对 GPT 请求及其流所做的少量改动 |
+| `src/codex/messages.ts`、`src/codex/thinking.ts` | 为 Claude 模型把 Responses 转成原生 Messages |
+| `src/codex/setup.ts`、`src/codex/catalog.ts`、`src/codex/installed-models.ts` | Codex 的设置与模型目录 |
+| **Copilot 一侧** | |
+| `src/copilot/client.ts` | Header、token、重试、计时 |
+| `src/copilot/chat.ts`、`src/copilot/responses.ts`、`src/copilot/native.ts` | 每条上游路由一个适配器 |
+| `src/copilot/models.ts`、`src/copilot/endpoint.ts` | 目录、限制、effort 和路由选择 |
+| `src/copilot/tool-schema.ts`、`src/copilot/stream.ts` | Copilot 接受的工具 schema；流完整性检查 |
+| **共用** | |
+| `src/lib/app-config.ts`、`src/lib/config.ts`、`src/lib/state.ts` | 配置文件、热重载、请求快照 |
+| `src/lib/auth.ts` | GitHub 登录与 Copilot token 刷新 |
+| `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 共用的唯一连接池，支持 `upstreamProxy` |
+| `src/lib/preflight.ts`、`src/lib/tokenizer.ts` | 启动检查；token 计数 |
+| `src/lib/lifecycle.ts` | 查找和停止中继进程；pid 文件 |
+| `src/lib/log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
+| `src/lib/atomic-file.ts`、`src/lib/stable-read.ts`、`src/lib/file-identity.ts` | 安全读取和替换用户文件 |
+| `src/lib/terminal.ts` | 所有视图的表格、标记和颜色 |
 
 ## 启动流程
 
-```mermaid
-flowchart TD
-    A[启动命令] --> B[校验配置，只追加缺失键]
-    B --> U[按 upstreamProxy 构建上游 dispatcher]
-    U --> C[应用运行期配置]
-    C --> D[读取或刷新 GitHub 与 Copilot token]
-    D --> E[校验全部 ID 和路由，只探测默认模型]
-    E --> F[绑定 HTTP 服务]
-    F --> G[写入 PID 记录]
-    G --> I[监听配置并处理请求]
-```
+`src/start.ts` 中的 `startRelay` 依次执行：
 
-源码：`src/start.ts`（`startRelay`）依次编排 `readAppConfig`、
-`configureUpstreamDispatcher`、`setupProxyAuth`、`validateUpstream`、`preloadTokenizers`、
-`startServer`、`writeRelayPidFile` 和 `watchAppConfig`。预检校验全部所选 ID 和路由，只向默认模型发送一次小型推理请求。`start` 不写客户端设置。`setupProxyAuth` 发起的 GitHub 用户查询与 preflight 并行
-进行，且没有任何步骤等待它：`GitHub user:` 日志行在查询返回时记录，可能出现在监听日志行之后。
+1. `readAppConfig` 校验配置，只补充缺失的键。如果该地址上已有中继应答，`start` 到此为止。
+2. `configureUpstreamDispatcher` 按 `upstreamProxy` 建立连接。
+3. `setupProxyAuth` 读取或刷新 GitHub 与 Copilot token。
+4. `validateUpstream` 对照目录检查每个已选 ID 及其路由，只向默认模型发送一次短请求。
+5. `preloadTokenizers` 加载这些模型使用的 tokenizer。
+6. `startServer` 绑定 socket，`writeRelayPidFile` 记录进程。
+7. `watchAppConfig` 监听配置，用于热重载。
 
-预检在 socket 绑定前运行。请在配置中修正不可用的 ID；成功启动不代表已验证其他每个所选模型的推理能力。
-
-预检保留所选模型的 token 限制和 tokenizer 元数据。本地 `/v1/models` 只返回缓存容量，不联系上游；启动流程在监听前加载已公布的 tokenizer。显式客户端配置自行获取目录，不依赖正在运行的中继。完整 context 的使用
-方法见[配置说明](ZH-Configuration.md)，输出缓冲和 token 计数的不变量见
-[内部实现](ZH-Internals.md)。
+检查失败时，启动会在绑定 socket 之前停止。其他已选模型不会被试用。GitHub 用户查询与这些步骤并行，
+没有步骤等待它。`start` 从不写客户端设置。
 
 ## 生命周期边界
 
-```mermaid
-flowchart TD
-    Signal["SIGINT 或 SIGTERM"] --> Close["停止接受新连接"]
-    Close --> Idle["立即关闭空闲连接"]
-    Idle --> Drain["允许活动请求完成"]
-    Drain -->|"2 秒后仍有活动连接"| Force["关闭剩余连接"]
-    Drain --> Done["服务关闭"]
-    Force --> Done
-    Done --> Cleanup["停止 watcher，移除本进程的 PID 记录"]
-    Cleanup --> Flush["完成捕获和日志写入"]
-```
+收到 `SIGINT` 或 `SIGTERM` 时，`startRelay` 停止接受连接，并立即调用 `closeIdleConnections()`。
+活动请求有 2 秒时间，之后由 `closeAllConnections()` 结束。这段宽限必须短于 `stop` 发送 `SIGKILL`
+之前等待的 5 秒。最后，中继删除自己的 pid 记录，并写完捕获和日志。崩溃或 `SIGKILL`
+无法保证文件完整。
 
-`src/start.ts`（`startRelay` 内的 `shutdown` 处理器）调用 `server.close()`，并对
-HTTP/1.1 server 立即调用 `closeIdleConnections()`。2 秒宽限期结束后会调用
-`closeAllConnections()`，这比 `src/lib/lifecycle.ts`（`stopProcess`）的 5 秒停止等待
-更短。服务关闭后，`finally` 中清理 PID 记录，不会删除其他进程的记录。停止 watcher 后
-等待捕获与日志写入。这是优雅关停行为，不能保证崩溃/SIGKILL 或磁盘失败时的完整性。
-
-检测逻辑刻意分开：`findRelayOnPort` 回答配置端口上的状态，`findRelayProcessIds`
-全局扫描，以便 stop 找到遗留进程。修改 host 或 port 不会重新绑定现有监听器。
-状态退出码与检测不变量见[内部实现](ZH-Internals.md)。
+`status` 和 `stop` 有意用不同的方式查找中继。`findRelayOnPort` 只回答配置端口的情况；
+`findRelayProcessIds` 扫描整台机器，让 `stop` 能结束任何端口上的遗留进程。
+见[内部实现](ZH-Internals.md)。
 
 ## 运行期文件
 
-```text
-~/.copilot-relay/
-  config.yaml
-  github_token
-  copilot_token.json
-  codex-models.json
-  setup-receipts/<target>.json
-  usage.json   <- 每日 token 与费用合计
-  copilot-relay.pid
-  logs/
-    copilot-relay.2026-07-31.log   <- 当前文件，本地日期
-    copilot-relay.2026-07-30.log
-    copilot-relay.2026-07-29.log
-  failures/<local-date>/<request-id>/   <- 默认：保留失败/无法确定的结果
-  captures/<local-date>/<request-id>/   <- debug：全部已接入捕获
-    meta.json
-    client-request.bin
-    client-response.bin
-    upstream-<order>-request.bin
-    upstream-<order>-response.bin
-```
+中继为自己写入的内容都在 `~/.copilot-relay/` 下：
 
-两个捕获根目录使用上面列出的相同正文/元数据文件。仅保留失败的模式临时写入每个已接入
-`/v1/*` POST，结束后删除无异常且完整的记录；删除不是安全擦除。
+| 路径 | 内容 |
+| --- | --- |
+| `config.yaml` | 设置 |
+| `github_token` | 长期登录 token |
+| `copilot_token.json` | 短期 Copilot token 及其刷新时间 |
+| `copilot-relay.pid` | 运行中中继的主机、端口、pid、启动时间和版本 |
+| `logs/copilot-relay.<local-date>.log` | 每个本地日期一个日志文件 |
+| `failures/<local-date>/<request-id>/` | 失败或结果不明的请求捕获 |
+| `captures/<local-date>/<request-id>/` | `logLevel: debug` 时的全部捕获 |
+| `codex-models.json` | 供 Codex 使用的模型目录 |
+| `client-picks.json`、`client-verifications/`、`setup-receipts/` | 你选了哪些客户端，以及 setup 写了什么 |
+| `backups/`、`imports/` | 被修改设置的首份原件；Claude Desktop 导入文件 |
+| `usage.json` | 按模型与路由的每日 token 与费用合计 |
+| `update-check.json` | npm 最近一次的答复 |
 
-`github_token` 是长期登录/刷新来源。`copilot_token.json` 缓存短期 Copilot bearer
-token 及其刷新元数据。
-
-`copilot-relay.pid` 保存 `{host, pid, port, startedAt, version}`，由守护进程在启动
-时写入 —— 所以 `version` 是真正在服务的那个构建。它是两个守护进程版本来源中的第二
-个：`/healthz` 优先，因为活着的进程报不出过期答案；pid 文件覆盖"进程已起但还不健康"
-的那段窗口。两者都没有，说明守护进程比 v0.3.1 更旧，此时报告 `unknown`，而不是悄悄
-拿 CLI 自己的版本顶上 —— 后者就是 #43。
+每个捕获目录包含 `meta.json`、`client-request.bin`、`client-response.bin`，以及每次上游调用的
+`upstream-<order>-request.bin` 和 `-response.bin`。
 
 ## 配置模型
 
-项目遵循配置优先原则：如果某个行为可能因人而异，就放进 `config.yaml`，而不是写死。
-
-```yaml
-host: 127.0.0.1
-port: 4142
-copilotBaseUrl: https://api.githubcopilot.com
-upstreamProxy:
-logLevel: info
-captureFailures: true
-logRetentionDays: 3
-thinkEffort: max
-upstreamTimeoutSeconds: 180
-youngGenerationMiB: 4
-webSearchBackend:
-claudeUpstreamApi: auto
-models:
-  - gpt-6.2-astra
-  - claude-opus-5.5
-```
-
-`host`、`port`、`upstreamProxy`、`youngGenerationMiB` 在启动时生效，其余键对新接入的请求
-热重载。`webSearchBackend` 为空表示使用所选列表中第一个兼容 Responses 的模型；`upstreamProxy` 为空表示直连。
-`upstreamTimeoutSeconds` 限制单个请求在上游上的总等待预算；`0` 禁用 relay 的这项
-总超时。
-
-`readAppConfig()` 保留已有文本，只通过快照检查后的原子替换追加缺失默认值。
-显式无效值报错，不改写文件。只读 watcher 在全部键齐备前拒绝片段或空文档，保留
-上一次有效设置。发布默认值变化不会迁移已有值；有意固定的配置会在升级后保留。
-
-每个键的含义、校验规则，以及热重载/重启的分界，见[配置说明](ZH-Configuration.md)。
+可能因人而异的行为是 `config.yaml` 中的一个键，而不是常量。`readAppConfig()` 保留你的文本，
+只补充缺失的键，所以改变默认值只影响新安装。无效值会报错，文件保持原样。监听器只读；
+错误的修改会保留上一次有效的设置。每个键、默认值以及是否需要重启，
+见[配置说明](ZH-Configuration.md)。
 
 ## 日志
 
-日志同时写入控制台和
-`~/.copilot-relay/logs/copilot-relay.<本地日期>.log`。每条日志在记录时解析当前文件路径，
-因此无需定时器即可在本地零点轮转；`logRetentionDays` 按包含今天的本地日历天数保留。
-日志经同一个队列和同一个打开的文件按调用顺序写入；复用规则见[内部实现](ZH-Internals.md)。
-失败捕获和 debug 捕获共用该窗口，在启动/重载及请求时节流清理，保留活动捕获及 owner 未知的 pending
-捕获。安全与残留规则见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+`src/lib/log.ts` 把每条日志写成一行，同时输出到控制台和对应本地日期的文件。在任何级别，
+它都会先去掉敏感的 URL 尾部（`scrubSensitiveUrls`）和已登记的密钥。日志中的 HTTP `200`
+不能证明答案已完成；请求结果条目会报告停止原因、拒答和 token 用量。
 
-每条日志是一行物理行，payload 渲染有界。这两条性质都是承重的，不是美观问题；理由
-见[内部实现](ZH-Internals.md)，操作手册见
-[日志与问题排查](ZH-Logging-Troubleshooting.md)。
-
-在 `info` 级别，翻译请求报告请求/上游模型与 effort，原生请求标明
-`upstream_api=messages` 及生效 effort。完成元数据把 HTTP 状态与 stop/finish 原因、
-拒答、截断及已报告缓存用量分开。HTTP 200 或流关闭不等于答案已完成。
-`copilot-relay cache` 读回上游 `completion` 条目，按模型与路由报告 prompt 缓存命中率；
-见[Prompt 缓存](ZH-Prompt-Caching.md)。
-
-中央日志器在写入两个 sink 前都通过 `scrubSensitiveUrls` 处理输出值，在 `debug`
-级别也会脱敏敏感 URL 尾部；这不是通用 payload 脱敏。普通 payload 渲染仍有界且单行。
-
-默认的 `captureFailures: true` 将每个已接入 `/v1/*` POST 的原始已观察正文临时
-流式写入 `failures/<local-date>/<request-id>/`，结束后删除无异常且完整的请求。
-错误和无法确定的结果会保留，包括重试恢复前的错误、拒答及观察器/捕获问题。同一路径的后续调用已成功应答的传输失败不会保留；日志会记录它。
-`captureFailures: false` 禁用仅保留失败的录制，但 `logLevel: debug` 仍在
-`captures/<local-date>/<request-id>/` 下保留全部已接入捕获。请求在重载后仍使用接入时
-的捕获策略。接入前被 Host/Origin/认证/content-type 拒绝的请求、非 POST 请求及 replay
-传输不捕获。录制从不改变上游响应、路由或重试。
-
-两种模式在 POSIX 上均使用私有的 0700 目录和 0600 文件。没有总磁盘配额，删除不是安全
-擦除。保留的失败路径及捕获状态在结束后以 `info` 记录。元数据 header 使用允许列表，
-不包含认证 header。正文不经过日志渲染或脱敏：提示词、工具 payload 和上游回显本身都可能包含密钥。**绝不要整份分享捕获。**
-取消、队列过载或写入失败不会被悄悄当作完整捕获。UUID 查找搜索两个根目录，拒绝重复
-ID。离线重放只通过当前 handler 检查 Messages/token 计数，不验证实时上游可用性；
-Responses/未知路径只供查看（重放报告 `MALFORMED`）。限制、退出码及处理方法见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+`src/lib/request-trace.ts` 可以在日志之外保存完整的请求和响应正文。这些正文**不脱敏**：
+提示词和工具结果可能含有密钥，所以绝不要分享捕获目录。录制从不改变请求、路由或重试。保留什么、
+保留多久以及如何重放，见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## 测试策略
 
-单元测试覆盖纯粹的路由行为、配置校验，以及不该依赖 mock 上游的协议翻译边界情况。
-
-集成测试让 Hono app 跑在本地 mock 的 Copilot 上游之上。CI 绝不可以调用真实的
-GitHub Copilot 服务。GitHub 调用（包括登录）发往本地替身或被拒绝；做法见
-[内部实现](ZH-Internals.md)。
-
-命令、CI 矩阵和发布关卡见[开发指南](ZH-Development.md)。
+单元测试覆盖不需要服务器的逻辑：路由、配置和协议边界情况。集成测试让 Hono 应用对接本地模拟的
+Copilot。任何测试都不调用真实的 Copilot 或 GitHub。命令和 CI 矩阵见[开发指南](ZH-Development.md)。

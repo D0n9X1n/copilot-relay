@@ -225,6 +225,13 @@ try {
         const options = Array.isArray(args[0]) ? args[0][0] : args[0];
         const port = typeof options === "object" ? options.port : options;
         const host = typeof options === "object" ? options.host : args[1];
+        // The relay asks its own address whether another relay runs there. Nothing
+        // listens on that port here, so the answer is the one a free port gives.
+        if (host === "127.0.0.1" && Number(port) === 65535) {
+          process.nextTick(() => this.destroy(Object.assign(new Error("ECONNREFUSED"), { code: "ECONNREFUSED" })));
+          return this;
+        }
+
         if (host !== "127.0.0.1" || Number(port) !== Number(process.env.SMOKE_UPSTREAM_PORT)) {
           fs.writeFile(process.env.SMOKE_VIOLATION, "blocked socket").catch(() => {});
           throw new Error("SMOKE_BLOCKED_NETWORK");

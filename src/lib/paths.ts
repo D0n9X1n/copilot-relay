@@ -1,4 +1,4 @@
-// File-system layout for config, token cache, logs, and legacy migration paths.
+// File-system layout for config, token cache and logs.
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -9,31 +9,11 @@ const homeDir = os.homedir()
 
 const appDir = path.join(homeDir, ".copilot-relay")
 
-const legacyGithubTokenPaths = [
-  path.join(homeDir, ".copilot-tennel", "github_token"),
-  path.join(homeDir, "Library", "Application Support", "copilot-tennel", "github_token"),
-  path.join(homeDir, ".local", "share", "copilot-tennel", "github_token"),
-  path.join(homeDir, "Library", "Application Support", "copilot-relay", "github_token"),
-  path.join(homeDir, ".local", "share", "copilot-relay", "github_token"),
-  path.join(homeDir, ".local", "share", "copilot-bridge", "github_token"),
-]
-
-const legacyCopilotTokenPaths = [
-  path.join(homeDir, ".copilot-tennel", "copilot_token.json"),
-  path.join(homeDir, "Library", "Application Support", "copilot-tennel", "copilot_token.json"),
-  path.join(homeDir, ".local", "share", "copilot-tennel", "copilot_token.json"),
-  path.join(homeDir, "Library", "Application Support", "copilot-relay", "copilot_token.json"),
-  path.join(homeDir, ".local", "share", "copilot-relay", "copilot_token.json"),
-]
-
 const configPath = path.join(appDir, "config.yaml")
 const copilotTokenPath = path.join(appDir, "copilot_token.json")
 const githubTokenPath = path.join(appDir, "github_token")
 const logsDir = path.join(appDir, "logs")
 const logFileBaseName = "copilot-relay"
-// Pre-rotation installs wrote every line to this single undated file. Retention
-// still sweeps it, so upgrading installs drain themselves without manual steps.
-const legacyLogPath = path.join(logsDir, `${logFileBaseName}.log`)
 const pidPath = path.join(appDir, "copilot-relay.pid")
 // The model catalog explicit client setup writes for Codex.
 const codexCatalogPath = path.join(appDir, "codex-models.json")
@@ -74,8 +54,6 @@ export const paths = {
   configPath,
   copilotTokenPath,
   githubTokenPath,
-  legacyCopilotTokenPaths,
-  legacyLogPath,
   logFileBaseName,
   logsDir,
   pidPath,
@@ -85,42 +63,11 @@ export const paths = {
 export async function ensurePaths(): Promise<void> {
   await fs.mkdir(paths.appDir, { recursive: true, mode: 0o700 })
 
-  // GitHub tokens are plain text and safe to migrate here. Copilot token
-  // migration is handled in auth.ts because that cache has a JSON schema.
-  await ensureFile(paths.githubTokenPath, {
-    legacyPaths: legacyGithubTokenPaths,
-  })
-}
-
-async function ensureFile(
-  filePath: string,
-  options: { legacyPaths?: Array<string> } = {},
-): Promise<void> {
   try {
-    await fs.access(filePath, fs.constants.W_OK)
+    await fs.access(paths.githubTokenPath, fs.constants.W_OK)
   } catch {
-    for (const legacyPath of options.legacyPaths ?? []) {
-      if (legacyPath === filePath) {
-        continue
-      }
-
-      try {
-        const content = await fs.readFile(legacyPath, "utf8")
-        if (content.trim()) {
-          // writeFile applies `mode` only when it creates the file, and the umask still narrows
-          // it, so chmod pins 0600 either way.
-          await fs.writeFile(filePath, content, { mode: 0o600 })
-          await fs.chmod(filePath, 0o600)
-          return
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error
-        }
-      }
-    }
-
-    await fs.writeFile(filePath, "")
-    await fs.chmod(filePath, 0o600)
+    await fs.writeFile(paths.githubTokenPath, "")
+    // writeFile applies a mode only when it creates the file, and the umask narrows it.
+    await fs.chmod(paths.githubTokenPath, 0o600)
   }
 }

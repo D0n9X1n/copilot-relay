@@ -998,11 +998,14 @@ test("offline GitHub release appends hand-written sections from the commit, and 
       return { entry: await git("ls-tree", "HEAD", "--", file), blob: await git("cat-file", "blob", `HEAD:${file}`) }
     }
 
-    const regular = await commitNotes("100644", "## Breaking changes\n")
-    const appended = await offlineWorkflow("github-release", { release: "missing", handWrittenNotes: regular })
-    assert.equal(appended.code, 0, appended.stderr)
-    const call = githubOperations(appended).find(op => op.args[1] === "create")
-    assert.match(call?.notes ?? "", /Offline generated notes\.\n\n## Breaking changes\n$/)
+    // An executable bit does not matter: the file is read, never run.
+    for (const mode of ["100644", "100755"]) {
+      const regular = await commitNotes(mode, "## Breaking changes\n")
+      const appended = await offlineWorkflow("github-release", { release: "missing", handWrittenNotes: regular })
+      assert.equal(appended.code, 0, appended.stderr)
+      const call = githubOperations(appended).find(op => op.args[1] === "create")
+      assert.match(call?.notes ?? "", /Offline generated notes\.\n\n## Breaking changes\n$/)
+    }
 
     const symlink = await commitNotes("120000", "/etc/passwd")
     for (const release of ["missing", "missing-checksum"] as const) {

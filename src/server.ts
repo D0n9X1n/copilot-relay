@@ -128,7 +128,11 @@ export const createServer = (config: ProxyConfig) => {
     c.set("config", config)
     c.set("requestId", requestId)
     c.header("x-copilot-relay-request-id", requestId)
-    log.info(`request_id=${requestId} request received method=${c.req.method} path=${c.req.path}`)
+
+    // Health checks poll the static probes, and their entries would bury real traffic. A probe that
+    // fails still gets its summary at info.
+    const isProbe = isOpenProbe(c.req.method, c.req.path)
+    log[isProbe ? "debug" : "info"](`request_id=${requestId} request received method=${c.req.method} path=${c.req.path}`)
 
     const started = performance.now()
     try {
@@ -137,9 +141,9 @@ export const createServer = (config: ProxyConfig) => {
       // A route can return a new Response and replace headers prepared before next().
       c.header("x-copilot-relay-request-id", requestId)
       const ms = Math.round(performance.now() - started)
-      // Emit exactly one info-level request summary even when downstream route
+      // Emit exactly one request summary even when downstream route
       // handling throws; deeper diagnostics belong to debug/error logs.
-      log.info(formatStatusLog(
+      log[isProbe && c.res.status < 400 ? "debug" : "info"](formatStatusLog(
         requestId,
         c.req.method,
         c.req.path,
@@ -263,9 +267,9 @@ export const createServer = (config: ProxyConfig) => {
   app.onError((error, c) => {
     c.set("requestErrorMessage", error.message)
     log.error("Unhandled Claude API request error", {
+      requestId: c.get("requestId"),
       method: c.req.method,
       path: c.req.path,
-      requestId: c.get("requestId"),
       error,
     })
     c.get("requestTrace")?.recordFailure("internal-error")
@@ -304,9 +308,9 @@ export const createServer = (config: ProxyConfig) => {
     const message = "Unsupported Claude API route"
     c.set("requestErrorMessage", message)
     log.error("Unsupported Claude API request", {
+      requestId: c.get("requestId"),
       method: c.req.method,
       path: c.req.path,
-      requestId: c.get("requestId"),
       headers: getLoggedHeaders(c.req.raw),
       payload: await readRequestPayloadForLog(c.req.raw),
     })

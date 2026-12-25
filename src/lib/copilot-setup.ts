@@ -4,7 +4,7 @@ import type { CatalogModel } from "~/codex/catalog"
 import { readFileSnapshot } from "./atomic-file"
 import { checkClientProfile, prepareFiles, staticSetup, type PreparedSetup } from "./setup-files"
 
-export interface ProviderModels {
+interface ProviderModels {
   responses: CatalogModel[]
   messages: CatalogModel[]
 }

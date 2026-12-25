@@ -5,7 +5,7 @@ import type { Stats } from "node:fs"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 
-export interface FileIdentity {
+interface FileIdentity {
   dev: number
   ino: number
   size: number
@@ -21,7 +21,7 @@ export interface FileSnapshot {
   identity: FileIdentity | null
 }
 
-export interface WriteFileSnapshotOptions {
+interface WriteFileSnapshotOptions {
   // Publish the file owner-only (0600) whatever mode it had, for content that holds a credential.
   // The snapshot keeps the mode it read, which is what the concurrent-edit checks compare.
   ownerOnly?: boolean

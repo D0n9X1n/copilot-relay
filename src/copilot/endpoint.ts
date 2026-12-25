@@ -10,15 +10,15 @@ export const copilotEndpoints = [
 ] as const
 
 export type CopilotEndpoint = typeof copilotEndpoints[number]
-export type EndpointSource = "catalog" | "legacy" | "policy"
+type EndpointSource = "catalog" | "legacy" | "policy"
 
-export type EndpointUnavailableReason =
+type EndpointUnavailableReason =
   | "unsupported-model-type"
   | "no-advertised-endpoint"
   | "unsupported-relay-endpoint"
   | "protocol-policy-conflict"
 
-export type EndpointSelection =
+type EndpointSelection =
   | {
     endpoint: CopilotEndpoint
     source: EndpointSource

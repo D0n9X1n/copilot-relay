@@ -42,7 +42,7 @@ const completionRoutes = ["/chat/completions", "/responses", "/v1/messages"] as 
 export type CompletionRoute = typeof completionRoutes[number]
 
 /** A summary of the window, or a trend by local hour or local day. */
-export type CacheView = "summary" | "hourly" | "daily"
+type CacheView = "summary" | "hourly" | "daily"
 
 /** One successful upstream call, as its completion entry recorded it. */
 export interface CompletionRecord {
@@ -102,7 +102,7 @@ export interface CacheRow {
 }
 
 /** One observed local hour or day aggregated across all filtered models and routes. */
-export interface CacheTimelinePoint {
+interface CacheTimelinePoint {
   /** Local "YYYY-MM-DD HH:00" (with UTC offset when clocks repeat) or "YYYY-MM-DD". */
   bucket: string
   /** Every counted call in this bucket, including those whose caching is unknown. */
@@ -369,7 +369,7 @@ const isInWindow = (record: CompletionRecord, since: Date | undefined): boolean 
  * and route: five minutes, the usual lifetime of a prompt-cache entry. Later calls, and the first
  * one, are cold; the cache may have expired between them.
  */
-export const warmGapMs = 5 * 60 * 1000
+const warmGapMs = 5 * 60 * 1000
 
 // The earliest time a Date can hold. A window that starts near it reads from there.
 const earliestTime = -8_640_000_000_000_000
@@ -991,7 +991,7 @@ const formatWarmRate = (row: CacheRow, unicode: boolean): string => {
 const warmColumn = (unicode: boolean): TableColumn<CacheRow> =>
   ({ header: "WARM", align: "right", cell: (row) => formatWarmRate(row, unicode) })
 
-export const warmNote = "WARM: hit rate of calls within 5 min of the last call on that model and route."
+const warmNote = "WARM: hit rate of calls within 5 min of the last call on that model and route."
 
 // WARM is the last column and the only optional one: it and its note are left out when they would
 // take the table past 80 columns.

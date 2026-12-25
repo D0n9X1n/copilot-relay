@@ -20,19 +20,19 @@ import {
 import { addCounts, countCall, readUsageTotals, type UsageCounts } from "./usage-totals"
 
 const views = ["model", "day", "session"] as const
-export type UsageView = typeof views[number]
+type UsageView = typeof views[number]
 
-export interface ModelUsage extends UsageCounts {
+interface ModelUsage extends UsageCounts {
   model: string
 }
 
-export interface DayUsage extends UsageCounts {
+interface DayUsage extends UsageCounts {
   day: string
   /** Whether the day's estimate is above dailyBudgetUsd; null when no budget is set. */
   overBudget: boolean | null
 }
 
-export interface SessionUsage extends UsageCounts {
+interface SessionUsage extends UsageCounts {
   /** A short one-way hash, or "unknown" for the calls whose client named no session. */
   session: string
   models: Array<string>
@@ -40,7 +40,7 @@ export interface SessionUsage extends UsageCounts {
   lastRequest: string
 }
 
-export type UsageRow = ModelUsage | DayUsage | SessionUsage
+type UsageRow = ModelUsage | DayUsage | SessionUsage
 
 export interface UsageReportOptions {
   view: UsageView

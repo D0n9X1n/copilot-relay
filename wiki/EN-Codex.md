@@ -115,7 +115,7 @@ request, and Claude's stream back into Responses events:
 
 - `instructions` and the leading developer messages become the system prompt.
   Function tools keep their schema; `apply_patch` becomes a tool with one string
-  input, its grammar in the description. Hosted tools such as `web_search` are
+  input, its grammar in the description. Hosted tools other than `web_search` are
   dropped.
 - Text, thinking and tool calls come back as message, reasoning and
   `function_call` or `custom_tool_call` items. Claude's signed thinking travels in
@@ -123,6 +123,27 @@ request, and Claude's stream back into Responses events:
 - The effort Codex sends is clamped to Claude's levels and sent as adaptive thinking.
 - Prompt-cache breakpoints go where Claude Code puts them, so later turns read the
   earlier ones from cache.
+
+### Web search
+
+Codex's `web_search` works for Claude models as it does in Claude Code: Claude asks for
+a search, the relay runs it on a GPT model through Copilot, and Claude answers from the
+results. Codex shows each search as a web search step, and later turns still see the
+sources.
+
+- The search model is `webSearchBackend`, or the first selected model with `/responses`;
+  see [Configuration](EN-Configuration.md). With neither, every search fails.
+- A reply runs at most 5 searches, each a separate Copilot request. A search that fails,
+  goes past the limit or has no query goes back to Claude as failed, and Claude still
+  answers.
+- If Claude searches again after its results, Codex answers that call with
+  `unsupported call: web_search`, and Claude continues from there.
+- Codex's `web_search = "cached"` or `"live"` reaches Copilot as `external_web_access`, as
+  it does for GPT models. Copilot accepts the setting but does not say whether it follows
+  it, so a cached-only search may still read live pages. The indexed mode is sent as live.
+  Codex's location and context size settings are not used.
+- The tool is left out when `web_search = "disabled"`, and when the request has
+  `allowed_domains` or `tool_choice: "required"`, which the relay's search cannot honor.
 
 ## Shared behavior
 
@@ -163,7 +184,6 @@ request is often logged with `body=cancelled` next to
 
 ## Limitations
 
-- No hosted web search for Claude models through Codex.
 - `--output-schema` with a Claude model is sent to Claude as an instruction, not
   enforced; check the reply if a script depends on it.
 - HTTP and SSE only: no WebSockets, and no `/responses/compact`. Codex compacts
@@ -172,8 +192,8 @@ request is often logged with `body=cancelled` next to
 - Default `captureFailures: true` retains failed/indeterminate Codex requests;
   `logLevel: debug` retains all admitted captures. Bodies are unredacted, including
   temporary recordings; see [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
-  `copilot-relay replay` still accepts only Messages/count-tokens: `/v1/responses`
-  captures are inspection-only and report `MALFORMED`.
+  `copilot-relay replay` runs them again offline, for GPT and Claude models. A GPT
+  stream Codex closed before Copilot ended the body reports `INCOMPLETE`.
 - The relay was checked with Codex CLI 0.164.0 and its app server. Later Codex
   versions can change what they send.
 

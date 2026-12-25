@@ -3,7 +3,9 @@ import fs from "node:fs/promises"
 import { createServer as createHttpServer } from "node:http"
 import test from "node:test"
 
+import { readLogs } from "../fixtures/logs"
 import { createServer } from "../../src/server"
+import { flushLogs, registerLogSecret } from "../../src/lib/log"
 import { runtimeState } from "../../src/lib/state"
 import { flushCaptures, withTraceObserver, type RequestTrace } from "../../src/lib/request-trace"
 import type { ProxyConfig } from "../../src/lib/config"
@@ -227,3 +229,35 @@ test("deep probes temporarily admit an unselected target and restore the client 
   assert.throws(() => routeModelId(target))
   assert.equal(routeModelId(selected), selected.toLowerCase())
 })
+
+for (const route of ["messages", "messages/count_tokens", "responses"]) {
+  test(`${route}: a refused model is named in the error entry of its request, never in the reply`, async () => {
+    runtimeState.modelRouting = { models: [selected] }
+    const secret = `ghu_${"s".repeat(40)}`
+    registerLogSecret(secret)
+    const app = createServer({
+      host: "127.0.0.1", port: 0, copilotBaseUrl: "http://127.0.0.1:1", copilotToken: "fixture-only",
+      upstreamTimeoutMs: 100, vsCodeVersion: "test", captureFailures: false,
+    })
+
+    for (const [model, logged] of [
+      ["gpt-9 \u001b[2J\u202e\u009b\nrequest_id=forged\"", '"gpt-9 request_id=forged\\""'],
+      ["\u{1f600}".repeat(150), `"${"\u{1f600}".repeat(50)}"`],
+      // The secret crosses the cut, so it is redacted before the name is shortened.
+      [`${"x".repeat(80)}${secret}`, `"${"x".repeat(80)}[redacted]"`],
+    ]) {
+      const response = await app.request(`http://localhost/v1/${route}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model, input: "Hi", max_tokens: 16, messages: [{ role: "user", content: "Hi" }] }),
+      })
+      assert.equal(response.status, 400)
+      assert.equal((await response.json() as { error: { message: string } }).error.message, message)
+
+      await flushLogs()
+      const requestId = response.headers.get("x-copilot-relay-request-id")
+      const errors = (await readLogs()).split("\n").filter((line) => line.includes(` error request_id=${requestId} `))
+      assert.equal(errors.length, 1)
+      assert.ok(errors[0].includes(` requested_model=${logged}`), errors[0])
+    }
+  })
+}

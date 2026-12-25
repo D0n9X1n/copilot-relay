@@ -71,10 +71,13 @@ interface NativeOptions {
   initiator?: "agent" | "user"
   signal?: AbortSignal
   headers?: Headers
-  // For the request log: the client that sent the request and the model it asked for, when a
-  // caller translated it from another API. Absent means Claude Code and payload.model.
+  // The client that sent the request and the model it asked for, when a caller translated it from
+  // another API. Absent means Claude Code and payload.model. The log names both, and the client
+  // decides who answers a search the relay cannot run (handleNativeMessages).
   client?: "claude" | "codex"
   requestedModel?: string
+  // Called when Copilot accepts the first request; an error before it means nothing has streamed.
+  onAccepted?: () => void
 }
 
 // A plain JSON object: native messages, stream events and tool inputs must each be one.
@@ -296,7 +299,8 @@ export function validateNativeMessages(payload: ClaudeMessagesPayload): void {
   normalizeNativeHistory(payload.messages)
 }
 
-// The relay executes WebSearch itself, so upstream receives an ordinary client tool.
+// The relay executes WebSearch itself, so upstream receives an ordinary client tool, without Codex's
+// external_web_access, which is for the search itself.
 const toNativeTool = (tool: ClaudeTool) => {
   if (!isClaudeWebSearchTool(tool)) {
     return tool
@@ -305,6 +309,7 @@ const toNativeTool = (tool: ClaudeTool) => {
   return {
     ...tool,
     type: undefined,
+    external_web_access: undefined,
     input_schema: tool.input_schema ?? {
       type: "object",
       properties: { query: { type: "string" } },
@@ -416,6 +421,10 @@ export async function createNativeMessages(
   return response
 }
 
+// The input text a tool call streamed. A held call is sent on as this text: parsing it and writing it
+// again would change it, such as an integer over 2^53.
+const streamedInputs = new WeakMap<NativeBlock, string>()
+
 function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent> {
   // Text, thinking and tool_use blocks start empty; their text, thinking, signature and input
   // follow as deltas. Any other block, such as the server_tool_use and web_search_tool_result
@@ -454,14 +463,14 @@ function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent>
     yield {
       type: "content_block_delta",
       index,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+      delta: { type: "input_json_delta", partial_json: streamedInputs.get(block) ?? JSON.stringify(block.input ?? {}) },
     }
   }
 
   yield { type: "content_block_stop", index }
 }
 
-export async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
+async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
   // A JSON reply is replayed as the events a stream would have sent.
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     const message: unknown = await response.json()
@@ -528,8 +537,30 @@ export async function* nativeEvents(response: Response): AsyncGenerator<NativeEv
   }
 }
 
+// Codex reports broken arguments to the model, which then corrects them, so its call goes on with
+// the text as it came. Claude Code gets only input that is an object.
+const parseToolInput = (text: string, isCodex: boolean): Record<string, unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (valid(parsed)) {
+      return parsed
+    }
+  } catch (error) {
+    if (!isCodex) {
+      throw error
+    }
+  }
+
+  if (!isCodex) {
+    throw new Error("Native tool input must be an object.")
+  }
+
+  return {}
+}
+
 async function collectNative(
   response: Response,
+  isCodex: boolean,
   onEvent?: (event: NativeEvent) => Promise<void>,
 ): Promise<NativeResponse> {
   let message: NativeResponse | undefined
@@ -608,18 +639,22 @@ async function collectNative(
   } else {
     for (const [index, input] of inputs) {
       // A tool that takes no parameters streams an empty fragment, and "" is not JSON.
-      const parsed: unknown = input.trim() ? JSON.parse(input) : {}
-      if (!valid(parsed)) {
-        throw new Error("Native tool input must be an object.")
-      }
-
-      blocks[index].input = parsed
+      const text = input.trim() ? input : "{}"
+      streamedInputs.set(blocks[index], text)
+      blocks[index].input = parseToolInput(text, isCodex)
     }
   }
 
   return message
 }
 
+/**
+ * Runs a native Claude request, and the searches it asks for, and returns or writes one message.
+ *
+ * Claude Code answers a search call the relay cannot run, and shows failed searches itself. Codex has
+ * no search tool to answer with, so there such a call goes back to Claude as a failed search, and
+ * Claude always gets a last pass to answer in.
+ */
 export async function handleNativeMessages(
   config: ProxyConfig,
   payload: ClaudeMessagesPayload,
@@ -627,6 +662,7 @@ export async function handleNativeMessages(
   write?: (event: ClaudeStreamEventData) => Promise<void>,
 ): Promise<ClaudeResponse | undefined> {
   const signal = createCopilotRequestSignal(options.signal)
+  const isCodex = options.client === "codex"
   const canSearch = hasClaudeWebSearch(payload)
   const searchResolver = nativeSearchResolver(payload)
   const request = { ...payload, stream: Boolean(write) }
@@ -636,8 +672,10 @@ export async function handleNativeMessages(
   let heldFrom: number | undefined
   let decisionDelta: NativeEvent | undefined
   const firstResponse = await createNativeMessages(config, request, { ...options, signal })
+  options.onAccepted?.()
   const message = await collectNative(
     firstResponse,
+    isCodex,
     write ? async (event) => {
       if (event.type === "message_delta") {
         decisionDelta = {
@@ -663,8 +701,8 @@ export async function handleNativeMessages(
   )
 
   // The relay runs a search only when the call names one and gives a query. A call without a query
-  // goes to the client like any other tool call, as on the translated routes: the client reports the
-  // bad input, and the model can correct it.
+  // goes to Claude Code like any other tool call, as on the translated routes: the client reports the
+  // bad input, and the model can correct it. For Codex it stays a search, which fails.
   const isRunnableSearch = (block: NativeBlock): boolean => {
     if (block.type !== "tool_use" || !searchResolver.isSearch(block.name ?? "")) {
       return false
@@ -677,10 +715,10 @@ export async function handleNativeMessages(
 
     const runnable = readSearchQuery(block.input) !== undefined
     if (!runnable) {
-      logSearchWithoutQuery(options.requestId, block.name!)
+      logSearchWithoutQuery(options.requestId, block.name!, isCodex ? "model" : "client")
     }
 
-    return runnable
+    return runnable || isCodex
   }
 
   const searches = canSearch && message.stop_reason === "tool_use" ? message.content.filter(isRunnableSearch) : []
@@ -714,7 +752,7 @@ export async function handleNativeMessages(
   const executions = await runClaudeWebSearches(
     config,
     { ...payload, messages: normalizeNativeHistory(payload.messages) },
-    searches.map((searchCall) => ({ query: String(searchCall.input!.query), tool: searchResolver.resolve(searchCall.name!)! })),
+    searches.map((searchCall) => ({ query: readSearchQuery(searchCall.input) ?? "", tool: searchResolver.resolve(searchCall.name!)! })),
     { ...options, signal },
   )
   const searchMessage = createClaudeWebSearchResponse(executions)
@@ -738,7 +776,9 @@ export async function handleNativeMessages(
   }) as NativeBlock)
   const upstreamToolResults = searches.map((searchCall, order) => toolResult(searchCall.id!, resultBlocks[order]!.content))
   const hasSiblingTools = message.content.some((block) => block.type === "tool_use" && !markers.has(block))
-  let usage = mergeUsage(message.usage, searchMessage.usage)
+  // Codex reads the input tokens as the size of its conversation and compacts by them, so it gets
+  // one pass's usage, not the sum of every pass.
+  let usage = isCodex ? message.usage : mergeUsage(message.usage, searchMessage.usage)
   const combined = [...displayDecision, ...resultBlocks]
 
   if (write) {
@@ -753,7 +793,7 @@ export async function handleNativeMessages(
     }
   }
 
-  if (hasSiblingTools || executions.every((search) => search.results.length === 0)) {
+  if (hasSiblingTools || !isCodex && executions.every((search) => search.results.length === 0)) {
     const complete = {
       ...message,
       content: combined,
@@ -790,6 +830,7 @@ export async function handleNativeMessages(
   let finalHeldFrom: number | undefined
   const finalMessage = await collectNative(
     followUpResponse,
+    isCodex,
     write ? async (event) => {
       if (event.type === "message_start" || event.type === "message_delta" || event.type === "message_stop") {
         return
@@ -805,11 +846,12 @@ export async function handleNativeMessages(
     } : undefined,
   )
 
-  if (finalMessage.content.some(isRunnableSearch)) {
+  // Codex answers a call to a tool it does not have with an error Claude can go on from.
+  if (!isCodex && finalMessage.content.some(isRunnableSearch)) {
     throw new Error("Repeated bridge-managed search is unsupported.")
   }
 
-  usage = mergeUsage(usage, finalMessage.usage)
+  usage = isCodex ? finalMessage.usage : mergeUsage(usage, finalMessage.usage)
   if (!write) {
     return { ...finalMessage, content: [...combined, ...finalMessage.content], usage } as ClaudeResponse
   }
@@ -836,6 +878,61 @@ export async function handleNativeMessages(
     usage,
   } as ClaudeStreamEventData)
   await write({ type: "message_stop" })
+}
+
+// How long streamNativeMessages stays silent before it sends a ping.
+const quietMs = 30_000
+
+/**
+ * The events handleNativeMessages writes, for a caller that translates them.
+ *
+ * Resolves once Copilot accepts the request, so one it refuses rejects here instead of inside the
+ * stream. While the relay holds a tool call or runs a search nothing is written; a ping
+ * every 30 seconds lets the caller keep its client waiting.
+ */
+export async function streamNativeMessages(
+  config: ProxyConfig,
+  payload: ClaudeMessagesPayload,
+  options: NativeOptions,
+): Promise<AsyncGenerator<NativeEvent>> {
+  const { readable, writable } = new TransformStream<NativeEvent, NativeEvent>()
+  const writer = writable.getWriter()
+  const reader = readable.getReader()
+  await new Promise<void>((resolve, reject) => {
+    // A reader that is gone makes the next write fail, which ends the request.
+    handleNativeMessages(config, payload, { ...options, onAccepted: resolve }, async (event) => await writer.write(event as NativeEvent))
+      .then(() => writer.close())
+      .catch(async (error: unknown) => {
+        reject(error)
+        await writer.abort(error).catch(() => {})
+      })
+  })
+
+  return (async function* () {
+    let next = reader.read()
+    try {
+      while (true) {
+        let timer: NodeJS.Timeout | undefined
+        const quiet = new Promise<undefined>((resolve) => {
+          timer = setTimeout(resolve, quietMs, undefined)
+        })
+        const result = await Promise.race([next, quiet]).finally(() => clearTimeout(timer))
+        if (result === undefined) {
+          yield { type: "ping" }
+          continue
+        }
+
+        if (result.done) {
+          return
+        }
+
+        yield result.value
+        next = reader.read()
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+    }
+  })()
 }
 
 const mergeUsage = (left: NativeResponse["usage"], right: NativeResponse["usage"]): NativeResponse["usage"] => ({

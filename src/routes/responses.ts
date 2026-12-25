@@ -22,10 +22,11 @@ import {
   toPromptTooLongError,
 } from "~/copilot/client"
 import { getCachedCopilotModel } from "~/copilot/models"
-import { createNativeMessages, nativeEvents } from "~/copilot/native"
+import { streamNativeMessages } from "~/copilot/native"
 import type { ProxyEnv } from "~/lib/config"
 import { HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
+import { refusedModelField } from "~/lib/models"
 import { sanitizeTerminalString } from "~/lib/redact"
 import type { RequestTrace } from "~/lib/request-trace"
 
@@ -157,8 +158,10 @@ responsesRoutes.post("/responses", async (c) => {
 
   let response: Response
   let stream = false
+  let requestedModel: unknown
   try {
     const payload = parseCodexPayload(await c.req.text())
+    requestedModel = payload.model
     stream = payload.stream === true
     // Codex names its session in a header, shared by its subagents, and its thread in the cache key.
     trace?.recordSession(c.req.header("session-id") ?? payload.prompt_cache_key)
@@ -174,14 +177,14 @@ responsesRoutes.post("/responses", async (c) => {
         log.info(sanitizeTerminalString(`request_id=${requestId} Codex items Claude has no equivalent for, dropped: ${request.dropped.join(",")}`))
       }
 
-      const upstream = await createNativeMessages(config, request.payload, {
+      const upstream = await streamNativeMessages(config, request.payload, {
         requestId,
         initiator,
         signal,
         client: "codex",
         requestedModel: payload.model,
       })
-      const events = toCodexEvents(nativeEvents(upstream), payload.model, request.tools)
+      const events = toCodexEvents(upstream, payload.model, request.tools)
 
       if (!stream) {
         const final = await collectCodexResponse(events)
@@ -262,7 +265,7 @@ responsesRoutes.post("/responses", async (c) => {
     // A rejected request's message can quote the client's model name, so it is made terminal-safe.
     const message = sanitizeTerminalString(error.message)
     c.set("requestErrorMessage", message)
-    log.error(`request_id=${requestId} ${message}`)
+    log.error(`request_id=${requestId} ${message}${refusedModelField(error, requestedModel)}`)
     if (error.response.status === 400 && trace?.manifest.exchanges.length === 0) {
       trace.recordFailure("local-validation")
     }

@@ -13,7 +13,7 @@ import { paths } from "./paths"
 import type { SetupSelectionState } from "./setup-receipt"
 import { readStableFile } from "./stable-read"
 
-export interface ClientPicksDocument {
+interface ClientPicksDocument {
   targets: SetupTarget[] | undefined
   snapshot: FileSnapshot
 }

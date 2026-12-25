@@ -8,6 +8,7 @@ import {
   toClaudeRequest,
   toCodexEvents,
 } from "../../src/codex/messages"
+import { encodeSearches } from "../../src/codex/thinking"
 import type { NativeEvent } from "../../src/copilot/native"
 
 type JsonRecord = Record<string, any>
@@ -55,19 +56,54 @@ test("toClaudeRequest puts instructions and leading developer messages in system
   assert.equal(body.max_tokens, 64_000)
 })
 
-test("toClaudeRequest turns function and custom tools into Claude tools and drops hosted ones", () => {
+test("toClaudeRequest turns function, custom and web_search tools into Claude tools and drops other hosted ones", () => {
   const { payload, dropped } = toClaudeRequest({
     model: "claude-opus-5.5",
     input: [userText("Go")],
-    tools: [execCommand, applyPatch, { type: "web_search" }, { type: "namespace", name: "mcp__fs", description: "", tools: [{ ...execCommand, name: "read.file" }] }],
+    tools: [execCommand, applyPatch, { type: "web_search", external_web_access: false }, { type: "image_generation" }, { type: "namespace", name: "mcp__fs", description: "", tools: [{ ...execCommand, name: "read.file" }] }],
   }, "claude-opus-5.5", opus)
 
   const tools = (payload as unknown as JsonRecord).tools
-  assert.deepEqual(tools.map((tool: JsonRecord) => tool.name), ["exec_command", "apply_patch", "mcp__fs__read_file"])
+  assert.deepEqual(tools.map((tool: JsonRecord) => tool.name), ["exec_command", "apply_patch", "mcp__fs__read_file", "web_search"])
   assert.deepEqual(tools[0].input_schema, execCommand.parameters)
   assert.deepEqual(tools[1].input_schema.required, ["input"])
   assert.match(tools[1].description, /start: x/)
-  assert.deepEqual(dropped, ["tool:web_search"])
+  assert.equal(tools[3].type, "web_search_20250305")
+  assert.deepEqual(dropped, ["tool:image_generation"])
+})
+
+test("toClaudeRequest drops a web_search the relay cannot honor and keeps a client tool of that name", () => {
+  const search = { type: "web_search" }
+  const cases = [
+    { tools: [execCommand, { ...search, filters: { allowed_domains: ["example.com"] } }] },
+    { tools: [execCommand, search], tool_choice: "required" },
+    { tools: [search, { ...execCommand, name: "web_search" }] },
+  ]
+
+  for (const body of cases) {
+    const { payload, dropped } = toClaudeRequest({ model: "m", input: "hi", ...body }, "claude-opus-5.5", opus)
+    const tools = (payload as unknown as JsonRecord).tools
+    assert.equal(tools.length, 1)
+    assert.equal(tools[0].type, undefined)
+    assert.deepEqual(dropped, ["tool:web_search"])
+  }
+})
+
+test("toClaudeRequest never names a client tool WebSearch, which the relay would run itself", () => {
+  const { payload, tools } = toClaudeRequest({ model: "m", input: "hi", tools: [{ ...execCommand, name: "WebSearch" }] }, "claude-opus-5.5", opus)
+  const [tool] = (payload as unknown as JsonRecord).tools
+  assert.equal(tool.name, "WebSearch_2")
+  assert.deepEqual(tools.target("WebSearch_2"), { kind: "function", name: "WebSearch" })
+})
+
+test("toClaudeRequest puts two groups of searches in separate assistant messages", () => {
+  const group = (id: string) => ({ type: "reasoning", summary: [], encrypted_content: encodeSearches([
+    { type: "server_tool_use", id, name: "web_search", input: { query: id } },
+    { type: "web_search_tool_result", tool_use_id: id, content: [] },
+  ], [0]) })
+  const { payload } = toClaudeRequest({ model: "m", input: [userText("Go"), group("a"), group("b"), userText("On")] }, "claude-opus-5.5", opus)
+  const messages = (payload as unknown as JsonRecord).messages
+  assert.deepEqual(messages.map((turn: JsonRecord) => [turn.role, turn.content.length]), [["user", 1], ["assistant", 2], ["assistant", 2], ["user", 1]])
 })
 
 test("toClaudeRequest replays calls, outputs and the relay's thinking, and drops foreign reasoning", () => {
@@ -320,23 +356,10 @@ test("toCodexEvents keeps text between two tool calls in its place", async () =>
   assert.deepEqual(events.at(-1)!.response.output.map((item: JsonRecord) => item.call_id ?? item.content[0].text), ["toolu_a", "Then:", "toolu_b"])
 })
 
-test("toCodexEvents sends response.in_progress while a long tool call is held", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"] })
-  async function* slowCall(): AsyncGenerator<NativeEvent> {
-    yield nativeStream[0]!
-    yield { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "exec_command", input: {} } }
-    for (const piece of ["{\"cmd\":", "\"sleep", " 1\"", "}"]) {
-      t.mock.timers.tick(31_000)
-      yield { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: piece } }
-    }
+test("toCodexEvents turns a ping into response.in_progress, so Codex keeps a quiet stream open", async () => {
+  const stream: Array<NativeEvent> = [nativeStream[0]!, { type: "ping" }, { type: "ping" }, ...nativeStream.slice(1)]
+  const events = await collect(toCodexEvents(fromArray(stream), "claude-opus-5.5", new CodexToolNames()))
 
-    yield { type: "content_block_stop", index: 0 }
-    yield { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 9 } }
-    yield { type: "message_stop" }
-  }
-
-  const events = await collect(toCodexEvents(slowCall(), "claude-opus-5.5", new CodexToolNames()))
-
-  assert.equal(events.filter((event) => event.type === "response.in_progress").length, 5)
+  assert.equal(events.filter((event) => event.type === "response.in_progress").length, 3)
   assert.equal(events.at(-1)!.type, "response.completed")
 })

@@ -7,9 +7,9 @@ import { checkClientProfile, prepareFiles, SetupInputError, type PreparedSetup }
 import { buildCodexCatalog, type CatalogModel } from "./catalog"
 import { readInstalledCodexModels } from "./installed-models"
 
-export const codexProviderId = "copilot-relay"
+const codexProviderId = "copilot-relay"
 
-export interface CodexConfigInput {
+interface CodexConfigInput {
   // The relay's inbound apiKey; Codex sends it as x-api-key when set.
   apiKey?: string
   // The relay's base URL without /v1.
@@ -19,18 +19,11 @@ export interface CodexConfigInput {
   models: Array<string>
 }
 
-export interface CodexSetupInput extends Omit<CodexConfigInput, "models"> {
+interface CodexSetupInput extends Omit<CodexConfigInput, "models"> {
   codexHome: string
   models: Array<CatalogModel>
   // Create $CODEX_HOME when Codex has not run here yet.
   force?: boolean
-}
-
-export interface CodexSetupResult {
-  configPath: string
-  // Codex is not installed for this user: $CODEX_HOME does not exist, so nothing was written.
-  skipped: boolean
-  changed: boolean
 }
 
 /** config.toml holds the relay's provider in a form the relay will not rewrite safely. */
@@ -306,7 +299,7 @@ const parsesTo = (text: string): TomlTable | undefined => {
  * The edit works line by line so comments and layout stay, and is then checked by parsing: unless
  * the result reads as the original with only those values changed, it throws instead.
  */
-const editParsedConfig = (text: string, input: CodexConfigInput, original: TomlTable): string => {
+export const editCodexConfig = (text: string, input: CodexConfigInput, original: TomlTable = parseToml(text)): string => {
   for (const key of ["model", "model_provider", "model_catalog_json"]) {
     if (original[key] !== undefined && typeof original[key] !== "string") {
       throw new CodexConfigError(`Codex ${key} is not a string; left unchanged.`)
@@ -413,8 +406,6 @@ const editParsedConfig = (text: string, input: CodexConfigInput, original: TomlT
   return result
 }
 
-export const editCodexConfig = (text: string, input: CodexConfigInput): string => editParsedConfig(text, input, parseToml(text))
-
 export const planCodexSetup = async (input: CodexSetupInput, askCodex = readInstalledCodexModels): Promise<PreparedSetup> => {
   const configPath = path.join(input.codexHome, "config.toml")
   const unavailable = await checkClientProfile("Codex", configPath, input.force)
@@ -424,7 +415,7 @@ export const planCodexSetup = async (input: CodexSetupInput, askCodex = readInst
 
   const config = await readFileSnapshot(configPath)
   const original = parseToml(config.raw ?? "")
-  const next = editParsedConfig(config.raw ?? "", { ...input, models: input.models.map((model) => model.id) }, original)
+  const next = editCodexConfig(config.raw ?? "", { ...input, models: input.models.map((model) => model.id) }, original)
   const catalog = await readFileSnapshot(input.catalogPath)
   if (config.resolvedPath === catalog.resolvedPath) {
     throw new CodexConfigError("Codex settings and catalog resolve to the same file.")
@@ -463,15 +454,7 @@ export const planCodexSetup = async (input: CodexSetupInput, askCodex = readInst
     { snapshot: config, content: next, ownerOnly: true },
   ], {
     ...(overrides.length && { status: "overridden" as const, summary: "Your active Codex profile uses different settings.", action: "Check the model and provider in your active Codex profile." }),
+    ...(!overrides.length && installed.problem && { action: `Restart Codex to load the models. ${installed.problem}, so they use the relay's own entries.` }),
     ...(details.length && { detail: details.join(" ") }),
   })
-}
-
-export const applyCodexSetup = async (input: CodexSetupInput): Promise<CodexSetupResult> => {
-  const outcome = await (await planCodexSetup(input)).apply()
-  if (outcome.status === "failed") {
-    throw new CodexConfigError(outcome.detail ?? "Codex settings verification failed.")
-  }
-
-  return { configPath: outcome.path, changed: outcome.status === "applied", skipped: outcome.status === "skipped" }
 }

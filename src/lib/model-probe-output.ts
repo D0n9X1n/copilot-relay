@@ -1,7 +1,7 @@
 import { boldText, displayWidth, mark, printableCell, renderTable, unicodeEnabled, type MarkState, type TableColumn, type TerminalTone } from "./terminal"
 import type { RequestDiagnostic } from "./request-trace"
 
-export type ProbeStatus = "PASS" | "FAIL" | "INCOMPLETE" | "SKIPPED" | "NOT_TESTED"
+type ProbeStatus = "PASS" | "FAIL" | "INCOMPLETE" | "SKIPPED" | "NOT_TESTED"
 
 export interface ProbeRow {
   id: string

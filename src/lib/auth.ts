@@ -135,7 +135,7 @@ interface AuthOptions {
   loginSignal?: AbortSignal
 }
 
-export interface ProxyAuthSession {
+interface ProxyAuthSession {
   // Looked up in the background, so startup's upstream checks need not wait for GitHub. Resolves
   // to undefined when the lookup fails; it never rejects.
   githubLogin: Promise<string | undefined>
@@ -168,7 +168,7 @@ const readGitHubToken = async () => {
 }
 
 // The stored token, or undefined when there is none, for a command that must not write. Unlike
-// readGitHubToken it creates no directory or file and migrates no legacy token.
+// readGitHubToken it creates no directory or file.
 export const readStoredGitHubToken = async (): Promise<string | undefined> => {
   let content: string
 
@@ -213,30 +213,6 @@ const readStoredCopilotToken = async (): Promise<StoredCopilotToken | undefined>
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error
-    }
-  }
-
-  // Migrate a legacy cache only if it still has the current JSON shape, so no stale shape reaches
-  // the new cache. A missing file, or valid JSON of another shape, is skipped; a file that cannot
-  // be read, is not valid JSON, or holds null throws instead.
-  for (const legacyPath of paths.legacyCopilotTokenPaths) {
-    try {
-      const content = await fs.readFile(legacyPath, "utf8")
-      const payload = JSON.parse(content) as Partial<StoredCopilotToken>
-      if (
-        typeof payload.token === "string"
-        && typeof payload.refreshedAt === "number"
-        && typeof payload.refreshIn === "number"
-      ) {
-        await fs.writeFile(paths.copilotTokenPath, content, { mode: 0o600 })
-        await fs.chmod(paths.copilotTokenPath, 0o600)
-        registerLogSecret(payload.token)
-        return payload as StoredCopilotToken
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error
-      }
     }
   }
 
@@ -296,7 +272,7 @@ export const getDeviceCode = (clock: AuthClock = realClock, fetch: AuthFetch = f
 
 // When the device code expires, read once, as soon as the code arrives: time spent printing the
 // prompt, which a paused console can stretch, counts against it.
-export const deviceFlowEndsAt = (deviceCode: DeviceCodeResponse, clock: AuthClock = realClock): number => {
+const deviceFlowEndsAt = (deviceCode: DeviceCodeResponse, clock: AuthClock = realClock): number => {
   const expiresIn = Number.isFinite(deviceCode.expires_in) && deviceCode.expires_in > 0 ?
       deviceCode.expires_in
     : defaultDeviceFlowSeconds
@@ -667,18 +643,4 @@ export const setupProxyAuth = async (
     githubLogin: loadGitHubLogin(githubToken, config.vsCodeVersion, options.loginSignal),
     source: "github-token",
   }
-}
-
-export const runProxyAuth = async (
-  config: ProxyConfig,
-  options: AuthOptions = {},
-) => {
-  const githubToken = await ensureGitHubToken({
-    ...options,
-    force: true,
-  })
-
-  const user = await getGitHubUser(githubToken, config.vsCodeVersion)
-  log.info(`GitHub token written to ${homeRelative(paths.githubTokenPath)}`)
-  log.info(`Logged in as ${user.login}`)
 }

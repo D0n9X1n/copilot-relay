@@ -15,7 +15,7 @@ import {
 
 export { accumulateChunks } from "~/copilot/stream"
 
-export type WebSearchStreamDecision =
+type WebSearchStreamDecision =
   | { kind: "streamed"; buffered: Array<ChatCompletionChunk> }
   | { kind: "webSearch"; response: ChatCompletionResponse }
 

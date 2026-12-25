@@ -187,7 +187,7 @@ export interface RequestDiagnostic {
   refreshes: Array<"success" | "failure" | "cancelled">
 }
 
-export interface RecordedTransport {
+interface RecordedTransport {
   fetch: (request: RecordedRequest) => Promise<Response>
   refresh: () => Promise<void>
   requestId?: string
