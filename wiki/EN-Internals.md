@@ -54,6 +54,9 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
   nothing is signalled.
 - **`stop` works without a valid config.** The port is only a hint, and a bad edit must not leave
   the old relay running.
+- **A private relay of `launch` runs as `launch private-relay`, not `start`, and writes no pid file.**
+  So `status` and `stop` never take it for the main one. It exits when its IPC channel closes, which
+  happens even if the launcher is killed (`servePrivately` in `src/launch.ts`).
 
 ### Exit codes are a contract
 

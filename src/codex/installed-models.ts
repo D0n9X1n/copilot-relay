@@ -5,6 +5,8 @@ import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 
+import { findWindowsCommand } from "~/lib/windows-command"
+
 const execFileAsync = promisify(execFile)
 
 // The list is a few megabytes at most: each entry carries that model's full instructions.
@@ -17,53 +19,6 @@ interface InstalledCodexModels {
   entries: Map<string, JsonRecord>
   // Why Codex gave no usable list, as the start of a sentence for the user.
   problem?: string
-}
-
-interface CodexCommand {
-  file: string
-  args: Array<string>
-}
-
-interface FileLookup {
-  exists(file: string): Promise<boolean>
-  readText(file: string): Promise<string>
-}
-
-const diskLookup: FileLookup = {
-  exists: async (file) => fs.access(file).then(() => true, () => false),
-  readText: async (file) => fs.readFile(file, "utf8"),
-}
-
-// The script an npm or pnpm shim starts, relative to the shim's own folder (%~dp0, or npm's dp0 copy).
-const shimScript = /"%(?:~dp0|dp0%)\\([^"%]*codex\.js)"/
-
-/**
- * The first Codex on a Windows PATH, as something Node can start without a shell.
- *
- * Node cannot run npm's codex.cmd directly, so the script that shim names runs under this Node
- * instead. Relative PATH entries are skipped: they would run a program from the current folder.
- */
-export const findWindowsCodex = async (searchPath: string, files = diskLookup): Promise<CodexCommand | undefined> => {
-  for (const entry of searchPath.split(";")) {
-    const dir = entry.replaceAll("\"", "").trim()
-    if (!path.win32.isAbsolute(dir)) {
-      continue
-    }
-
-    const program = path.win32.join(dir, "codex.exe")
-    if (await files.exists(program)) {
-      return { file: program, args: [] }
-    }
-
-    const shim = await files.readText(path.win32.join(dir, "codex.cmd")).catch(() => undefined)
-    if (shim !== undefined) {
-      // The first Codex is the one the user runs; a later one could have other models.
-      const script = shimScript.exec(shim)?.[1]
-      return script ? { file: process.execPath, args: [path.win32.join(dir, script)] } : undefined
-    }
-  }
-
-  return undefined
 }
 
 // The entries by slug, or undefined when the output is not a list of named models.
@@ -96,7 +51,7 @@ const describeFailure = (error: unknown): string => {
 export const readInstalledCodexModels = async (timeoutMs = 10_000): Promise<InstalledCodexModels> => {
   let home: string | undefined
   try {
-    const command = process.platform === "win32" ? await findWindowsCodex(process.env.PATH ?? "") : { file: "codex", args: [] }
+    const command = process.platform === "win32" ? await findWindowsCommand("codex", process.env.PATH ?? "") : { file: "codex", args: [] }
     if (!command) {
       return { entries: new Map(), problem: "Codex was not found on PATH" }
     }

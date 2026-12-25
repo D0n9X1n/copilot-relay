@@ -54,6 +54,9 @@ Codex 见 [Codex](ZH-Codex.md)，Copilot 见 [Copilot app 与 CLI](ZH-Copilot-Ap
 
 ### Claude Code CLI
 
+想先试用，运行 `copilot-relay launch claude`。它只给这一次会话使用这些设置，不保存任何内容。
+要让每次会话都使用：
+
 1. 运行 `copilot-relay setup claude-code-cli`，选择 **Save and apply**。它写入
    `$CLAUDE_CONFIG_DIR/settings.json`，通常是 `~/.claude/settings.json`。如果 Claude Code
    从未在这台机器上运行，先打开一次，或加上 `--force`。

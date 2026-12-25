@@ -58,6 +58,9 @@ For Codex see [Codex](EN-Codex.md). For Copilot see [Copilot app and CLI](EN-Cop
 
 ### Claude Code CLI
 
+To try it first, run `copilot-relay launch claude`. It gives one session these settings and saves
+nothing. To set up every session:
+
 1. Run `copilot-relay setup claude-code-cli` and choose **Save and apply**. It writes
    `$CLAUDE_CONFIG_DIR/settings.json`, normally `~/.claude/settings.json`. If Claude Code never ran
    here, open it once or add `--force`.

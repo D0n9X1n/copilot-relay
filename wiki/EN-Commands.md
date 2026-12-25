@@ -41,6 +41,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `stop` | Stops every relay it finds, on any port | Nothing |
 | `restart` | Runs `stop`, then `start` | GitHub, Copilot |
 | `status` | Shows whether the relay on the configured port is running and usable | The relay; npm, at most once a day; with `--deep`, Copilot through the relay |
+| `launch` | Runs one Claude Code session through the relay | GitHub, Copilot |
 | `auth` | Signs in to GitHub with a device code | GitHub |
 | `setup` | Applies reviewed client settings or supplies manual steps | GitHub, Copilot |
 | `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
@@ -50,7 +51,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `replay` | Replays a retained failure or debug capture offline | Nothing |
 | `completion` | Prints a shell completion script | Nothing |
 
-`auth`, `stop`, `status`, ordinary `models`, `cache`, `usage` and `completion --models` can read `config.yaml` but do not rewrite it. If the file uses a supported older format, they interpret it in memory. `logs`, `replay` and `completion <SHELL>` do not read the file.
+`auth`, `launch`, `stop`, `status`, ordinary `models`, `cache`, `usage` and `completion --models` can read `config.yaml` but do not rewrite it. If the file uses a supported older format, they interpret it in memory. `logs`, `replay` and `completion <SHELL>` do not read the file.
 
 `start` and `restart` can create the file or fill in missing defaults. They back up a valid legacy file before converting it, as does a confirmed save in `models select` or `setup`. Merely opening or cancelling a review does neither. An invalid document is not rewritten. For backup and restore, see [Configuration](EN-Configuration.md).
 
@@ -241,6 +242,19 @@ Each time you run `status`, it checks the settings files for the clients you pic
 Scripts can rely on these codes; see "Exit codes are a contract" in
 [Internals](EN-Internals.md), and "What the cheap endpoints do and do not prove" in
 [Architecture](EN-Architecture.md).
+
+## `launch`
+
+```sh
+copilot-relay launch claude                # one session; needs no setup
+copilot-relay launch claude -- --resume    # options after -- go to Claude Code
+```
+
+`<CLIENT>` is `claude`. Claude Code must be on your `PATH`. If you are not signed in, a terminal shows the device login first.
+
+- **Relay.** It uses the relay on the configured port once it has verified that the process there is a copilot-relay. Otherwise it starts one on a free port, for this session only. That one ends with the session, also when the terminal closes. `status` and `stop` do not see it, and it ignores later config edits.
+- **Settings.** The address, key and models go to Claude Code in a private temporary file through `--settings`, so you cannot pass your own `--settings`. The file is removed at exit. Your own settings file is never read or changed.
+- **Exit code.** Claude Code's own, or 128 plus the signal number. `1` also means that Claude Code was not found, sign-in failed or the relay did not start; one line says which.
 
 ## `auth`
 

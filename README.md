@@ -35,13 +35,18 @@ You need **Node.js 22+**, **Claude Code**, and a GitHub account with Copilot acc
 
 ```sh
 npm install -g copilot-relay
-copilot-relay auth     # sign in with a device code
+copilot-relay launch claude   # try one session; signs in first, changes no Claude Code settings
+```
+
+To keep using it, save the settings and leave the relay running:
+
+```sh
 copilot-relay setup claude-code-cli   # explicitly configure this client
 copilot-relay start    # serve in the foreground; never writes client settings
 ```
 
 Then run `claude` in a **second terminal** and enter `/model`. After applying settings, follow the client’s Wiki link to load or finish setup ([client instructions](wiki/EN-Models.md) · [中文](wiki/ZH-Models.md)). Use `copilot-relay models select` to review the order, then save it alone or apply it to clients.
-Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before `copilot-relay auth`. `status` asks npm once a day for a newer version; `updateCheck: false` turns that off. On macOS and Linux with Node 26.1 or later, `youngGenerationMiB` (default `4`) caps V8's young generation to keep resident memory down ([details](wiki/EN-Configuration.md#memory-young-generation-size) · [中文](wiki/ZH-Configuration.md#内存新生代大小)).
+Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model configuration, start or confirm setup as usual: the relay backs up the original before upgrading it ([backup and restore](wiki/EN-Configuration.md) · [中文](wiki/ZH-Configuration.md)). Behind a proxy, set `upstreamProxy` to its URL, or `env`, before you sign in. `copilot-relay auth` signs in without starting anything. `status` asks npm once a day for a newer version; `updateCheck: false` turns that off. On macOS and Linux with Node 26.1 or later, `youngGenerationMiB` (default `4`) caps V8's young generation to keep resident memory down ([details](wiki/EN-Configuration.md#memory-young-generation-size) · [中文](wiki/ZH-Configuration.md#内存新生代大小)).
 
 ## Everyday commands
 

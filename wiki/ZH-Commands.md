@@ -36,6 +36,7 @@ copilot-relay models --help
 | `stop` | 停止找到的每个中继，不限端口 | 无 |
 | `restart` | 先执行 `stop`，再执行 `start` | GitHub、Copilot |
 | `status` | 显示配置端口上的中继是否在运行、是否可用 | 中继；npm，每天最多一次；加 `--deep` 时经中继联系 Copilot |
+| `launch` | 通过中继运行一次 Claude Code 会话 | GitHub、Copilot |
 | `auth` | 用设备码登录 GitHub | GitHub |
 | `setup` | 应用核对后的客户端设置或给出手动步骤 | GitHub、Copilot |
 | `models` | 列出、搜索、测试或选择 Copilot 模型 | GitHub、Copilot |
@@ -45,7 +46,7 @@ copilot-relay models --help
 | `replay` | 离线重放保留的失败捕获或 debug 捕获 | 无 |
 | `completion` | 打印 shell 补全脚本 | 无 |
 
-`auth`、`stop`、`status`、普通 `models`、`cache`、`usage` 和 `completion --models` 可以读取 `config.yaml`，但不改写它。遇到支持的旧格式时，它们只在内存中按新格式解读。`logs`、`replay` 和 `completion <SHELL>` 不读此文件。
+`auth`、`launch`、`stop`、`status`、普通 `models`、`cache`、`usage` 和 `completion --models` 可以读取 `config.yaml`，但不改写它。遇到支持的旧格式时，它们只在内存中按新格式解读。`logs`、`replay` 和 `completion <SHELL>` 不读此文件。
 
 `start` 和 `restart` 可以创建文件或补齐缺失的默认值。转换有效的旧配置前会先备份；在 `models select` 或 `setup` 中确认保存时也是如此。仅打开或取消核对界面不会备份或转换，格式无效的文档也不会被改写。备份和恢复方法见[配置说明](ZH-Configuration.md)。
 
@@ -208,6 +209,19 @@ npm 上有更新的版本时，会显示 `update` 一行，写明版本和安装
 
 脚本可以依赖这些退出码；见[内部实现](ZH-Internals.md)中的“退出码是一份契约”，以及
 [架构](ZH-Architecture.md)中的“廉价接口能证明什么，不能证明什么”。
+
+## `launch`
+
+```sh
+copilot-relay launch claude                # 一次会话，不需要 setup
+copilot-relay launch claude -- --resume    # -- 之后的选项交给 Claude Code
+```
+
+`<CLIENT>` 是 `claude`。Claude Code 必须在 `PATH` 中。尚未登录时，终端会先显示设备码登录。
+
+- **中继。** 先确认配置端口上的进程确实是 copilot-relay，然后使用它。否则在空闲端口上为这次会话单独启动一个。它随会话结束而结束，关闭终端时也一样。`status` 和 `stop` 看不到它，它也忽略之后的配置修改。
+- **设置。** 地址、密钥和模型写入一个私有临时文件，通过 `--settings` 交给 Claude Code，所以你不能再传自己的 `--settings`。该文件在退出时删除。你自己的设置文件从不被读取或修改。
+- **退出码。** 与 Claude Code 相同，被信号结束时为 128 加信号编号。`1` 也表示找不到 Claude Code、登录失败或中继没有启动，并用一行说明原因。
 
 ## `auth`
 

@@ -15,7 +15,7 @@ for (const key of Object.keys(process.env)) {
   }
 }
 
-const { planClaudeConfig } = await import("../../src/lib/claude-settings")
+const { planClaudeConfig, sessionClaudeSettings } = await import("../../src/lib/claude-settings")
 const models = [
   { id: "alpha", capabilities: { name: "Alpha Display", limits: { max_context_window_tokens: 1_050_000, max_prompt_tokens: 1_000_000, max_output_tokens: 128_000 } } },
   { id: "beta", capabilities: { limits: { max_context_window_tokens: 200_000, max_prompt_tokens: 170_000, max_output_tokens: 16_000 } } },
@@ -312,6 +312,23 @@ test("a changed selection moves the background model setup wrote, never one the 
   assert.doesNotMatch(plan.summary ?? "", /Background model/)
   assert.equal((await read()).env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "my-model")
   assert.equal((await read()).env.COPILOT_RELAY_MANAGED_BACKGROUND_MODEL, undefined)
+})
+
+test("one session gets the settings setup writes, plus empty values that turn off another provider", async () => {
+  const input = { ...await fixture(), apiKey: "fixture-explicit-key" }
+  await (await planClaudeConfig(input)).apply()
+  const written = JSON.parse(await fs.readFile(input.configPath, "utf8"))
+  const session = sessionClaudeSettings(input) as typeof written
+  const cleared = Object.keys(session.env).filter((key) => session.env[key] === "")
+  for (const key of cleared) {
+    delete session.env[key]
+  }
+
+  assert.deepEqual(session, written)
+  assert.deepEqual(cleared.sort(), [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_VERTEX",
+  ])
 })
 
 test("a background model set in the shell is reported beside the one setup wrote", async () => {

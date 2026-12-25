@@ -48,7 +48,7 @@ const safeText = (text: string, apiKey: string): string => {
   return apiKey ? safe.replaceAll(apiKey, "[redacted]") : safe
 }
 
-const selectedModels = ({ appConfig, catalog }: SetupContext): SelectedModel[] => {
+export const selectedModels = ({ appConfig, catalog }: Pick<SetupContext, "appConfig" | "catalog">): SelectedModel[] => {
   const proxy = { ...readProxyConfig(appConfig), modelCatalog: catalog }
   const ids = new Set(appConfig.models.map((id) => canonicalModelId(id, catalog?.models)))
   return [...ids].map((id) => {

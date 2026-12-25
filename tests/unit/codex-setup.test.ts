@@ -5,8 +5,9 @@ import path from "node:path"
 import test, { type TestContext } from "node:test"
 
 import { buildCodexCatalog } from "../../src/codex/catalog"
-import { findWindowsCodex, readInstalledCodexModels } from "../../src/codex/installed-models"
+import { readInstalledCodexModels } from "../../src/codex/installed-models"
 import { CodexConfigError, editCodexConfig, planCodexSetup } from "../../src/codex/setup"
+import { findWindowsCommand } from "../../src/lib/windows-command"
 
 // No Codex is on PATH unless a test installs a fake one, so a real one never answers here.
 process.env.PATH = await fs.mkdtemp(path.join(os.tmpdir(), "no-codex-"))
@@ -302,7 +303,7 @@ test("setup builds every entry itself and says why when Codex gives no usable li
 })
 
 test("on Windows the first codex on PATH is found as a program or as the script its shim starts", async () => {
-  const find = (searchPath: string, files: Record<string, string>) => findWindowsCodex(searchPath, {
+  const find = (searchPath: string, files: Record<string, string>) => findWindowsCommand("codex", searchPath, {
     exists: async (file) => Object.hasOwn(files, file),
     readText: async (file) => {
       if (!Object.hasOwn(files, file)) {
