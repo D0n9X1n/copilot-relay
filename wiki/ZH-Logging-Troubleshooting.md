@@ -26,7 +26,7 @@
    copilot-relay logs
    ```
 
-   它会先打印当天本地日志文件的最后十行，并持续跟随新写入的行，按 Ctrl+C 退出。它在启动时解析一次当天本地日期，跨过本地零点后需要重新运行以跟踪新一天的文件。若要使用自定义参数直接跟踪文件，在 macOS/Linux 上可运行 `tail -f ~/.copilot-relay/logs/copilot-relay.$(date +%F).log`。
+   它会先打印当天本地日志文件的最后十行，并持续跟随新写入的行，跨过本地零点也会继续，按 Ctrl+C 退出。加上 `--errors` 只看失败。
 
 3. 检查配置：
 
@@ -241,7 +241,7 @@ payload 的第一个片段，而不是匹配的那条日志；按字节算，它
 | --- | --- |
 | `error` | 启动、preflight、请求、token 刷新和上游失败，以及每个被拒请求的一条记录。 |
 | `info` | error 的内容，加上启动/preflight 状态、request ID、模型与 effort 摘要、上游生命周期、HTTP 状态码和完成/拒答/缓存元数据。 |
-| `debug` | info 的内容，加上详细耗时/捕获路径日志，并为全部通过接入检查的 `/v1/*` POST 捕获原始已观察正文，包括成功请求；不做常规完整 payload 日志转储。 |
+| `debug` | info 的内容，加上成功的 `/healthz` 和 `/api/hello` 探测、详细耗时/捕获路径日志，并为全部通过接入检查的 `/v1/*` POST 捕获原始已观察正文，包括成功请求；不做常规完整 payload 日志转储。 |
 
 `warn`、`trace`、`silent` 之类的非法值会让启动失败。文件日志与控制台日志遵循同一个
 `logLevel` 过滤。
@@ -368,11 +368,14 @@ grep -n "Copilot POST" ~/.copilot-relay/logs/copilot-relay.*.log
 grep -n "Failed to refresh Copilot token" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
-跨天跟踪同一个请求的完整过程：
+只看失败，或在所有保留的日期中查看同一个请求的完整过程：
 
 ```sh
-grep -h "request_id=<id>" ~/.copilot-relay/logs/copilot-relay.*.log | sort
+copilot-relay logs --errors
+copilot-relay logs --request <id>
 ```
+
+第一条命令跟踪当天日志。第二条接受完整 ID 或至少前 8 个字符；见[命令](ZH-Commands.md)。
 
 ## 各类日志长什么样
 
@@ -398,7 +401,9 @@ info copilot-relay listening on http://127.0.0.1:4142
 
 ### HTTP 请求
 
-每个本地 HTTP 请求都会拿到一个 GUID `request_id`，在收到时记录：
+每个本地 HTTP 请求都会拿到一个 GUID `request_id`，在收到时记录。成功的 `GET /healthz` 和
+`GET`/`HEAD /api/hello` 只在 `debug` 级别记录，因此健康检查不会掩盖真实流量；失败的仍在
+`info` 级别记录状态摘要。
 
 ```text
 info request_id=3b241101-e2bb-4255-8caf-4136c566a962 request received method=POST path=/v1/messages
@@ -715,7 +720,7 @@ grep -n "Model request" ~/.copilot-relay/logs/copilot-relay.*.log
 ```
 
 对比 `requested_model`（Claude Code 发来的）和 `upstream_model`（copilot-relay 发给
-Copilot 的）。准确 ID 必须在 `models` 中；只规范大小写、首尾空白和 `[1m]`。未选中或格式错误的模型现在返回 HTTP 400，不会换用其他模型。Responses 使用 `relay_model_not_allowed`（格式错误时为 `missing_model`），Messages/count_tokens 使用 `invalid_request_error`。也要检查后台标题/Explore/Haiku/子代理请求：setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请对齐客户端 ID 或允许列表。拒绝不会调用上游，启用失败捕获时仍按普通规则保留。见[选择模型](ZH-Models.md)。
+Copilot 的）。准确 ID 必须在 `models` 中；只规范大小写、首尾空白和 `[1m]`。未选中或格式错误的模型现在返回 HTTP 400，不会换用其他模型。Responses 使用 `relay_model_not_allowed`（格式错误时为 `missing_model`），Messages/count_tokens 使用 `invalid_request_error`。也要检查后台标题/Explore/Haiku/子代理请求：setup 不设置 `ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。请对齐客户端 ID 或允许列表。被拒请求的 `error` 条目以 `requested_model="<名称>"` 结尾；count_tokens 的条目把它放在错误详情之前。名称带引号，去掉控制字符并截到 100 个字符；回复中不会重复它。可用 `copilot-relay logs --errors` 查找。拒绝不会调用上游，启用失败捕获时仍按普通规则保留。见[选择模型](ZH-Models.md)。
 
 ## think effort 不对
 
