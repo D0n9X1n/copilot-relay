@@ -18,8 +18,16 @@ export const isSearchBlock = (block: unknown): block is ClaudeBlock =>
 export const encodeThinking = (block: JsonRecord): string =>
   thinkingPrefix + Buffer.from(JSON.stringify(block), "utf8").toString("base64url")
 
-/** One reasoning item for all searches of a turn: Claude's calls, then their results. */
-export const encodeSearches = (blocks: Array<JsonRecord>): string => encodeThinking({ type: "web_search", blocks })
+/** All searches of a reply: Claude's calls, then their results. */
+export interface CarriedSearches {
+  type: "web_search"
+  blocks: Array<ClaudeBlock>
+  // For each call, how many of the reply's other blocks came after it, up to the results.
+  after: Array<number>
+}
+
+export const encodeSearches = (blocks: Array<JsonRecord>, after: Array<number>): string =>
+  encodeThinking({ type: "web_search", blocks, after })
 
 /** The id of a web_search_call item the relay wrote, which tells it from one Copilot wrote. */
 export const relaySearchId = (id: string): string => `ws_relay_${id}`
@@ -31,7 +39,8 @@ export const isRelaySearchItem = (item: JsonRecord): boolean =>
 export const isRelayThinking = (encrypted: unknown): boolean =>
   typeof encrypted === "string" && encrypted.startsWith(thinkingPrefix)
 
-const decode = (encrypted: unknown): JsonRecord | undefined => {
+/** What a reasoning item carries for Claude, or undefined when it is not the relay's. */
+export const decodeThinking = (encrypted: unknown): ClaudeBlock | CarriedSearches | undefined => {
   if (typeof encrypted !== "string" || !isRelayThinking(encrypted)) {
     return undefined
   }
@@ -43,20 +52,12 @@ const decode = (encrypted: unknown): JsonRecord | undefined => {
     return undefined
   }
 
-  return isRecord(block) ? block : undefined
-}
-
-/** The search blocks a reasoning item carries, or undefined when it holds none. */
-export const decodeSearches = (encrypted: unknown): Array<ClaudeBlock> | undefined => {
-  const block = decode(encrypted)
-  return block?.type === "web_search" && Array.isArray(block.blocks) ? block.blocks.filter(isSearchBlock) : undefined
-}
-
-/** The Claude thinking block a reasoning item carries, or undefined when it is not the relay's. */
-export const decodeThinking = (encrypted: unknown): ClaudeBlock | undefined => {
-  const block = decode(encrypted)
-  if (block === undefined) {
+  if (!isRecord(block)) {
     return undefined
+  }
+
+  if (block.type === "web_search" && Array.isArray(block.blocks) && Array.isArray(block.after)) {
+    return { type: "web_search", blocks: block.blocks.filter(isSearchBlock), after: block.after }
   }
 
   if (block.type === "thinking" && typeof block.thinking === "string" && typeof block.signature === "string") {

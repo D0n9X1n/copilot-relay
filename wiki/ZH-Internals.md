@@ -789,7 +789,8 @@ Claude 的上限。返回时，usage 把 Claude 的缓存读取和写入计入 `
 `streamNativeMessages` 把事件交给 `toCodexEvents`，后者为每个结果返回一个 `web_search_call`。Codex
 0.164 重放该项时不带来源，并且对非 OpenAI 的 provider 会清除 reasoning 以外各项的
 `encrypted_content`。所以一次回复的全部搜索块还会放在一个 reasoning 项里（`encodeSearches`），
-`normalizeNativeHistory` 从中还原出相同的 Claude 轮次。因此下一个请求以后续请求的消息开头。
+并记录每个调用在回复其他块之间的位置。`pushSearches` 把它们放回原处，`normalizeNativeHistory` 还原出相同的
+Claude 轮次。因此下一个请求以后续请求的消息开头。
 `client: "codex"` 在 `handleNativeMessages` 中改变四点：没有查询词的调用成为带 `invalid_input` 的失败
 搜索；即使所有搜索都失败，Claude 也会得到后续请求；拿到结果后的再次搜索交给客户端，而不是让请求失败；
 usage 是最后一次请求的用量，因为 Codex 按报告的输入 token 决定压缩。每次请求自己的 token 仍记录在中继
@@ -912,6 +913,9 @@ Claude WebSearch 由中继托管执行：中继通过 Copilot `/responses` 加
 它作为 `tool_use` 交回客户端，不发起检索，指定它的 `tool_choice` 也会被接受。没有任何工具
 声明的搜索名，仍按以前的方式用第一个已声明的搜索工具执行。流式判断、调用提取、翻译路由的最终
 回答以及原生路由的各项检查都使用同一个 resolver。
+
+无法连接 Copilot 的搜索会成为失败的搜索，与被 Copilot 拒绝的搜索一样。客户端取消或请求自身的期限到达时，
+仍会结束整个请求。原生路由保留的工具参数按 Copilot 流式发送的文本转发，不会从解析后的值重新写出。
 
 没有查询词的搜索调用不会执行。所有 Claude Code 路由都把它作为普通的 `tool_use` 交回客户端，与该回合的其他
 调用放在一起，由客户端报告输入有误，模型再自行更正。
@@ -1438,8 +1442,8 @@ recorded transport 传入，以准确复现本地错误关联文本；客户端 
 意外操作。
 
 比较忽略传输 chunk 分界，仅规范化已知的新生成 bridge ID，并保护 provider ID 和字面
-内容。对从 Claude 翻译的 Codex 回复，还忽略取决于时钟的部分（`withoutClock`）：`created_at` 的值和重复的
-`response.in_progress`。转发的 GPT 回复会完整比较。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示
+内容。对从 Claude 翻译的 Codex 回复，还忽略取决于时钟的部分（`withoutClock`）：`created_at` 的值和所有
+`response.in_progress`，Codex 会忽略该事件。转发的 GPT 回复会完整比较。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示
 本地转换一致，不是新的模型执行、缓存基准，也不能证明历史拒答的原因。未完成/中止
 捕获不能得到匹配；CLI 结果表见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 

@@ -719,7 +719,7 @@ const normalizeWebSearchIds = (
 }
 
 // A Codex reply the relay translates from Claude depends on the clock in two places: created_at, and
-// a response.in_progress repeated while Claude is silent. Anything else is compared as it is.
+// each response.in_progress sent while Claude is silent. Codex ignores that event, so none is compared.
 const withoutClock = (value: unknown): unknown => {
   const withoutTime = (response: unknown): unknown =>
     record(response) && integer(response.created_at) ? { ...response, created_at: 0 } : response
@@ -729,8 +729,7 @@ const withoutClock = (value: unknown): unknown => {
   }
 
   return value
-    // The one right after response.created is always sent.
-    .filter((event, index) => index < 2 || !record(event) || event.event !== "response.in_progress")
+    .filter((event) => !record(event) || event.event !== "response.in_progress")
     .map((event) => record(event) && record(event.data)
       ? { ...event, data: { ...event.data, ...(event.data.response !== undefined && { response: withoutTime(event.data.response) }) } }
       : event)

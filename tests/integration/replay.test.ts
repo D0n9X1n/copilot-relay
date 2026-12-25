@@ -509,8 +509,8 @@ test("a translated Codex reply matches whatever the clock was when it was record
     const capture = await codexFixture("claude-test", stream)
     let recorded = capture.response.replaceAll(/"created_at":\d+/g, '"created_at":1700000000')
     if (stream) {
-      // The relay repeats this event while Claude is silent for long.
-      recorded = recorded.replace("event: response.completed", `${progress(recorded)}event: response.completed`)
+      // The relay sends this event while Claude is silent for long, also before the reply starts.
+      recorded = progress(recorded) + recorded.replace("event: response.completed", `${progress(recorded)}event: response.completed`)
     }
 
     await capture.rewriteResponse(recorded)
