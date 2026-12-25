@@ -39,7 +39,7 @@ redirect the home folder and read logs, are in [Internals](EN-Internals.md).
 
 ## Supported runtimes and CI
 
-`package.json` requires Node `>=22`. `.github/workflows/ci.yml` runs **Node 26** on
+`package.json` requires Node `>=26`. `.github/workflows/ci.yml` runs **Node 26** on
 **`ubuntu-latest`, `macos-latest` and `windows-latest`**. All three legs must pass: install,
 typecheck, unit tests, integration tests, build.
 

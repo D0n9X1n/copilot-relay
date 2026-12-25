@@ -36,7 +36,7 @@ Copilot 或 GitHub。如何重定向主目录、如何读取日志等测试规�
 
 ## 支持的运行时与 CI
 
-`package.json` 要求 Node `>=22`。`.github/workflows/ci.yml` 在 **`ubuntu-latest`、`macos-latest` 和
+`package.json` 要求 Node `>=26`。`.github/workflows/ci.yml` 在 **`ubuntu-latest`、`macos-latest` 和
 `windows-latest`** 上分别运行 **Node 26**。三条腿都必须通过：安装、typecheck、单元测试、
 集成测试、build。
 
