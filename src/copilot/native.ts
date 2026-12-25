@@ -464,7 +464,7 @@ function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent>
   yield { type: "content_block_stop", index }
 }
 
-export async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
+async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
   // A JSON reply is replayed as the events a stream would have sent.
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     const message: unknown = await response.json()

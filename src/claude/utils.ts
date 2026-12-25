@@ -73,7 +73,7 @@ export function parseUpstreamToolInput(toolName: string, argumentsText: string |
   return parsed as Record<string, unknown>
 }
 
-export function invalidUpstreamToolInputMessage(toolName: string, reason: string): string {
+function invalidUpstreamToolInputMessage(toolName: string, reason: string): string {
   return `Upstream returned tool input for "${toolName}" that ${reason}.`
 }
 

@@ -21,7 +21,7 @@ import { configureUpstreamDispatcher, InvalidProxyEnvironmentError } from "~/lib
 const knownQuotaIds = ["chat", "completions", "premium_interactions"] as const
 
 /** One quota as GitHub reports it. A field that is absent, or not of the type GitHub sends, is null. */
-export interface QuotaSnapshot {
+interface QuotaSnapshot {
   unlimited: boolean | null
   entitlement: number | null
   remaining: number | null
@@ -38,7 +38,7 @@ export interface QuotaSnapshot {
  * Every key is always present, null when GitHub did not report it, so `--json` prints the same keys
  * for every account. Strings are terminal-safe.
  */
-export interface CopilotUsage {
+interface CopilotUsage {
   copilot_plan: string | null
   access_type_sku: string | null
   quota_reset_date: string | null

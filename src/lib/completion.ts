@@ -12,19 +12,19 @@ export const isCompletionShell = (value: string): value is CompletionShell =>
 
 // What a value completes to: fixed words, the configured models (looked up when the shell
 // completes, so a config edit shows at once), or directories.
-export type CompletionValues =
+type CompletionValues =
   | { kind: "words", words: Array<string> }
   | { kind: "models" }
   | { kind: "directories" }
 
-export interface CompletionOption {
+interface CompletionOption {
   name: string
   description: string
   takesValue: boolean
   values?: CompletionValues
 }
 
-export interface CompletionCommand {
+interface CompletionCommand {
   name: string
   description: string
   options: Array<CompletionOption>

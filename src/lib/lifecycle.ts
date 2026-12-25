@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile)
 const stopTimeoutMs = 5_000
 const stopPollMs = 100
 
-export interface RelayPidFile {
+interface RelayPidFile {
   host: string
   pid: number
   port: number

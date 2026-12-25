@@ -72,7 +72,7 @@ const defaultConfig: AppConfig = {
   claudeUpstreamApi: "auto",
 }
 
-export const isLogLevelName = (value: unknown): value is LogLevelName =>
+const isLogLevelName = (value: unknown): value is LogLevelName =>
   typeof value === "string"
   && logLevels.includes(value.toLowerCase() as LogLevelName)
 
@@ -787,7 +787,7 @@ export const readExistingAppConfig = async (): Promise<AppConfig | undefined> =>
   return resolveConfig(parseConfigYaml(snapshot.raw))
 }
 
-export interface SelectionDocument {
+interface SelectionDocument {
   config: AppConfig
   snapshot: FileSnapshot
 }

@@ -59,7 +59,7 @@ interface ResponsesWebSearchResponse extends Record<string, unknown> {
 
 type SearchProvenance = "completed_call" | "call_unreported" | "structured_only" | "text_only"
 
-export interface WebSearchResult {
+interface WebSearchResult {
   title: string
   url: string
 }
@@ -79,7 +79,7 @@ export interface WebSearchExecutionResult {
   skipped?: "max_uses_exceeded" | "invalid_input"
 }
 
-export interface ClaudeWebSearchToolCall {
+interface ClaudeWebSearchToolCall {
   query: string
   toolCall: ToolCall
   // The declared search tool the call runs, whose max_uses it counts against.
@@ -106,7 +106,7 @@ export const hasClaudeWebSearch = (payload: ClaudeMessagesPayload): boolean =>
 export const isClaudeWebSearchToolName = (name: string): boolean =>
   name === "web_search" || name === claudeCodeWebSearchToolName
 
-export interface WebSearchResolver {
+interface WebSearchResolver {
   // The declared search tool a call to this name runs, or undefined when the call is not a search.
   resolve(name: string): ClaudeTool | undefined
   isSearch(name: string): boolean
@@ -868,7 +868,7 @@ const createSkippedSearchExecution = (
 })
 
 // A search call: its query and the declared search tool it called, whose max_uses it counts against.
-export interface ClaudeWebSearchCall {
+interface ClaudeWebSearchCall {
   query: string
   tool: ClaudeTool
 }

@@ -221,11 +221,8 @@ not a byte quota.
 
 Retention counts **local calendar days including today**, so `3` keeps today,
 yesterday, and the day before. Eligibility is decided by the date in the
-filename, falling back to mtime for files that carry no stamp. The filename is
-preferred because mtime is rewritten by backups, `cp`, and editors touching a
-file, any of which would silently extend or shorten the window. Only the relay's
-dated/legacy log filenames are swept; service-manager stderr files and unrelated
-diagnostics are not owned by this cleanup.
+filename, not by mtime. Only the relay's own dated log files are swept;
+service-manager stderr files and unrelated diagnostics are left alone.
 
 Capture age comes from the enclosing local-date directory in both `captures/` and
 `failures/`. Cleanup runs at startup, on config reload and, throttled to hourly
@@ -239,16 +236,6 @@ removed. Thus some unsafe/unknown leftovers can outlive the window; inspect them
 rather than treating retention as a guarantee that every directory is gone.
 Graceful shutdown waits for capture/log writes after closing the server; a crash,
 SIGKILL or disk failure can still leave an incomplete capture.
-
-If you upgraded from before v0.2.3, an undated `copilot-relay.log` may still be
-present. It is the old single log file; it carries no filename date, so it ages
-out by mtime once the relay stops appending to it. Nothing writes to it any more
-and no manual cleanup is needed.
-
-Rotation is what makes retention work at all. Before it existed, every append
-refreshed the one log file's mtime, so it never aged past the cutoff and nothing
-was ever deleted; one observed install reached 9.3 GB with `logRetentionDays: 3`
-configured the whole time.
 
 ### One entry, one line
 

@@ -14,7 +14,7 @@ import { HTTPError } from "~/lib/error"
 import { sanitizeUserIdentifier } from "./chat-payload"
 import { normalizeResponsesToolSchema } from "./tool-schema"
 
-export interface ResponseStreamEventMessage {
+interface ResponseStreamEventMessage {
   data?: string
   event?: string
 }
