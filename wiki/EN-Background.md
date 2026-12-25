@@ -42,8 +42,9 @@ The relay runs as `copilot-relay`, not `node`, so you can find it among other No
 | Linux | `ps`, `top`, `htop` | |
 | Windows | **Details** in Task Manager and `tasklist`, as `copilot-relay.exe` | **Processes** in Task Manager shows Node's own description, "Node.js JavaScript Runtime" |
 
-For this the job runs Node through a link in `~/.copilot-relay/bin`. On Windows that can be a copy of
-Node, about 100 MB. `copilot-relay stop` removes it.
+For this the job runs Node through a link in `~/.copilot-relay/background`. On Windows that can be a copy of
+Node, about 100 MB; run `copilot-relay restart` after a Node upgrade there, or the job keeps the old
+Node. `copilot-relay stop` removes the link.
 
 ## Good to know
 

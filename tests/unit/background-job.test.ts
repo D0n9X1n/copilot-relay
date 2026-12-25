@@ -165,7 +165,7 @@ const fakeManager = (onLoad: () => void = () => {}) => {
 }
 
 const command = { node: process.execPath, entry: "/opt/a&b/100%$x/copilot-relay" }
-const program = (name = "copilot-relay") => path.join(home, ".copilot-relay", "bin", name)
+const program = (name = "copilot-relay") => path.join(home, ".copilot-relay", "background", name)
 const jobFiles = {
   darwin: path.join(home, "Library", "LaunchAgents", `${jobName}.plist`),
   linux: path.join(home, ".config", "systemd", "user", `${jobName}.service`),
@@ -458,7 +458,8 @@ test("a scheduled task that cannot be run is deleted, or Windows would start it 
   onPlatform(t, "win32")
   answer = (_file, args) => args.includes("/Run") ? { code: 1, stderr: "Access is denied." } : {}
   await assert.rejects(loadBackgroundJob(command), /Could not start the background job/)
-  assert.match(commands.at(-1)!, /schtasks\.exe \/Delete \/TN copilot-relay-background/)
+  assert.ok(commands.some((line) => line.startsWith("schtasks.exe /Delete /TN copilot-relay-background")), commands.join("\n"))
+  await assert.rejects(fs.stat(program("copilot-relay.exe")), { code: "ENOENT" })
 })
 
 test("a file of that name the user wrote is refused, not replaced or deleted", async (t) => {

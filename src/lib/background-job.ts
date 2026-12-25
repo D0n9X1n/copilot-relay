@@ -98,11 +98,13 @@ export const readJobCommand = (script = process.argv[1] ?? ""): JobCommand => {
 // The job runs Node under this name. Task Manager and the Login Items of macOS show a program's file
 // name, which would otherwise be node like that of any other Node program.
 const programPath = (): string =>
-  path.join(paths.appDir, "bin", process.platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
+  path.join(paths.appDir, "background", process.platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
 
-const removeProgram = (): Promise<void> =>
+const removeProgram = async (): Promise<void> => {
   // Windows keeps the file of a process that is just ending for a moment longer.
-  fs.rm(path.dirname(programPath()), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  await fs.rm(programPath(), { force: true, maxRetries: 10, retryDelay: 200 })
+  await fs.rmdir(path.dirname(programPath())).catch(() => {})
+}
 
 const linkProgram = async (node: string): Promise<void> => {
   const program = programPath()
@@ -368,8 +370,12 @@ export const loadBackgroundJob = async (command: JobCommand): Promise<void> => {
     await linkProgram(command.node)
     await load(text)
   } catch (error) {
-    if (target !== undefined && await read().catch(() => undefined) === undefined) {
-      await fs.rm(target, { force: true })
+    if (await read().catch(() => undefined) === undefined) {
+      if (target !== undefined) {
+        await fs.rm(target, { force: true })
+      }
+
+      await removeProgram().catch(() => {})
     }
 
     throw error
