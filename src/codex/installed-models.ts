@@ -55,10 +55,11 @@ export const findWindowsCodex = async (searchPath: string, files = diskLookup): 
       return { file: program, args: [] }
     }
 
-    const shim = await files.readText(path.win32.join(dir, "codex.cmd")).catch(() => "")
-    const script = shimScript.exec(shim)?.[1]
-    if (script) {
-      return { file: process.execPath, args: [path.win32.join(dir, script)] }
+    const shim = await files.readText(path.win32.join(dir, "codex.cmd")).catch(() => undefined)
+    if (shim !== undefined) {
+      // The first Codex is the one the user runs; a later one could have other models.
+      const script = shimScript.exec(shim)?.[1]
+      return script ? { file: process.execPath, args: [path.win32.join(dir, script)] } : undefined
     }
   }
 

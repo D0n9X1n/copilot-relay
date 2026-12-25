@@ -4,7 +4,7 @@ import { defineCommand } from "citty"
 import type { Agent, RequestInit } from "undici"
 
 import type { AppConfig } from "~/lib/app-config"
-import { findMissingJobPath, readBackgroundJob, type JobState } from "~/lib/background-job"
+import { findMissingProgram, readBackgroundJob, type JobState } from "~/lib/background-job"
 
 import { readSelectionDocument } from "~/lib/app-config"
 import { statusProbeMaxTokens, statusProbePrompt } from "~/claude/initiator"
@@ -674,8 +674,9 @@ export const collectStatus = async (options: {
   const setup = Object.fromEntries(await Promise.all(setupTargets.map(async (target) =>
     [target, await readSetupSelection(target, appConfig.models)] as const
   )))
-  const job = await readBackgroundJob()
-  const missing = job && await findMissingJobPath()
+  // A system that cannot be asked says nothing about the relay, which the probes below check.
+  const job = await readBackgroundJob().catch(() => undefined)
+  const missing = job && await findMissingProgram()
   const base = {
     ...(job && { background: { ...job, ...(missing !== undefined && { missing }) } }),
     // logLevel and thinkEffort are derived from the same appConfig as `config`,

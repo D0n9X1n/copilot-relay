@@ -43,6 +43,7 @@ const fixture = async (t: TestContext) => {
       childProcess.execFile = () => { throw new Error("UNEXPECTED_PROCESS"); };
       childProcess.execFile[promisify.custom] = async (file, args) => {
         console.error("FIXTURE_PROCESS", file, ...args);
+        if (file === "launchctl") throw Object.assign(new Error("no such job"), { code: 113 });
         return { stdout: "", stderr: "" };
       };
       process.kill = () => { throw new Error("UNEXPECTED_SIGNAL"); };

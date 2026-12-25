@@ -52,7 +52,12 @@ const runRelay = async (
     for (const name of ["execFile", "execFileSync", "spawn", "spawnSync", "exec", "execSync"]) {
       childProcess[name] = scan;
     }
-    childProcess.execFile[promisify.custom] = async () => scan();
+    childProcess.execFile[promisify.custom] = async (file, args) => {
+      // Restart first asks the system about a background job; there is none.
+      if (file === "launchctl") throw Object.assign(new Error("no job"), { code: 113 });
+      if (file === "systemctl" || args.join(" ").includes("Get-ScheduledTask")) return { stdout: "", stderr: "" };
+      return scan();
+    };
     process.kill = () => {
       console.log("UNEXPECTED_SIGNAL");
       throw new Error("UNEXPECTED_SIGNAL");
@@ -105,7 +110,8 @@ const withHome = async (config: string | undefined, run: (home: string) => Promi
     if (config !== undefined) {
       const configPath = path.join(home, ".copilot-relay", "config.yaml")
       await fs.mkdir(path.dirname(configPath), { recursive: true })
-      await fs.writeFile(configPath, config)
+      // A port no relay on this machine uses, since start first asks whether one answers there.
+      await fs.writeFile(configPath, `${config}port: 45001\n`)
     }
 
     await run(home)
@@ -212,7 +218,10 @@ const runFailedRestart = async (home: string, failStop: boolean): Promise<{ even
     for (const name of ["execFile", "execFileSync", "spawn", "spawnSync", "exec", "execSync"]) {
       childProcess[name] = scan;
     }
-    childProcess.execFile[promisify.custom] = async () => {
+    childProcess.execFile[promisify.custom] = async (file, args) => {
+      // Restart first asks the system about a background job; there is none.
+      if (file === "launchctl") throw Object.assign(new Error("no job"), { code: 113 });
+      if (file === "systemctl" || args.join(" ").includes("Get-ScheduledTask")) return { stdout: "", stderr: "" };
       events.push("stop-scan");
       ${failStop ? 'throw Object.assign(new Error("scan failed"), { code: "EPERM" });' : 'return { stdout: "", stderr: "" };'}
     };

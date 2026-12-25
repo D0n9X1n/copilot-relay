@@ -9,7 +9,6 @@ import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
 import { readProxyConfig } from "~/lib/config"
 import { applyYoungGeneration, reportYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
-import { readBackgroundJob } from "~/lib/background-job"
 import { clearRelayPidFile, writeRelayPidFile } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
@@ -25,6 +24,7 @@ import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
 import { startInBackground } from "./background"
+import { checkHealth } from "./status"
 
 /**
  * Narrows the server to one that can close connections directly.
@@ -224,6 +224,7 @@ export async function startRelay(
     await validateUpstream(config, appConfig.thinkEffort)
   } catch (error) {
     log.error("Startup preflight failed:", error)
+    await flushLogs()
     process.exit(1)
   }
 
@@ -344,15 +345,19 @@ export const start = defineCommand({
     }
 
     try {
-      await startRelay()
-    } catch (error) {
-      // A background job has no terminal, so the reason a start failed must be in the log.
-      const portTaken = (error as NodeJS.ErrnoException).code === "EADDRINUSE"
-      log.error("copilot-relay could not start:", portTaken ? "the port is already in use" : error)
-      if (portTaken && await readBackgroundJob()) {
-        log.error("The relay already runs in the background: copilot-relay status")
+      const { appConfig, youngGeneration } = await prepareStartup()
+      // Asked before anything contacts GitHub or Copilot, so a relay that already runs is named at once.
+      const baseUrl = getRelayBaseUrl(appConfig.host, appConfig.port)
+      if ((await checkHealth(baseUrl)).version !== undefined) {
+        log.error(`A relay already runs on ${baseUrl}. See copilot-relay status, or end it with copilot-relay stop`)
+        await flushLogs()
+        process.exit(1)
       }
 
+      await startRelay(appConfig, youngGeneration)
+    } catch (error) {
+      // A background job has no terminal, so the reason a start failed must be in the log.
+      log.error("copilot-relay could not start:", error)
       await flushLogs()
       process.exit(1)
     }

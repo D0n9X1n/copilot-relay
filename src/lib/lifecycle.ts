@@ -595,7 +595,8 @@ const getPortListenerPids = async (port: number): Promise<Array<number>> => {
         [
           "-NoProfile",
           "-Command",
-          `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique`,
+          // Without a listener the cmdlet reports an error, which is an answer and not a failure.
+          `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue -ErrorVariable failure | Select-Object -ExpandProperty OwningProcess -Unique; if ($failure -and $failure[0].CategoryInfo.Category -ne 'ObjectNotFound') { exit 1 } else { exit 0 }`,
         ],
         true,
       ),

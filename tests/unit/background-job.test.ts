@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import childProcess from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import { createServer, type Server } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
@@ -39,7 +39,7 @@ childProcess.execFile = Object.assign(() => {
 
 syncBuiltinESMExports()
 
-const { findMissingJobPath, findOtherJobs, jobName, loadBackgroundJob, readBackgroundJob, readJobCommand, unloadBackgroundJob } = await import("../../src/lib/background-job")
+const { findMissingProgram, findOtherJobs, jobName, loadBackgroundJob, readBackgroundJob, readJobCommand, unloadBackgroundJob } = await import("../../src/lib/background-job")
 const { startInBackground } = await import("../../src/background")
 const { flushLogs, log } = await import("../../src/lib/log")
 const { renderStatus } = await import("../../src/status")
@@ -111,18 +111,30 @@ const fakeManager = (onLoad: () => void = () => {}) => {
 
       case "launchctl bootout":
       case "systemctl disable":
-      case "schtasks.exe /End": {
+      case "schtasks.exe /Delete": {
         return unload()
       }
 
-      case "schtasks.exe /Delete": {
+      // Ending the task's process leaves the task, which would start it again within a minute.
+      case "schtasks.exe /End": {
+        job.running = false
         return {}
       }
 
-      case "launchctl list": {
+      case "launchctl print": {
+        assert.equal(args[1], `gui/501/${jobName}`)
         return list()
-          ? { stdout: `{\n\t"Label" = "${jobName}";\n\t"LastExitStatus" = ${job.exitStatus};\n${job.running ? "\t\"PID\" = 42;\n" : ""}};` }
+          ? { stdout: `gui/501/${jobName} = {\n${job.running ? "\tpid = 42\n" : ""}\tlast exit code = ${job.exitStatus || "(never exited)"}\n}` }
           : { code: 113 }
+      }
+
+      // The relay the job started, as stop and status identify one: pid 42 holds the port.
+      case "lsof -a": {
+        return { stdout: "p42\nfcwd\nn/" }
+      }
+
+      case "ps -p": {
+        return { stdout: args.at(-1) === "lstart=" ? "Thu Dec 24 12:00:00 2026" : "node /usr/local/bin/copilot-relay start" }
       }
 
       case "systemctl show": {
@@ -131,7 +143,7 @@ const fakeManager = (onLoad: () => void = () => {}) => {
       }
 
       case "powershell.exe -NoProfile": {
-        return { stdout: args.at(-1)!.startsWith("Get-ScheduledTask -TaskName") && list() ? `${job.running ? 4 : 3}\r\n` : "" }
+        return { stdout: args.at(-1)!.includes("TaskName -eq") && list() ? `${job.running ? 4 : 3}\r\n` : "" }
       }
 
       default: {
@@ -229,9 +241,10 @@ test("the scheduled task belongs to the user, has no time limit and never runs t
 
 test("the last run's ending is read from each system", async (t) => {
   for (const [platform, answered, expected] of [
-    ["darwin", { stdout: `"Label" = "${jobName}";\n"LastExitStatus" = 256;` }, { running: false, lastExit: "exit 1" }],
-    ["darwin", { stdout: `"Label" = "${jobName}";\n"LastExitStatus" = 9;\n"PID" = 4;` }, { running: true, lastExit: "signal 9" }],
-    ["darwin", { stdout: `"Label" = "${jobName}";\n"LastExitStatus" = 0;\n"PID" = 4;` }, { running: true }],
+    ["darwin", { stdout: "x = {\n\tstate = spawn scheduled\n\tlast exit code = 1\n}" }, { running: false, lastExit: "exit 1" }],
+    ["darwin", { stdout: "x = {\n\tpid = 4\n\tlast terminating signal = Killed: 9\n}" }, { running: true, lastExit: "signal 9" }],
+    ["darwin", { stdout: "x = {\n\tpid = 4\n\tlast exit code = (never exited)\n}" }, { running: true }],
+    ["darwin", { code: 113 }, undefined],
     ["linux", { stdout: "LoadState=loaded\nActiveState=activating\nUnitFileState=enabled\nExecMainCode=1\nExecMainStatus=1\n" }, { running: false, lastExit: "exit 1" }],
     ["linux", { stdout: "LoadState=loaded\nActiveState=activating\nUnitFileState=enabled\nExecMainCode=2\nExecMainStatus=9\n" }, { running: false, lastExit: "signal 9" }],
     ["linux", { code: 1, stderr: "Failed to connect to bus" }, undefined],
@@ -288,6 +301,10 @@ const captureLog = (t: TestContext): Array<string> => {
 
 const installed = (t: TestContext) => {
   const argv = process.argv
+  t.mock.method(process, "kill", (pid: number, signal: number) => {
+    assert.deepEqual([pid, signal], [42, 0], "only the fake relay's existence may be asked")
+    return true
+  })
   process.argv = [argv[0]!, "/usr/local/bin/copilot-relay"]
   t.after(() => {
     process.argv = argv
@@ -303,7 +320,9 @@ test("start --background waits for the relay, leaves a running one alone, and re
   await relayConfig(port)
   let relay: Server | undefined
   t.after(() => relay?.close())
+  const pidFile = path.join(home, ".copilot-relay", "copilot-relay.pid")
   const job = fakeManager(() => {
+    writeFileSync(pidFile, JSON.stringify({ host: "127.0.0.1", port, pid: 42, startedAt: "" }))
     relay = createServer((_request, response) => response.end("{\"ok\":true,\"version\":\"1.0.0\"}")).listen(port, "127.0.0.1")
   })
 
@@ -326,7 +345,7 @@ test("start --background waits for the relay, leaves a running one alone, and re
   commands = []
   await startInBackground()
   assert.match(lines.at(-1)!, /already runs in the background/)
-  assert.ok(commands.every((line) => line.startsWith("launchctl list")), commands.join("\n"))
+  assert.ok(commands.every((line) => line.startsWith("launchctl print")), commands.join("\n"))
   await unloadBackgroundJob(true)
 })
 
@@ -342,7 +361,7 @@ test("a relay that does not come up is removed again, with the reason", async (t
     setTimeout(async () => {
       await fs.appendFile(getLogPath(), `${new Date().toISOString()} error Startup preflight failed: no network\n`)
       job.running = false
-      job.exitStatus = 256
+      job.exitStatus = 1
     }, 700)
   })
 
@@ -351,6 +370,42 @@ test("a relay that does not come up is removed again, with the reason", async (t
   assert.equal(process.exitCode, 1)
   assert.equal(job.loaded, false)
   await assert.rejects(fs.stat(jobFiles.darwin), { code: "ENOENT" })
+})
+
+test("a file of that name the user wrote is refused, not replaced or deleted", async (t) => {
+  onPlatform(t, "linux")
+  fakeManager()
+  await fs.mkdir(path.dirname(jobFiles.linux), { recursive: true })
+  const own = path.join(home, "own.service")
+  await fs.writeFile(own, "[Service]\nExecStart=/my/relay\n")
+  // Creating a link needs a special right on Windows.
+  const link = os.platform() === "win32" ? [] : [() => fs.symlink(own, jobFiles.linux)]
+  for (const place of [() => fs.copyFile(own, jobFiles.linux), ...link]) {
+    await place()
+    await assert.rejects(loadBackgroundJob(command), /was not written by copilot-relay/)
+    await assert.rejects(unloadBackgroundJob(true), /was not written by copilot-relay/)
+    assert.equal(await fs.readFile(jobFiles.linux, "utf8"), "[Service]\nExecStart=/my/relay\n")
+    await fs.unlink(jobFiles.linux)
+  }
+
+  assert.ok(!commands.some((line) => /enable|disable/.test(line)), commands.join("\n"))
+})
+
+test("a system that cannot be asked is an error, not an absent job", async (t) => {
+  onPlatform(t, "win32")
+  answer = () => ({ code: 1, stderr: "Access is denied." })
+  await assert.rejects(readBackgroundJob(), /Could not ask the system.*Access is denied/)
+  await assert.rejects(unloadBackgroundJob(true), /Could not ask the system/)
+})
+
+test("a second start that loses the race leaves the winner's job", async (t) => {
+  onPlatform(t, "darwin")
+  const job = fakeManager()
+  await loadBackgroundJob(command)
+  await assert.rejects(loadBackgroundJob(command), /Input\/output error/)
+  assert.equal(job.loaded, true)
+  await fs.stat(jobFiles.darwin)
+  await unloadBackgroundJob(true)
 })
 
 test("a taken port is reported before any job is written", async (t) => {
@@ -369,18 +424,23 @@ test("a taken port is reported before any job is written", async (t) => {
   await assert.rejects(fs.stat(jobFiles.linux), { code: "ENOENT" })
 })
 
-test("status names a path the job needs and that is gone", async (t) => {
+test("status names a path the job needs and that is gone", { skip: process.platform === "win32" && "POSIX paths" }, async (t) => {
   onPlatform(t, "linux")
   installed(t)
   fakeManager()
-  await loadBackgroundJob({ node: process.execPath, entry: "/gone/bin/copilot-relay" })
-  if (path.sep === "/") {
-    assert.equal(await findMissingJobPath(), "/gone/bin/copilot-relay")
-  }
+  // Characters each format escapes are read back as the real path.
+  const kept = path.join(home, "a&b 100%$x \\q")
+  await fs.writeFile(kept, "")
+  for (const platform of ["darwin", "linux"] as const) {
+    Object.defineProperty(process, "platform", { configurable: true, value: platform })
+    await loadBackgroundJob({ node: kept, entry: "/gone/a&b/copilot-relay" })
+    assert.equal(await findMissingProgram(), "/gone/a&b/copilot-relay", platform)
+    await unloadBackgroundJob(true)
 
-  await loadBackgroundJob(readJobCommand()).catch(() => {})
-  assert.equal(await findMissingJobPath(), undefined)
-  await unloadBackgroundJob(true)
+    await loadBackgroundJob({ node: kept, entry: kept })
+    assert.equal(await findMissingProgram(), undefined, platform)
+    await unloadBackgroundJob(true)
+  }
 })
 
 test("status shows the login job only when there is one", () => {
