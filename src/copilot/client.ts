@@ -1,24 +1,32 @@
 // Low-level GitHub Copilot HTTP client: adds required headers, retries transient failures,
 // refreshes a rejected token once, and logs timing.
 import { randomUUID } from "node:crypto"
-import { setTimeout as delay } from "node:timers/promises"
+import timers from "node:timers/promises"
 
 import type { ProxyConfig } from "~/lib/config"
-import { HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
+import { connectionFailureDelivery } from "~/lib/connection-failure"
+import { CopilotUnreachableError, HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
 import { log, registerLogSecret } from "~/lib/log"
-import { getRequestTrace, markDiscardedResponse, recordedFetch, recordedRefresh } from "~/lib/request-trace"
+import { getReplayRequestId, getRequestTrace, markDiscardedResponse, recordedFetch, recordedRefresh } from "~/lib/request-trace"
 import { fetchUpstream } from "~/lib/upstream-dispatcher"
 
 const copilotVersion = "0.26.7"
 const editorPluginVersion = `copilot-chat/${copilotVersion}`
 const userAgent = `GitHubCopilotChat/${copilotVersion}`
 const apiVersion = "2025-04-01"
-const maxFetchAttempts = 2
+// Copilot may have received a request in full and still not answered it, and it bills what it
+// received. So a request it may have received is sent at most twice.
+const maxDeliverableSends = 2
+// A request that never arrived whole can be sent again safely, up to this many failed sends in all.
+// The one resend after a token refresh comes on top: Copilot refused that request without running it.
+const maxSends = 5
 export const copilotRequestTimeoutMs = 180_000
 // Connection resets to Copilot come in bursts: a send less than a second after one failed about
 // a third of the time, and one two seconds later about as often as any other send. So a request
 // whose connection failed waits this long before it is sent again.
 export const connectionResetRetryDelayMs = 2_000
+// The wait doubles after each further failed connection, up to this.
+const maxRetryDelayMs = 8_000
 
 export interface CopilotProviderContext {
   baseUrl: string
@@ -112,39 +120,6 @@ export const isRetryableFetchError = (error: unknown): boolean =>
     && "cause" in error
     && getErrorCode(error.cause) === "ERR_HTTP2_INVALID_SESSION"
   )
-
-// Socket errors that mean a connection to Copilot broke or could not be opened. undici's fetch
-// rejects with a TypeError whose cause carries one of these codes. A local error, such as a
-// blocked port, carries no code and is not a connection failure.
-const connectionFailureCodes = new Set([
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EPIPE",
-  "ETIMEDOUT",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_SOCKET",
-  // A TLS record that failed its integrity check, reported by Copilot or seen locally. The
-  // network path damaged the bytes; like a reset, the next send right after often fails too.
-  "ERR_SSL_TLS_ALERT_BAD_RECORD_MAC",
-  "ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC",
-])
-
-const isConnectionFailure = (error: unknown): boolean => {
-  let current: unknown = error
-  // The code can sit one or two causes deep, for example under a proxy's own error.
-  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
-    const code = getErrorCode(current)
-    if (code !== undefined && connectionFailureCodes.has(code)) {
-      return true
-    }
-
-    current = "cause" in current ? current.cause : undefined
-  }
-
-  return false
-}
 
 export const toCopilotAbortHTTPError = (
   error: unknown,
@@ -412,12 +387,14 @@ export const fetchCopilot = async (
 
   const timeoutMs = options.timeoutMs ?? copilotRequestTimeoutMs
   const signal = createCopilotRequestSignal(options.signal)
-  let lastError: unknown
-  let transientRetries = 0
+  let deliverableSends = 0
+  let undeliveredSends = 0
+  const failedSends = () => deliverableSends + undeliveredSends
   let authRecoveryUsed = false
 
-  // One attempt beyond the transient-retry allowance leaves room for a single token refresh.
-  for (let attempt = 1; attempt <= maxFetchAttempts + 1; attempt++) {
+  // Ends by returning a response or throwing: every failed send counts against a limit below, and
+  // the token is refreshed at most once.
+  for (let attempt = 1; ; attempt++) {
     const upstreamRequestId = randomUUID()
     // A refresh is keyed to what this attempt sent, so a token another request
     // already replaced is not refreshed twice.
@@ -473,23 +450,29 @@ export const fetchCopilot = async (
         options.requestId,
         `upstream failed method=${init.method ?? "GET"} path=${path} attempt=${attempt} upstream_request_id=${upstreamRequestId}`,
       )
-      lastError = error
-      if (transientRetries >= maxFetchAttempts - 1) {
+      const delivery = connectionFailureDelivery(error)
+      if (delivery === "undelivered") {
+        undeliveredSends++
+      } else {
+        deliverableSends++
+      }
+
+      if (deliverableSends >= maxDeliverableSends || failedSends() >= maxSends) {
         log.error(
           `${formatRequestId(options.requestId)}Copilot ${path} request failed after ${attempt} attempts upstream_request_id=${upstreamRequestId}`,
           error,
         )
-        throw error
+        throw delivery === undefined ? error : new CopilotUnreachableError(attempt, error)
       }
 
-      transientRetries++
       log.error(
-        `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${transientRetries}/${maxFetchAttempts}) upstream_request_id=${upstreamRequestId}`,
+        `${formatRequestId(options.requestId)}Copilot ${path} request failed; retrying (${delivery === "undelivered" ? `${failedSends()}/${maxSends}` : `${deliverableSends}/${maxDeliverableSends}`}) upstream_request_id=${upstreamRequestId}`,
         error,
       )
-      if (isConnectionFailure(error)) {
+      // A replay has no network to wait for.
+      if (delivery !== undefined && getReplayRequestId() === undefined) {
         try {
-          await delay(connectionResetRetryDelayMs, undefined, { signal })
+          await timers.setTimeout(Math.min(connectionResetRetryDelayMs * 2 ** (failedSends() - 1), maxRetryDelayMs), undefined, { signal })
         } catch (waitError) {
           throw toCopilotAbortHTTPError(waitError, signal, timeoutMs) ?? waitError
         }
@@ -522,15 +505,17 @@ export const fetchCopilot = async (
       throw new Error("Copilot token recovery failed; request not replayed.")
     }
 
-    if (!shouldRetryResponse(response) || transientRetries >= maxFetchAttempts - 1) {
+    if (!shouldRetryResponse(response)) {
       return response
     }
 
-    transientRetries++
-    log.error(`${formatRequestId(options.requestId)}Copilot ${path} returned ${response.status}; retrying (${transientRetries}/${maxFetchAttempts}) upstream_request_id=${upstreamRequestId}`)
+    deliverableSends++
+    if (deliverableSends >= maxDeliverableSends || failedSends() >= maxSends) {
+      return response
+    }
+
+    log.error(`${formatRequestId(options.requestId)}Copilot ${path} returned ${response.status}; retrying (${deliverableSends}/${maxDeliverableSends}) upstream_request_id=${upstreamRequestId}`)
     markDiscardedResponse(response)
     await response.body?.cancel()
   }
-
-  throw lastError
 }

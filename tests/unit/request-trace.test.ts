@@ -1304,3 +1304,28 @@ test("a refused Responses pass reports no counts, because that protocol is not c
     `error request_id=${trace.requestId} request refused path=/v1/messages upstream_path=/responses upstream_request_id=responses-refused incomplete_reason=content_filter refusal_category=unreported`,
   ])
 })
+
+test("a capture records whether Copilot can have received a request whose connection failed", async () => {
+  const trace = await failureTrace()
+  const directory = trace.captureDirectory!
+  const failures = [
+    new TypeError("fetch failed", { cause: Object.assign(new Error("connect 10.0.0.1"), { code: "ECONNREFUSED", syscall: "connect" }) }),
+    new TypeError("fetch failed", { cause: Object.assign(new Error("read"), { code: "ECONNRESET", syscall: "read" }) }),
+    new TypeError("fetch failed"),
+  ]
+  await withRequestTrace(trace, async () => {
+    for (const error of failures) {
+      await assert.rejects(recordedFetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture" }, async () => {
+        throw error
+      }))
+    }
+  })
+
+  trace.handlerSettled()
+  await trace.captureResponse(Response.json({}, { status: 502 })).text()
+  await trace.finished
+  const text = await fs.readFile(path.join(directory, "meta.json"), "utf8")
+  const manifest = JSON.parse(text) as { exchanges: Array<{ delivery?: string }> }
+  assert.deepEqual(manifest.exchanges.map((exchange) => exchange.delivery), ["undelivered", "unknown", undefined])
+  assert.doesNotMatch(text, /10\.0\.0\.1/)
+})
