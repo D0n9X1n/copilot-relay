@@ -2880,6 +2880,65 @@ for (const [model, stream] of [["claude-opus-4.8", false], ["claude-opus-4.8", t
   })
 }
 
+for (const stream of [false, true]) {
+  test(`a translated search call without a query goes back to the client (stream=${stream})`, async () => {
+    const paths: Array<string> = []
+    const server = createHttpServer(async (request, response) => {
+      const body = await readJsonBody(request) as Record<string, any>
+      paths.push(request.url ?? "/")
+      const calls = [
+        { index: 0, id: "call_search", type: "function", function: { name: "WebSearch", arguments: "{}" } },
+        { index: 1, id: "call_client", type: "function", function: { name: "Read", arguments: "{\"file_path\":\"/fixture\"}" } },
+      ]
+      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+      const reply = { id: "c", created: 1, model: body.model, usage }
+      if (body.stream) {
+        response.setHeader("content-type", "text/event-stream")
+        response.end([
+          { ...reply, object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", tool_calls: calls }, finish_reason: null }] },
+          { ...reply, object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+        ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n")
+        return
+      }
+
+      response.setHeader("content-type", "application/json")
+      response.end(JSON.stringify({ ...reply, choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: calls }, finish_reason: "tool_calls" }] }))
+    })
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve)
+    })
+    const address = server.address()
+    assert.ok(address && typeof address === "object")
+
+    try {
+      const response = await createTestProxy(`http://127.0.0.1:${address.port}`).fetch(new Request("http://localhost/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-opus-4.8",
+          stream,
+          max_tokens: 64,
+          tools: [{ name: "WebSearch", input_schema: { type: "object" } }, { name: "Read", input_schema: { type: "object" } }],
+          messages: [{ role: "user", content: "search the web for docs" }],
+        }),
+      }))
+      const text = await response.text()
+
+      assert.equal(response.status, 200)
+      assert.match(text, /"id":"call_search"/)
+      assert.match(text, /"id":"call_client"/)
+      assert.match(text, /"stop_reason":"tool_use"/)
+      assert.doesNotMatch(text, /server_tool_use"|web_search_tool_result/)
+      // No search request: the only upstream call is the model's own.
+      assert.deepEqual(paths, ["/chat/completions"])
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve())
+      })
+    }
+  })
+}
+
 test("a streamed call to a client tool named web_search is forwarded before the stream ends", async () => {
   let release: () => void = () => {}
   const held = new Promise<void>((resolve) => {

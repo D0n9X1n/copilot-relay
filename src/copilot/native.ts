@@ -13,9 +13,11 @@ import { getClaudeTurnEffort } from "~/claude/utils"
 import {
   createClaudeWebSearchResponse,
   createWebSearchResolver,
+  readSearchQuery,
   hasClaudeWebSearch,
   isClaudeWebSearchTool,
   isClaudeWebSearchToolName,
+  logSearchWithoutQuery,
   runClaudeWebSearches,
 } from "~/claude/web-search"
 import type { ProxyConfig } from "~/lib/config"
@@ -663,11 +665,18 @@ export async function handleNativeMessages(
   // The relay runs a search only when the call names one and gives a query. A call without a query
   // goes to the client like any other tool call, as on the translated routes: the client reports the
   // bad input, and the model can correct it.
-  const isRunnableSearch = (block: NativeBlock): boolean =>
-    block.type === "tool_use"
-    && searchResolver.isSearch(block.name ?? "")
-    && typeof block.input?.query === "string"
-    && block.input.query.trim() !== ""
+  const isRunnableSearch = (block: NativeBlock): boolean => {
+    if (block.type !== "tool_use" || !searchResolver.isSearch(block.name ?? "")) {
+      return false
+    }
+
+    const runnable = readSearchQuery(block.input) !== undefined
+    if (!runnable) {
+      logSearchWithoutQuery(options.requestId, block.name!)
+    }
+
+    return runnable
+  }
 
   const searches = canSearch && message.stop_reason === "tool_use" ? message.content.filter(isRunnableSearch) : []
   if (searches.length === 0) {
