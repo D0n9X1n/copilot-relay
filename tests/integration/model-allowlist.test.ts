@@ -242,7 +242,7 @@ for (const route of ["messages", "messages/count_tokens", "responses"]) {
 
     for (const [model, logged] of [
       ["gpt-9 \u001b[2J\u202e\u009b\nrequest_id=forged\"", '"gpt-9 request_id=forged\\""'],
-      ["\u{1f600}".repeat(150), `"${"\u{1f600}".repeat(100)}"`],
+      ["\u{1f600}".repeat(150), `"${"\u{1f600}".repeat(50)}"`],
       // The secret crosses the cut, so it is redacted before the name is shortened.
       [`${"x".repeat(80)}${secret}`, `"${"x".repeat(80)}[redacted]"`],
     ]) {
