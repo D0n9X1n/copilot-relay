@@ -54,15 +54,34 @@ test("npm is asked at most once a day, and the saved answer is compared with the
   assert.equal(registry.asked, 2)
 })
 
-test("a failed check is silent, keeps the last answer and is not repeated for an hour", async () => {
-  const registry = answerWith(new Error("offline"), { version: "1.1.0" }, new Error("offline"))
+test("a failed check is silent, keeps the last answer and also waits a day", async () => {
+  const registry = answerWith({ version: "1.1.0" }, new Error("offline"))
+  const day = 24 * 60 * minute
+  await findNewerVersion(enabled, "1.0.0", start)
 
+  assert.equal(await findNewerVersion(enabled, "1.0.0", start + day), "1.1.0")
+  assert.equal(await findNewerVersion(enabled, "1.0.0", start + 2 * day - minute), "1.1.0")
+  assert.equal(registry.asked, 2)
+})
+
+test("a cache file that is a link is neither read nor written through, and npm is not asked", async (t) => {
+  answerWith()
+  const target = path.join(paths.appDir, "config.yaml")
+  try {
+    await fs.symlink(target, statePath)
+  } catch {
+    t.skip("this system does not let the test create a link")
+    return
+  }
+
+  // Before and after the link's target exists.
   assert.equal(await findNewerVersion(enabled, "1.0.0", start), undefined)
-  assert.equal(await findNewerVersion(enabled, "1.0.0", start + 59 * minute), undefined)
-  assert.equal(registry.asked, 1)
-  assert.equal(await findNewerVersion(enabled, "1.0.0", start + 60 * minute), "1.1.0")
-  assert.equal(await findNewerVersion(enabled, "1.0.0", start + 26 * 60 * minute), "1.1.0")
-  assert.equal(registry.asked, 3)
+  await assert.rejects(fs.stat(target), { code: "ENOENT" })
+  const original = JSON.stringify({ checkedAt: start, latest: "1.1.0" })
+  await fs.writeFile(target, original)
+  assert.equal(await findNewerVersion(enabled, "1.0.0", start), undefined)
+  assert.equal(await fs.readFile(target, "utf8"), original)
+  assert.ok((await fs.lstat(statePath)).isSymbolicLink())
 })
 
 test("a clock that moved back does not hold the next check off for longer than a day", async () => {
@@ -117,7 +136,7 @@ test("only a strict version string is accepted, from npm and from the saved file
   }
 
   answerWith(new Error("offline"))
-  await fs.writeFile(statePath, JSON.stringify({ nextCheckAt: start + minute, latest: "9.0.0\u001b[2K" }))
+  await fs.writeFile(statePath, JSON.stringify({ checkedAt: start, latest: "9.0.0\u001b[2K" }))
   assert.equal(await findNewerVersion(enabled, "1.0.0", start), undefined)
 
   await fs.writeFile(statePath, "{broken")
@@ -168,6 +187,20 @@ test("the request is a plain GET that says nothing about this install, and a sil
   const waited = performance.now() - began
   assert.ok(waited > 1_500 && waited < 10_000, `${waited}ms`)
   assert.equal(npmRegistry.gaveUp(), true)
+})
+
+test("the time limit covers the cache file as well as the request", async (t) => {
+  answerWith()
+  t.mock.method(fs, "realpath", () => new Promise(() => {}))
+  // AbortSignal.timeout does not keep the process alive by itself.
+  const alive = setInterval(() => {}, 1_000)
+  t.after(() => clearInterval(alive))
+
+  const outcome = await Promise.race([
+    findNewerVersion(enabled, "1.0.0", start),
+    new Promise((resolve) => setTimeout(() => resolve("still waiting"), 8_000).unref()),
+  ])
+  assert.equal(outcome, undefined)
 })
 
 test("the check goes through upstreamProxy", async (t) => {

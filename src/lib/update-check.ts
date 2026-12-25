@@ -3,16 +3,15 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import type { AppConfig } from "~/lib/app-config"
-import { readFileSnapshot, writeFileSnapshot } from "~/lib/atomic-file"
+import { readFileSnapshot, writeFileSnapshot, type FileSnapshot } from "~/lib/atomic-file"
 import { paths } from "~/lib/paths"
 import { loadUndici } from "~/lib/undici"
 import { buildUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { appVersion } from "~/lib/version"
 
 const timeLimitMs = 2_000
-const hourMs = 60 * 60 * 1000
-const dayMs = 24 * hourMs
-const statePath = path.join(paths.appDir, "update-check.json")
+const dayMs = 24 * 60 * 60 * 1000
+const cachePath = path.join(paths.appDir, "update-check.json")
 
 // Everything npm or the saved file says is untrusted, so only this short form of a SemVer version is
 // ever read from it. It holds no character a terminal acts on.
@@ -22,12 +21,11 @@ let gaveUp = false
 
 /** How the check reaches npm. An object, so a test can replace it. */
 export const npmRegistry = {
-  /** True when a request was cut off at the time limit. */
+  /** True when a check was cut off at the time limit. */
   gaveUp: (): boolean => gaveUp,
-  fetchLatest: async (upstreamProxy: string | undefined): Promise<unknown> => {
+  fetchLatest: async (upstreamProxy: string | undefined, signal: AbortSignal): Promise<unknown> => {
     // Its own dispatcher rather than fetchUpstream's, which logs a hint when a request fails.
     const dispatcher = buildUpstreamDispatcher(upstreamProxy)
-    const signal = AbortSignal.timeout(timeLimitMs)
     try {
       const response = await loadUndici().fetch("https://registry.npmjs.org/copilot-relay/latest", {
         dispatcher,
@@ -38,7 +36,6 @@ export const npmRegistry = {
       })
       return response.ok ? await response.json() : undefined
     } finally {
-      gaveUp ||= signal.aborted
       void dispatcher.destroy()
     }
   },
@@ -82,49 +79,53 @@ const isNewer = (latest: string, installed: string): boolean => {
   return (orders.find((order) => order !== 0) ?? 0) > 0
 }
 
-interface UpdateState {
-  nextCheckAt?: number
-  latest?: string
+// A link in place of the file would have its target overwritten, such as config.yaml, so only the
+// file itself is used. realpath fails before the first start, when there is no directory to save in.
+const openCache = async (): Promise<FileSnapshot> => {
+  const snapshot = await readFileSnapshot(cachePath)
+  if (snapshot.resolvedPath !== path.join(await fs.realpath(paths.appDir), path.basename(cachePath))) {
+    throw new Error("The update check's cache is a link")
+  }
+
+  return snapshot
 }
 
-const readState = async (): Promise<UpdateState> => {
-  const { raw } = await readFileSnapshot(statePath)
+const readCache = async (): Promise<{ checkedAt: number; latest?: string }> => {
+  const { raw } = await openCache()
   try {
     const saved = JSON.parse(raw ?? "{}")
-    return { nextCheckAt: Number(saved.nextCheckAt) || 0, latest: asVersion(saved.latest) }
+    return { checkedAt: Number(saved.checkedAt) || 0, latest: asVersion(saved.latest) }
   } catch {
-    return {}
+    return { checkedAt: 0 }
   }
 }
 
-const saveState = async (state: UpdateState): Promise<void> =>
-  writeFileSnapshot(await readFileSnapshot(statePath), JSON.stringify(state) + "\n", { ownerOnly: true })
+const saveCache = async (checkedAt: number, latest: string | undefined): Promise<void> =>
+  writeFileSnapshot(await openCache(), JSON.stringify({ checkedAt, latest }) + "\n", { ownerOnly: true })
 
-const readLatest = async (upstreamProxy: string | undefined, now: number): Promise<string | undefined> => {
-  const { nextCheckAt = 0, latest } = await readState()
-  // A time more than a day away was saved before the clock moved back.
-  if (nextCheckAt > now && nextCheckAt <= now + dayMs) {
+const readLatest = async (upstreamProxy: string | undefined, now: number, signal: AbortSignal): Promise<string | undefined> => {
+  const { checkedAt, latest } = await readCache()
+  // A time in the future was saved before the clock moved back.
+  if (checkedAt <= now && now - checkedAt < dayMs) {
     return latest
   }
 
-  // Only an existing directory is written to, so `status` before the first start creates nothing.
-  await fs.access(paths.appDir)
-  // Saved before the request: a check that fails or is interrupted waits an hour, and one whose time
-  // cannot be saved is not made at all.
-  await saveState({ nextCheckAt: now + hourMs, latest })
-  const answer = await npmRegistry.fetchLatest(upstreamProxy).catch(() => undefined)
+  // Saved before the request, so a failed attempt also waits a day, and one that cannot be saved is
+  // not made.
+  await saveCache(now, latest)
+  const answer = await npmRegistry.fetchLatest(upstreamProxy, signal).catch(() => undefined)
   const answered = asVersion((answer as { version?: unknown } | null | undefined)?.version)
   if (answered === undefined) {
     return latest
   }
 
-  await saveState({ nextCheckAt: now + dayMs, latest: answered }).catch(() => undefined)
+  await saveCache(now, answered)
   return answered
 }
 
 /**
- * The version npm offers when it is newer than the installed one. Never rejects: a check that cannot
- * be made says nothing.
+ * The version npm offers when it is newer than the installed one. Never rejects and never takes
+ * longer than the time limit: a check that cannot be made says nothing.
  */
 export const findNewerVersion = async (
   { updateCheck, upstreamProxy }: Pick<AppConfig, "updateCheck" | "upstreamProxy">,
@@ -135,6 +136,11 @@ export const findNewerVersion = async (
     return undefined
   }
 
-  const latest = await readLatest(upstreamProxy, now).catch(() => undefined)
+  const signal = AbortSignal.timeout(timeLimitMs)
+  const latest = await Promise.race([
+    readLatest(upstreamProxy, now, signal).catch(() => undefined),
+    new Promise<undefined>((resolve) => signal.addEventListener("abort", () => resolve(undefined))),
+  ])
+  gaveUp ||= signal.aborted
   return latest !== undefined && isNewer(latest, installed) ? latest : undefined
 }

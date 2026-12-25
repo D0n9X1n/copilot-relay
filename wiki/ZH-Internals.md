@@ -665,9 +665,10 @@ dispatcher。设置 `NODE_USE_ENV_PROXY=1` 时，Node 自己的 `fetch` 连发�
 健康的 relay 报告为不可用。
 
 `status` 的更新检查是 `src/lib/update-check.ts` 的 `findNewerVersion`。它用
-`buildUpstreamDispatcher` 构建自己的 dispatcher，请求结束后销毁。它在查询之前就保存下次检查的
-时间，所以失败或被打断的检查要等一小时；这个时间无法保存时就不查询。它只从结果中读取格式严格的
-版本字符串。Node 无法取消正在建立的连接或域名查询，因此两秒限制切断它们时，`status` 会在输出写完
+`buildUpstreamDispatcher` 构建自己的 dispatcher，请求结束后销毁。它在查询之前就保存这次尝试的
+时间，所以失败的检查同样要等一天；这个时间无法保存时就不查询。它从不通过链接读写
+`update-check.json`，只从结果中读取格式严格的版本字符串。两秒限制同时涵盖这个文件和请求。Node
+无法取消正在建立的连接或域名查询，因此这个限制切断检查时，`status` 会在输出写完
 后结束自己的进程。
 
 两者都通过 `src/lib/undici.ts` 的 `loadUndici` 在首次调用时加载 undici，而不是在导入

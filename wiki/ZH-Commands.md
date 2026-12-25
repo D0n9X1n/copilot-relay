@@ -176,7 +176,7 @@ Config
     on restart; the rest hot-reload.
 ```
 
-`recent` 一行统计最近一小时发往 `/v1/messages` 和 `/v1/responses` 的请求。数据来自本地日志，因此不需要另外发送请求。返回 HTTP 200 之后中断的流计为失败；客户端自己结束的请求不计为失败。这一行写明最常见的原因：
+`recent` 一行统计最近一小时发往 `/v1/messages` 和 `/v1/responses` 的请求。数据来自本地日志，因此不需要另外发送请求。返回 HTTP 200 之后中断的流计为失败；客户端自己结束的请求不计为失败。没有报错就停止的 Codex 流也不计入，因为日志不把它记录为失败。这一行写明最常见的原因：
 
 | 原因 | `--json` 键 | 含义 |
 | --- | --- | --- |
@@ -194,7 +194,7 @@ npm 上有更新的版本时，会显示 `update` 一行，写明版本和安装
   ! update    1.1.0 is available: npm install -g copilot-relay@latest
 ```
 
-`status` 经 `upstreamProxy` 向 `registry.npmjs.org` 查询最新的 `copilot-relay`，每天最多一次。这是一个普通的 `GET`，不含版本、账号或机器数据。它最多用两秒；失败时不显示任何内容，一小时内不再重试。结果保存在 `~/.copilot-relay/update-check.json`；该目录还不存在时不查询。只有已安装的版本是预发布版本时，才会提示预发布版本。只有这一行会显示时，`status --json` 才有 `update` 及其中的 `version`。这项检查从不改变退出码，也不会自动更新任何东西。中继进程从不联系 npm。在 `config.yaml` 中设置 `updateCheck: false` 可关闭这项检查。
+`status` 经 `upstreamProxy` 向 `registry.npmjs.org` 查询最新的 `copilot-relay`，每天最多一次。这是一个普通的 `GET`，不含版本、账号或机器数据。整个检查最多用两秒；失败时不显示任何内容，同样要等一天才再查询。结果保存在 `~/.copilot-relay/update-check.json`；该目录还不存在时不查询。只有已安装的版本是预发布版本时，才会提示预发布版本。只有这一行会显示时，`status --json` 才有 `update` 及其中的 `version`。这项检查从不改变退出码，也不会自动更新任何东西。中继进程从不联系 npm。在 `config.yaml` 中设置 `updateCheck: false` 可关闭这项检查。
 
 每次运行 `status` 都会检查你在 setup 中选过的客户端的设置文件，其他客户端单独列出。“自 setup 后已更改”表示文件与**该客户端**上次经核验的设置有所不同，哪怕只改了一个空格。例如，只为 Codex app 运行 setup，也可能刷新它与 Codex CLI 共用的模型目录，因此 CLI 会显示文件已更改。这不代表有人手动编辑了文件，也不代表客户端已损坏。对于需要导入或手动操作的桌面应用，已准备好文件或操作说明不代表应用已经采用设置；请重新打开应用，检查模型列表。
 

@@ -794,10 +794,11 @@ refuses, `status` would report a healthy relay as unusable.
 
 The update check `status` makes, `findNewerVersion` in `src/lib/update-check.ts`,
 builds a dispatcher of its own with `buildUpstreamDispatcher` and destroys it after
-the request. It saves the time of the next check before it asks, so a check that fails
-or is interrupted waits an hour, and one whose time cannot be saved is not made. It
-reads only a strict version string from the answer. Node cannot cancel a connection
-attempt or a name lookup, so when the two-second limit cut one off, `status` ends its
+the request. It saves the time of the attempt before it asks, so a check that fails
+also waits a day, and one whose time cannot be saved is not made. It never reads or
+writes `update-check.json` through a link. It takes only a strict version string from
+the answer. The two-second limit covers the file as well as the request. Node cannot cancel a connection
+attempt or a name lookup, so when the limit cut the check off, `status` ends its
 process once the output is written.
 
 Both load undici through `loadUndici` in `src/lib/undici.ts`, on the first call
