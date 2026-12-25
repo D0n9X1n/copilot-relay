@@ -2,6 +2,7 @@
 // with --by, tokens and estimated cost from the relay's own local records.
 import { defineCommand } from "citty"
 
+import { readExistingAppConfig } from "~/lib/app-config"
 import { CacheUsageError } from "~/lib/cache-report"
 import { colorEnabled, terminalText } from "~/lib/terminal"
 import { CopilotUsageError, loadCopilotUsage, renderCopilotUsage } from "~/lib/usage"
@@ -10,6 +11,15 @@ import { UsageTotalsError } from "~/lib/usage-totals"
 
 // stdout, never the logger: neither report writes a file, the log included.
 const printUsageReport = async (options: UsageReportOptions, json: boolean): Promise<void> => {
+  if (options.view === "day") {
+    try {
+      options.dailyBudgetUsd = (await readExistingAppConfig())?.dailyBudgetUsd
+    } catch {
+      // Config diagnostics can contain user input. The totals are still worth showing.
+      console.error("Warning: daily budget unavailable; could not read config.yaml.")
+    }
+  }
+
   const rows = await buildUsageRows(options)
   console.log(json ? JSON.stringify(rows, null, 2) : renderUsageReport(rows, options, colorEnabled()).join("\n"))
 }
@@ -21,11 +31,11 @@ export const usage = defineCommand({
   },
   args: {
     by: {
-      description: "Show tokens and estimated cost by model or day, from local records. Contacts nothing.",
+      description: "Show tokens and estimated cost by model, day or session, from local records. Contacts nothing.",
       type: "string",
     },
     since: {
-      description: "With --by, the start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the last 30 days.",
+      description: "With --by, the start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the last 30 days, or every retained log by session.",
       type: "string",
     },
     json: {

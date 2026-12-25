@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { createHash } from "node:crypto"
 import fs, { type FileHandle } from "node:fs/promises"
 import type { Stats } from "node:fs"
 import path from "node:path"
@@ -615,11 +616,20 @@ export class RequestTrace {
   private finishedSettling = false
   private failure?: RequestDiagnostic["failure"]
   private requestShape?: Record<string, number | string>
+  private session?: string
   private clientObserver?: OutcomeObserver
   private readonly exchangeObservers = new WeakMap<CapturedExchange, OutcomeObserver>()
 
   recordFailure(failure: NonNullable<RequestDiagnostic["failure"]>): void {
     this.failure = failure
+  }
+
+  // The client's own session identifier, whatever its shape. Only a short one-way hash of it is kept,
+  // for the completion entries that `usage --by session` reads; it is never sent anywhere.
+  recordSession(id: unknown): void {
+    if (typeof id === "string" && id !== "") {
+      this.session = createHash("sha256").update(id).digest("hex").slice(0, 8)
+    }
   }
 
   // The route's counts and labels for the request's history. Only whole numbers and plain
@@ -1062,7 +1072,8 @@ export class RequestTrace {
 
   // The daily totals count what the entry itself says, read by the parser the reports use, so a
   // report from the totals and one from the logs agree on what a call is and what it cost.
-  private logCompletion(entry: string): void {
+  private logCompletion(outcome: string): void {
+    const entry = this.session === undefined ? outcome : `${outcome} session=${this.session}`
     const call = parseCompletionLine(`${new Date().toISOString()} info ${entry}`)
     const costUsd = call && estimateCostUsd(call, this.priceOf(call.model))
     log.info(costUsd === undefined ? entry : `${entry} estimated_cost_usd=${costUsd.toFixed(9)}`)

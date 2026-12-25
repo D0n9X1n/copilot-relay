@@ -160,6 +160,8 @@ responsesRoutes.post("/responses", async (c) => {
   try {
     const payload = parseCodexPayload(await c.req.text())
     stream = payload.stream === true
+    // Codex names its session in a header, shared by its subagents, and its thread in the cache key.
+    trace?.recordSession(c.req.header("session-id") ?? payload.prompt_cache_key)
 
     const route = await resolveCodexModel(config, payload.model, signal)
     const capabilities = getCachedCopilotModel(config, route.model)

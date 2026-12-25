@@ -34,6 +34,7 @@ const completeValues: Record<keyof AppConfig, string> = {
   webSearchBackend: "search-fixture",
   models: "\n  - gpt-fixture\n  - opus-fixture",
   claudeUpstreamApi: "chat-completions",
+  dailyBudgetUsd: "12.50",
 }
 
 const completeDocument = (

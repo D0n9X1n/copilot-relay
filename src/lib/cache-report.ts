@@ -58,6 +58,8 @@ export interface CompletionRecord {
   outputTokens?: number
   /** The relay's estimate when the call ended; absent when the model had no known price. */
   costUsd?: number
+  /** A short one-way hash of the client's session; absent when the client named none. */
+  session?: string
 }
 
 /**
@@ -143,6 +145,7 @@ export const defaultGoal = 95
 const timestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const fieldPattern = /^([A-Za-z0-9_]+)=(\S+)$/
 const countPattern = /^\d+$/
+const sessionPattern = /^[0-9a-f]{8}$/
 const costPattern = /^\d+\.\d+$/
 const countFields = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
 
@@ -223,6 +226,7 @@ export const parseCompletionLine = (line: string): CompletionRecord | undefined 
     return undefined
   }
 
+  const session = fields.get("session")
   const route = fields.get("path")
   const inputTokens = countField(fields, "input_tokens")
   const cacheReadTokens = countField(fields, "cache_read_input_tokens")
@@ -253,6 +257,7 @@ export const parseCompletionLine = (line: string): CompletionRecord | undefined 
     ...(cacheWriteTokens !== undefined && { cacheWriteTokens }),
     ...(outputTokens !== undefined && { outputTokens }),
     ...(cost !== undefined && { costUsd: Number(cost) }),
+    ...(session !== undefined && sessionPattern.test(session) && { session }),
   }
 }
 
@@ -373,7 +378,8 @@ const earliestTime = -8_640_000_000_000_000
 const lookbackStart = (since: Date | undefined): Date | undefined =>
   since === undefined ? undefined : new Date(Math.max(since.getTime() - warmGapMs, earliestTime))
 
-async function* readCompletionRecords(readFrom: Date | undefined): AsyncGenerator<CompletionRecord> {
+/** Every completion entry in the retained logs from `readFrom` on, or all of them, oldest file first. */
+export async function* readCompletionRecords(readFrom: Date | undefined): AsyncGenerator<CompletionRecord> {
   const files = (await listLogFiles(readFrom)).sort()
 
   for (const filePath of files) {
@@ -997,7 +1003,7 @@ const viewTitles: Record<CacheView, string> = {
   daily: "Prompt-cache hit rate by day",
 }
 
-const formatLocalTime = (date: Date): string =>
+export const formatLocalTime = (date: Date): string =>
   `${formatLogDate(date)} ${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
 
 // The window in local time, and the model filter, which is the user's own text echoed back. In a

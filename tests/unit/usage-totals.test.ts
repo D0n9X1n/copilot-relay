@@ -13,7 +13,7 @@ const home = await fs.mkdtemp(path.join(os.tmpdir(), "relay-usage-totals-"))
 Object.assign(process.env, testHomeEnv(home))
 process.env.CONSOLA_LEVEL = "0"
 
-const { countCall, estimateCostUsd, flushUsageTotals, readUsageTotals, recordUsage, startUsageTotals, stopUsageTotals } =
+const { countCall, estimateCostUsd, flushUsageTotals, readUsageTotals, recordUsage, setDailyBudget, startUsageTotals, stopUsageTotals } =
   await import("../../src/lib/usage-totals")
 const { flushLogs } = await import("../../src/lib/log")
 const { paths } = await import("../../src/lib/paths")
@@ -29,6 +29,7 @@ test.beforeEach(async () => {
 
 test.afterEach(async () => {
   await stopUsageTotals()
+  setDailyBudget(undefined)
   await flushLogs()
   await fs.rm(paths.appDir, { recursive: true, force: true })
 })
@@ -177,4 +178,50 @@ test("the file holds counts, models and routes and nothing else", async () => {
     version: 1,
     totals: [{ day: "2026-10-03", model: "claude-opus-5.5", route: "/v1/messages", ...countCall(call()) }],
   })
+})
+
+const budgetEntries = async (): Promise<Array<string>> => {
+  await flushLogs()
+  return (await readLogs()).split("\n").filter((line) => line.includes("dailyBudgetUsd"))
+}
+
+test("the first call past the daily budget logs one error, and later calls and a restart log none", async () => {
+  setDailyBudget(0.5)
+  startUsageTotals(never)
+  recordUsage(call())
+  recordUsage(call())
+  await flushUsageTotals()
+  assert.deepEqual(await budgetEntries(), [], "spending exactly the budget does not pass it")
+
+  recordUsage(call())
+  await flushUsageTotals()
+  const entries = await budgetEntries()
+  assert.equal(entries.length, 1)
+  assert.match(entries[0], / error Estimated cost for 2026-10-03 is \$0\.75, above dailyBudgetUsd \(\$0\.5\)\. Requests continue\.$/)
+
+  recordUsage(call())
+  await stopUsageTotals()
+  startUsageTotals(never)
+  recordUsage(call())
+  await flushUsageTotals()
+  assert.equal((await budgetEntries()).length, 1)
+
+  recordUsage(call({ timestamp: new Date(2026, 9, 4, 12, 0), costUsd: 1 }))
+  await flushUsageTotals()
+  assert.equal((await budgetEntries()).length, 2, "each day has its own budget")
+})
+
+test("a budget set below what the day already cost is reported at the next call, once", async () => {
+  startUsageTotals(never)
+  recordUsage(call())
+  await flushUsageTotals()
+
+  setDailyBudget(0.1)
+  for (let calls = 0; calls < 2; calls += 1) {
+    recordUsage(call())
+    await flushUsageTotals()
+    setDailyBudget(0.1)
+  }
+
+  assert.equal((await budgetEntries()).length, 1)
 })

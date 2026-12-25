@@ -146,6 +146,8 @@ let flushTimer: ReturnType<typeof setInterval> | undefined
 let waiting = new Map<string, UsageTotal>()
 let flushChain: Promise<void> = Promise.resolve()
 let failureReported = false
+let dailyBudgetUsd: number | undefined
+let budgetChanged = false
 
 /** Adds one finished call. It does nothing in a process that is not the running relay. */
 export const recordUsage = (call: CompletionRecord): void => {
@@ -155,6 +157,35 @@ export const recordUsage = (call: CompletionRecord): void => {
 
   const total = { day: formatLogDate(call.timestamp), model: call.model, route: call.route, ...countCall(call) }
   waiting = mergeTotals([...waiting.values(), total])
+}
+
+/** The daily budget from config.yaml, at start and after a reload. */
+export const setDailyBudget = (usd: number | undefined): void => {
+  if (usd !== dailyBudgetUsd) {
+    dailyBudgetUsd = usd
+    // A budget set while the relay runs can already be passed; one read at start was judged before.
+    budgetChanged = flushTimer !== undefined
+  }
+}
+
+const costOn = (day: string, totals: Iterable<UsageTotal>): number =>
+  [...totals].filter((total) => total.day === day).reduce((sum, total) => roundUsd(sum + (total.estimatedCostUsd ?? 0)), 0)
+
+// Judged from the file before and after a write, so a restart does not repeat the warning.
+const warnAboveBudget = (before: Array<UsageTotal>, after: Map<string, UsageTotal>, batch: Map<string, UsageTotal>): void => {
+  const budget = dailyBudgetUsd
+  if (budget === undefined) {
+    return
+  }
+
+  for (const day of new Set([...batch.values()].map((total) => total.day))) {
+    const cost = costOn(day, after.values())
+    if (cost > budget && (budgetChanged || costOn(day, before) <= budget)) {
+      log.error(`Estimated cost for ${day} is $${cost.toFixed(2)}, above dailyBudgetUsd ($${budget}). Requests continue.`)
+    }
+  }
+
+  budgetChanged = false
 }
 
 const writeWaiting = async (): Promise<void> => {
@@ -168,9 +199,11 @@ const writeWaiting = async (): Promise<void> => {
   try {
     // shortcut: the whole file is rewritten each time; split it by year if it ever outgrows a few MB.
     const snapshot = await readFileSnapshot(paths.usagePath)
-    const totals = mergeTotals([...parseTotals(snapshot.raw), ...batch.values()])
+    const recorded = parseTotals(snapshot.raw)
+    const totals = mergeTotals([...recorded, ...batch.values()])
     await writeFileSnapshot(snapshot, `${JSON.stringify({ version: 1, totals: [...totals.values()] })}\n`, { ownerOnly: true })
     failureReported = false
+    warnAboveBudget(recorded, totals, batch)
   } catch (error) {
     waiting = mergeTotals([...batch.values(), ...waiting.values()])
 

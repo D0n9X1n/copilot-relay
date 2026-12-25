@@ -59,7 +59,7 @@ interface ProbeResult {
  * Derived from AppConfig rather than restated, so a new config key cannot be
  * added without this type following it automatically. Deliberate differences:
  *
- * `webSearchBackend` and `upstreamProxy` are null rather than undefined when
+ * `webSearchBackend`, `upstreamProxy` and `dailyBudgetUsd` are null rather than undefined when
  * unset. JSON.stringify drops undefined properties, so leaving them optional
  * would make `status --json` omit those keys on a default install but emit
  * them on a customized one; anything parsing that deserves a stable key set.
@@ -75,7 +75,8 @@ interface ProbeResult {
  * `upstreamProxy` is the display form too: a proxy URL can carry a user name
  * and password, so only its origin is shown.
  */
-export type StatusConfig = Omit<AppConfig, "upstreamProxy" | "webSearchBackend"> & {
+export type StatusConfig = Omit<AppConfig, "dailyBudgetUsd" | "upstreamProxy" | "webSearchBackend"> & {
+  dailyBudgetUsd: number | null
   upstreamProxy: string | null
   webSearchBackend: string | null
 }
@@ -87,6 +88,7 @@ export const toStatusConfig = (config: AppConfig): StatusConfig => ({
   upstreamProxy: config.upstreamProxy === undefined ? null : formatUpstreamProxyForDisplay(config.upstreamProxy),
   webSearchBackend: config.webSearchBackend ?? null,
   claudeUpstreamApi: config.claudeUpstreamApi ?? "auto",
+  dailyBudgetUsd: config.dailyBudgetUsd ?? null,
 })
 
 export interface RelayStatus {
@@ -214,6 +216,7 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   models: 11,
   claudeUpstreamApi: 12,
   captureFailures: 13,
+  dailyBudgetUsd: 14,
 }
 
 const configRowKeys = (
@@ -226,6 +229,7 @@ const unsetConfigText: Partial<Record<keyof StatusConfig, string>> = {
   apiKey: "(unset — clients need no key)",
   upstreamProxy: "(unset — connects directly)",
   webSearchBackend: "(unset — first eligible selected Responses model)",
+  dailyBudgetUsd: "(unset — no daily budget)",
 }
 
 /**

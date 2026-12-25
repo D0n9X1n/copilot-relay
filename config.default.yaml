@@ -83,6 +83,11 @@ webSearchBackend:
 # else the translated route the catalog advertises. Alternatives: messages, chat-completions.
 claudeUpstreamApi: auto
 
+# Log a warning when a local day's estimated cost in USD passes this amount, such
+# as 25 or 7.50. Empty sets no budget. The cost is an estimate, so requests are
+# never blocked. See copilot-relay usage --by day.
+dailyBudgetUsd:
+
 # Ordered upstream Copilot model IDs. The first is the default.
 models:
   - gpt-6.2-astra

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import { createServer as createHttpServer } from "node:http"
 import os from "node:os"
@@ -44,6 +45,7 @@ const replies: Record<string, unknown> = {
   },
 }
 
+const sent: Array<{ headers: string; body: Record<string, unknown> }> = []
 const upstream = createHttpServer(async (request, response) => {
   let body = ""
   for await (const chunk of request) {
@@ -51,6 +53,7 @@ const upstream = createHttpServer(async (request, response) => {
   }
 
   const { model } = JSON.parse(body) as { model: string }
+  sent.push({ headers: JSON.stringify(request.headers), body: JSON.parse(body) as Record<string, unknown> })
   response.setHeader("content-type", "application/json")
   response.end(JSON.stringify({ ...replies[request.url ?? ""] as object, model }))
 })
@@ -90,10 +93,10 @@ const app = createServer({
   },
 })
 
-const post = async (route: string, body: unknown): Promise<void> => {
+const post = async (route: string, body: unknown, headers: Record<string, string> = {}): Promise<void> => {
   const response = await app.fetch(new Request(`http://localhost${route}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   }))
   const text = await response.text()
@@ -204,4 +207,69 @@ test("a flag the report cannot use and an unreadable totals file exit 1 with one
   const damaged = await run("usage", "--by", "day")
   assert.equal(damaged.code, 1)
   assert.match(damaged.stderr, /^~.*usage\.json is not a usage totals file this version can read\.\n$/)
+})
+
+test("sessions are logged as a short hash, add up to the day, and change nothing sent to Copilot", async () => {
+  await fs.rm(paths.usagePath, { force: true })
+  await fs.rm(paths.logsDir, { recursive: true, force: true })
+  sent.splice(0)
+  startUsageTotals()
+
+  // Claude Code sends JSON holding a session_id, an older client one plain string, Codex a header
+  // and a cache key, and other clients nothing.
+  const claudeUser = JSON.stringify({ device_id: "PRIVATE_DEVICE", account_uuid: "PRIVATE_ACCOUNT", session_id: "PRIVATE_SESSION_A" })
+  const otherDevice = JSON.stringify({ device_id: "PRIVATE_OTHER", session_id: "PRIVATE_SESSION_A" })
+  await post("/v1/messages", { ...claudeTurn("claude-native"), metadata: { user_id: claudeUser } })
+  await post("/v1/messages", { ...claudeTurn("claude-chat"), metadata: { user_id: otherDevice } })
+  await post("/v1/messages", { ...claudeTurn("claude-native"), metadata: { user_id: "PRIVATE_PLAIN_USER" } })
+  await post("/v1/responses", { ...codexTurn("gpt-codex"), prompt_cache_key: "PRIVATE_CACHE_KEY" })
+  await post("/v1/responses", { ...codexTurn("gpt-codex"), prompt_cache_key: "PRIVATE_THREAD" }, { "session-id": "PRIVATE_CODEX_SESSION" })
+  await post("/v1/messages", claudeTurn("claude-native"))
+  await flushCaptures()
+  await stopUsageTotals()
+  await flushLogs()
+
+  const hash = (id: string): string => createHash("sha256").update(id).digest("hex").slice(0, 8)
+  const known = ["PRIVATE_SESSION_A", "PRIVATE_PLAIN_USER", "PRIVATE_CACHE_KEY", "PRIVATE_CODEX_SESSION"].map(hash)
+  const logs = await readLogs()
+  assert.deepEqual(
+    logs.split("\n").flatMap((line) => parseCompletionLine(line) ?? []).map((call) => call.session),
+    [known[0], known[0], known[1], known[2], known[3], undefined],
+  )
+
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const since = new Date(today.getTime() - 24 * 60 * 60 * 1000).toISOString()
+  const text = await run("usage", "--by", "session")
+  const sessions = await run("usage", "--by", "session", "--since", since, "--json")
+  const days = await run("usage", "--by", "day", "--since", since, "--json")
+  assert.equal(text.code, 0, text.stderr)
+  assert.doesNotMatch(logs + await fs.readFile(paths.usagePath, "utf8") + text.stdout + sessions.stdout, /PRIVATE_/)
+
+  type Row = { session?: string; requests: number; estimatedCostUsd: number }
+  const sessionRows = JSON.parse(sessions.stdout) as Array<Row>
+  const sum = (rows: Array<Row>) => [
+    rows.reduce((total, row) => total + row.requests, 0),
+    rows.reduce((total, row) => total + row.estimatedCostUsd, 0).toFixed(9),
+  ]
+  assert.deepEqual(new Set(sessionRows.map((row) => row.session)), new Set([...known, "unknown"]))
+  assert.deepEqual(sum(sessionRows), sum(JSON.parse(days.stdout) as Array<Row>))
+  assert.equal(sum(sessionRows)[0], 6)
+
+  assert.deepEqual(sent[0].body.metadata, { user_id: claudeUser })
+  assert.equal(sent[3].body.prompt_cache_key, "PRIVATE_CACHE_KEY")
+  assert.ok(sent.every((request) => known.every((value) => !request.headers.includes(value) && !JSON.stringify(request.body).includes(value))))
+})
+
+test("by day reads the budget from config.yaml, and warns when it cannot", async () => {
+  await fs.writeFile(paths.configPath, "dailyBudgetUsd: 0.001\n")
+  const marked = await run("usage", "--by", "day")
+  assert.equal(marked.code, 0, marked.stderr)
+  assert.match(marked.stdout, /! <\$0\.01$/m)
+
+  await fs.writeFile(paths.configPath, "dailyBudgetUsd: PRIVATE_VALUE\n")
+  const unreadable = await run("usage", "--by", "day")
+  assert.equal(unreadable.code, 0)
+  assert.equal(unreadable.stderr, "Warning: daily budget unavailable; could not read config.yaml.\n")
+  assert.doesNotMatch(unreadable.stdout, /!/)
 })

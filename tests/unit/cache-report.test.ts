@@ -127,6 +127,12 @@ test("reads the cost an entry carries, zero included, and skips an entry whose c
   assert.equal(parseCompletionLine(`${messagesLine} estimated_cost_usd=-1`), undefined)
 })
 
+test("reads a session hash and nothing else that stands in its place", () => {
+  assert.equal(parseCompletionLine(`${messagesLine} session=0a1b2c3d`)?.session, "0a1b2c3d")
+  assert.equal(parseCompletionLine(`${messagesLine} session=user@example.com`)?.session, undefined)
+  assert.equal(parseCompletionLine(messagesLine)?.session, undefined)
+})
+
 test("attributes a completion to its exact wire model even with a different or absent echo", () => {
   for (const echo of ["model=claude-opus-5-5 ", ""]) {
     const line = messagesLine.replace("model=claude-opus-5-5", `${echo}wire_model=claude-opus-5.5`)
