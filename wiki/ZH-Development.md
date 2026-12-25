@@ -37,7 +37,7 @@ Copilot 或 GitHub。如何重定向主目录、如何读取日志等测试规�
 ## 支持的运行时与 CI
 
 `package.json` 要求 Node `>=22`。`.github/workflows/ci.yml` 在 **`ubuntu-latest`、`macos-latest` 和
-`windows-latest`** 上分别运行 **Node 22 和 26**。六条腿都必须通过：安装、typecheck、单元测试、
+`windows-latest`** 上分别运行 **Node 26**。三条腿都必须通过：安装、typecheck、单元测试、
 集成测试、build。
 
 ## 流程：milestone → issue → PR → release
@@ -121,7 +121,7 @@ git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← 不可回
 | `provenance` | 拒绝不在 `main` 上，或自身没有绿色 `main` CI 运行的提交 |
 | `validate` | 拒绝被移动的 tag，以及与两个 package 文件的版本不一致的 tag |
 | `candidates` | 只安装和构建一次，打出 npm 与 GitHub Packages 两个 tarball 及 `SHA256SUMS`。两者只有包名不同 |
-| `test` | 在六条腿上运行完整的源码检查，再对两个 tarball 运行 `scripts/package-smoke.mjs` |
+| `test` | 在三条腿上运行完整的源码检查，再对两个 tarball 运行 `scripts/package-smoke.mjs` |
 | `publish-npm`、`publish-github` | 原样发布测试过的字节，禁用脚本 |
 | `github-release` | 用 npm tarball 和 `SHA256SUMS` 创建或更新 GitHub Release。它没有发布说明，只有 wiki 链接 |
 

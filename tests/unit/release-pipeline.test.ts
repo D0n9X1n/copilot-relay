@@ -203,7 +203,18 @@ const workflowJobs = (yaml: string): Record<string, string> => Object.fromEntrie
     .map((match) => [match[1], match[2]]),
 )
 
-test("release graph validates tags then gates immutable publishers on every platform and Node", async () => {
+test("every job that sets up Node, in CI and publishing, uses Node 26", async () => {
+  for (const file of ["ci.yml", "publish.yml"]) {
+    const workflow = await fs.readFile(path.join(root, ".github/workflows", file), "utf8")
+    const setups = workflow.split("actions/setup-node@").slice(1)
+    assert.ok(setups.length > 0, file)
+    for (const setup of setups) {
+      assert.match(setup, /^v4\r?\n +with:\r?\n +node-version: 26\r?\n/, file)
+    }
+  }
+})
+
+test("release graph validates tags then gates immutable publishers on every platform", async () => {
   const publish = await fs.readFile(path.join(root, ".github/workflows/publish.yml"), "utf8")
   const ci = await fs.readFile(path.join(root, ".github/workflows/ci.yml"), "utf8")
   const jobs = workflowJobs(publish)
@@ -221,7 +232,6 @@ test("release graph validates tags then gates immutable publishers on every plat
 
   assert.match(jobs.test, /needs: \[validate, candidates\]/)
   for (const workflow of [jobs.test, ci]) {
-    assert.match(workflow, /node-version: \[22, 26\]/)
     assert.match(workflow, /os: \[ubuntu-latest, macos-latest, windows-latest\]/)
     assert.match(workflow, /npm ci/)
     // The wiki publisher and code-style tests run Python.

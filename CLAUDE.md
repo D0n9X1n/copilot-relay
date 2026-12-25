@@ -44,7 +44,7 @@ git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of 
 
 Then verify it actually shipped — `npm view copilot-relay version` and `gh release view vX.Y.Z` — and close the milestone.
 
-CI runs Node 22 and 26 on `ubuntu-latest`, `macos-latest`, **and `windows-latest`**. All six legs must be green. Use `npm ci`; keep `package.json` and `package-lock.json` versions synchronized.
+CI runs Node 26 on `ubuntu-latest`, `macos-latest`, **and `windows-latest`**. All three legs must be green. Use `npm ci`; keep `package.json` and `package-lock.json` versions synchronized.
 
 ## Milestones
 

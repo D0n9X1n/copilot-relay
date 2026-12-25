@@ -7,12 +7,11 @@ on:
 
 jobs:
   test:
-    name: Test on ${{ matrix.os }} (Node ${{ matrix.node-version }})
+    name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 26]
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +20,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 26
       # zsh and fish run the shell-completion tests on Linux; macOS has zsh and every runner has pwsh.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh fish

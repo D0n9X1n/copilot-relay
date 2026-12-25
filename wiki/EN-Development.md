@@ -39,8 +39,8 @@ redirect the home folder and read logs, are in [Internals](EN-Internals.md).
 
 ## Supported runtimes and CI
 
-`package.json` requires Node `>=22`. `.github/workflows/ci.yml` runs **Node 22 and 26** on
-**`ubuntu-latest`, `macos-latest` and `windows-latest`**. All six legs must pass: install,
+`package.json` requires Node `>=22`. `.github/workflows/ci.yml` runs **Node 26** on
+**`ubuntu-latest`, `macos-latest` and `windows-latest`**. All three legs must pass: install,
 typecheck, unit tests, integration tests, build.
 
 ## Workflow: milestone → issue → PR → release
@@ -134,7 +134,7 @@ Afterwards, check that every publish job passed, then run `npm view copilot-rela
 | `provenance` | Refuses a commit that is not on `main` or has no green `main` CI run of its own |
 | `validate` | Refuses a tag that moved, or that does not match the version in both package files |
 | `candidates` | Installs and builds once, then packs the npm and GitHub Packages tarballs with `SHA256SUMS`. They differ only in the package name |
-| `test` | On all six legs: the full source checks, then `scripts/package-smoke.mjs` on both tarballs |
+| `test` | On all three legs: the full source checks, then `scripts/package-smoke.mjs` on both tarballs |
 | `publish-npm`, `publish-github` | Publish exactly the tested bytes, with scripts disabled |
 | `github-release` | Creates or updates the GitHub Release with the npm tarball and `SHA256SUMS`. It has no notes, only a link to the wiki |
 
