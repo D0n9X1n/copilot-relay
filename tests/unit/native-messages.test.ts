@@ -11,7 +11,7 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
-const { createNativeMessages, shouldUseNativeMessages, handleNativeMessages } = await import("../../src/copilot/native")
+const { createNativeMessages, shouldUseNativeMessages, handleNativeMessages, streamNativeMessages } = await import("../../src/copilot/native")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs } = await import("../../src/lib/log")
 type ProxyConfig = import("../../src/lib/config").ProxyConfig
@@ -1286,4 +1286,60 @@ test("native search history still rejects a result that is missing or out of ord
       (error: Error) => /bridge (search history|decision boundary)/.test(error.message),
     )
   }
+})
+
+const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+test("a stream of native events pings every 30 seconds while a tool call is held", { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const held = [
+    { type: "message_start", message: { ...message([]), stop_reason: null } },
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_long", name: "write", input: {} } },
+  ]
+  // The reply stays open after the tool call starts.
+  const body = new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(new TextEncoder().encode(held.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""))),
+  })
+  const events = await withRecordedTransport({
+    fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    refresh: async () => {},
+  }, () => streamNativeMessages(
+    config,
+    { model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Write" }] },
+    { requestId: "native-ping", client: "codex" },
+  ))
+  assert.equal((await events.next()).value?.type, "message_start")
+
+  for (let quiet = 0; quiet < 2; quiet++) {
+    const next = events.next()
+    await settled()
+    t.mock.timers.tick(30_000)
+    assert.equal((await next).value?.type, "ping")
+  }
+
+  await events.return(undefined)
+})
+
+test("a reader that leaves a stream of native events gets no follow-up request sent for it", { timeout: 10_000 }, async () => {
+  const paths: string[] = []
+  await withRecordedTransport({
+    fetch: async (request) => {
+      paths.push(request.path)
+      return request.path === "/responses"
+        ? Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "https://example.com/a" }] }] })
+        : Response.json(message([{ type: "tool_use", id: "toolu_left", name: "web_search", input: { query: "relay" } }], "tool_use"))
+    },
+    refresh: async () => {},
+  }, async () => {
+    const events = await streamNativeMessages(config, {
+      model: "claude-opus-5.5", max_tokens: 32, messages: [{ role: "user", content: "Search" }],
+      tools: [{ type: "web_search_20250305", name: "web_search" }],
+    } as never, { requestId: "native-left", client: "codex" })
+    assert.equal((await events.next()).value?.type, "message_start")
+    await events.return(undefined)
+    for (let turn = 0; turn < 20; turn++) {
+      await settled()
+    }
+  })
+  assert.equal(paths.filter((sent) => sent === "/v1/messages").length, 1)
 })

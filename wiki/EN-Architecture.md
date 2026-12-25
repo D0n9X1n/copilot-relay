@@ -359,9 +359,9 @@ headers are excluded. Body bytes bypass log rendering and redaction: prompts,
 tool payloads and upstream echoes can themselves contain secrets. **Never share
 captures wholesale.** Cancellation, queue overload or write failure cannot become
 a silently complete capture. UUID lookup searches both roots and rejects duplicate
-IDs. Offline replay checks only Messages/count-tokens with the current handler,
-not live upstream availability; Responses/unknown paths are inspection-only
-(`MALFORMED` in replay). Limits, exit codes and handling are in
+IDs. Offline replay checks Messages, count-tokens and Responses with the current
+handler, not live upstream availability; other paths are inspection-only
+(`UNSUPPORTED` in replay). Limits, exit codes and handling are in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
 ## Testing strategy

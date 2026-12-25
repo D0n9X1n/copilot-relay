@@ -757,22 +757,34 @@ handler。Codex 一读到 `response.completed` 就关闭流，比 Copilot 结束
 规定合并，不需要改动的帧逐字节原样传递。
 
 **Claude 模型。** `toClaudeRequest` 和 `toCodexEvents`（`src/codex/messages.ts`）把发给
-`claude-*` 模型的 Codex 请求翻译成原生 Messages 请求，经 `createNativeMessages` 发送，再把
+`claude-*` 模型的 Codex 请求翻译成原生 Messages 请求，经 `streamNativeMessages` 发送，再把
 Claude 的流翻译回 Responses 事件。`instructions` 和开头的 developer 消息成为 `system`；之后的
 developer 消息在原位置成为用户文本，从而保持历史顺序和缓存前缀。函数和 namespace 工具保留
 schema，名称由 `CodexToolNames` 转成 Claude 可接受的形式并映射回去；`custom` 工具
-（`apply_patch`）只有一个字符串 `input`，语法写在描述中；托管工具被丢弃。reasoning 项的
+（`apply_patch`）只有一个字符串 `input`，语法写在描述中；`web_search` 以外的托管工具被丢弃。reasoning 项的
 `encrypted_content` 以中继前缀携带带签名的 Claude 思考块（`decodeThinking`），所以下一轮
 Claude 会原样收到它；其他模型的 reasoning 被丢弃。effort 限制到 Claude 的等级内，以 adaptive
 thinking 发送。缓存断点放在系统提示、最后一个工具、对话末尾以及它之前的用户轮次：共四个，即
 Claude 的上限。返回时，usage 把 Claude 的缓存读取和写入计入 `input_tokens`。Codex 在调用项
 完成时立即执行它，所以从第一个工具调用起，后续块按原顺序保留到 Claude 停止：以 `tool_use`
-停止时连同调用一起发出，否则不带调用发出。保留期间每 30 秒发送一次 `response.in_progress`，
-避免 Codex 300 秒的 SSE 空闲超时结束这一轮。
+停止时连同调用一起发出，否则不带调用发出。保留调用或执行搜索期间，
+`streamNativeMessages` 每安静 30 秒产生一个 `ping`，它变成 `response.in_progress` 事件，避免 Codex
+300 秒的 SSE 空闲超时结束这一轮。
 `max_tokens` 和 `refusal` 变成 `response.incomplete`；中断的流，或停止时仍有未关闭块的流，变成
 `response.failed`。`json_schema` 类型的 `text.format`（`--output-schema`）作为系统指令发送，
 因为 Copilot 的 Messages 端点不接受 schema。反方向上，`prepareCodexPayload` 会从 GPT 请求中
-移除中继写入的 Claude 思考（`isRelayThinking`，`src/codex/thinking.ts`）。
+移除中继写入的 Claude 思考和搜索项（`isRelayThinking`、`isRelaySearchItem`，`src/codex/thinking.ts`）。
+
+**Codex 中的 Claude 网页搜索。** `toClaudeRequest` 把托管的 `web_search` 变成 `web_search_20250305`
+工具，所以 `handleNativeMessages` 像对 Claude Code 一样执行搜索（见“原生 WebSearch 历史”）。
+`streamNativeMessages` 把事件交给 `toCodexEvents`，后者为每个结果返回一个 `web_search_call`。Codex
+0.164 重放该项时不带来源，并且对非 OpenAI 的 provider 会清除 reasoning 以外各项的
+`encrypted_content`。所以一次回复的全部搜索块还会放在一个 reasoning 项里（`encodeSearches`），
+`normalizeNativeHistory` 从中还原出相同的 Claude 轮次。因此下一个请求以后续请求的消息开头。
+`client: "codex"` 在 `handleNativeMessages` 中改变四点：没有查询词的调用成为带 `invalid_input` 的失败
+搜索；即使所有搜索都失败，Claude 也会得到后续请求；拿到结果后的再次搜索交给客户端，而不是让请求失败；
+usage 是最后一次请求的用量，因为 Codex 按报告的输入 token 决定压缩。每次请求自己的 token 仍记录在中继
+日志中。
 
 **Codex 配置。** 仅显式配置客户端时才调用 `planCodexSetup`（`src/codex/setup.ts`）。`buildCodexCatalog`（`src/codex/catalog.ts`）按选择顺序把目录显示名与上游 ID 写入 `~/.copilot-relay/codex-models.json`，排除没有经目录确认的兼容路由的模型。已安装的 Codex 自带的模型保留
 Codex 自己的条目；其他模型使用 `generatedEntry`，并带上中继自己的指令，因为 Codex 0.164 会拒绝含有
@@ -892,7 +904,7 @@ Claude WebSearch 由中继托管执行：中继通过 Copilot `/responses` 加
 声明的搜索名，仍按以前的方式用第一个已声明的搜索工具执行。流式判断、调用提取、翻译路由的最终
 回答以及原生路由的各项检查都使用同一个 resolver。
 
-没有查询词的搜索调用不会执行。所有路由都把它作为普通的 `tool_use` 交回客户端，与该回合的其他
+没有查询词的搜索调用不会执行。所有 Claude Code 路由都把它作为普通的 `tool_use` 交回客户端，与该回合的其他
 调用放在一起，由客户端报告输入有误，模型再自行更正。
 
 在原生路由上，只有 `tools[]` 中声明的搜索工具才会启动搜索。system 消息内联定义的客户端工具
@@ -901,7 +913,7 @@ Claude WebSearch 由中继托管执行：中继通过 Copilot `/responses` 加
 回复中，所以把客户端工具交回、没有最终回答的回合仍保留来源；原生路由把来源保存在它还原的结果
 block 中。每个调用有自己的标记，结果 block 按调用顺序跟在决策
 之后，`normalizeNativeHistory` 把所有标记还原到同一个 `tool_result` 回合。拿到结果后再次请求
-搜索会直接失败，不循环。
+搜索会直接失败，不循环；Codex 除外。
 决策前 text/thinking 可以流出，工具 block 则暂存，直到 relay 判断是否需要执行服务端搜索。
 
 发往上游的续接保留决策中的签名 block 及原始 provider 工具 ID/名称。对客户端，仅把
@@ -1395,8 +1407,8 @@ Responses 的失败/取消或非 token 上限导致的未完成也算失败。�
 `src/replay.ts` 的 `replayCapture` 在 `captures/` 和 `failures/` 的日期目录中查找
 UUID，跨根目录或日期的重复 ID 因歧义被拒绝；仍支持显式目录。进程内调用
 `createServer(config).fetch` 前会校验元数据/schema、固定正文文件名、chunk 总长、路径
-与大小限制。现有客户端路径允许列表只接受 `/v1/messages` 和
-`/v1/messages/count_tokens`；`/v1/responses` 及未知路径只供查看，返回 `MALFORMED`。
+与大小限制。客户端路径允许列表接受 `/v1/messages`、`/v1/messages/count_tokens` 和
+`/v1/responses`；其他 `/v1/` 路径只供查看，返回 `UNSUPPORTED`。
 `withRecordedTransport` 只按原顺序提供记录的上游响应、错误和刷新结果。不创建监听器/socket，不执行设备认证、
 token 交换，不写配置或新捕获。它比较当前 handler 实际生成的出站 JSON 与最终 JSON/SSE；
 未消费或意外的操作被标为差异，不回退到网络。已校验 manifest 的请求 ID 通过内部
@@ -1407,7 +1419,8 @@ recorded transport 传入，以准确复现本地错误关联文本；客户端 
 意外操作。
 
 比较忽略传输 chunk 分界，仅规范化已知的新生成 bridge ID，并保护 provider ID 和字面
-内容。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示
+内容。对从 Claude 翻译的 Codex 回复，还忽略取决于时钟的部分（`withoutClock`）：`created_at` 的值和重复的
+`response.in_progress`。转发的 GPT 回复会完整比较。Diff 只输出结构路径和固定原因，不输出值或来自 payload 的属性名。`MATCH` 表示
 本地转换一致，不是新的模型执行、缓存基准，也不能证明历史拒答的原因。未完成/中止
 捕获不能得到匹配；CLI 结果表见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 

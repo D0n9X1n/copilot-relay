@@ -31,7 +31,7 @@ import {
 } from "./lib/terminal"
 
 export interface ReplayResult {
-  verdict: "MATCH" | "DIFF" | "INCOMPLETE" | "MISSING" | "MALFORMED"
+  verdict: "MATCH" | "DIFF" | "INCOMPLETE" | "MISSING" | "UNSUPPORTED" | "MALFORMED"
   exitCode: 0 | 1 | 2
   differences: Array<{ path: string; reason: string }>
   summary?: {
@@ -54,7 +54,7 @@ export interface ReplayResult {
 }
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
-const clientPaths = new Set(["/v1/messages", "/v1/messages/count_tokens"])
+const clientPaths = new Set(["/v1/messages", "/v1/messages/count_tokens", "/v1/responses"])
 const upstreamPaths = new Set(["/models", "/chat/completions", "/responses", "/v1/messages"])
 const headerNames = new Set([
   "content-type",
@@ -143,6 +143,8 @@ const validateBody = (value: unknown, file: string, complete: boolean): void => 
 
 class LegacyCaptureError extends Error {}
 
+class UnsupportedRouteError extends Error {}
+
 const validateManifest = (value: unknown): CaptureManifest => {
   if (record(value) && value.format === 1) {
     throw new LegacyCaptureError("Capture format 1: replay with the recording relay version.")
@@ -159,11 +161,12 @@ const validateManifest = (value: unknown): CaptureManifest => {
     && typeof value.startedAt === "string"
     && Number.isFinite(Date.parse(value.startedAt)),
   )
-  requireValid(
-    value.method === "POST"
-    && typeof value.path === "string"
-    && clientPaths.has(value.path),
-  )
+  // The relay records every admitted POST under /v1/, also one to a route it does not serve.
+  requireValid(value.method === "POST" && text(value.path) && value.path.startsWith("/v1/"))
+  if (!clientPaths.has(value.path)) {
+    throw new UnsupportedRouteError("Replay cannot run this route")
+  }
+
   requireValid(
     ["pending", "complete", "incomplete"].includes(String(value.captureState))
     && typeof value.handlerSettled === "boolean",
@@ -461,7 +464,7 @@ const captureBodies = (manifest: CaptureManifest): CapturedBody[] =>
 
 // Only protocol-owned keys are printed: tool schemas/inputs can use prompt text
 // as property names, so unknown property names are represented by their index.
-const protocolKeys = new Set("body method path status model messages role content text type id name input output arguments function tool_calls tool_call_id tool_use_id tools parameters properties required description stream max_tokens max_completion_tokens max_output_tokens reasoning reasoning_effort effort temperature top_p user system data event delta index message content_block usage input_tokens output_tokens cache_read_input_tokens cache_creation_input_tokens server_tool_use web_search_requests stop_reason stop_sequence error code query metadata request_id created created_at".split(" "))
+const protocolKeys = new Set("body method path status model messages role content text type id name input output arguments function tool_calls tool_call_id tool_use_id tools parameters properties required description stream max_tokens max_completion_tokens max_output_tokens reasoning reasoning_effort effort temperature top_p user system data event delta index message content_block usage input_tokens output_tokens cache_read_input_tokens cache_creation_input_tokens server_tool_use web_search_requests stop_reason stop_sequence error code query metadata request_id created created_at response item part summary action instructions call_id item_id output_index content_index summary_index encrypted_content incomplete_details".split(" "))
 
 const compare = (
   expected: unknown,
@@ -587,22 +590,24 @@ const usageSummary = (outcome: Record<string, unknown> | undefined): Record<stri
       .flatMap((key) => integer(outcome?.[key]) ? [[key, outcome[key]]] : []),
   )
 
+const toolCallTypes = new Set(["tool_use", "server_tool_use", "function_call", "custom_tool_call", "web_search_call"])
+
+// The reply's Messages content blocks or Responses output items, whichever the route returns.
 const contentSummary = (value: unknown): { contentBlocks: string[]; toolCalls: number } => {
   const types: unknown[] = []
   // A streamed body parses to a list of SSE events; any other body to a single value.
   if (Array.isArray(value)) {
     for (const event of value) {
-      if (
-        record(event)
-        && record(event.data)
-        && event.data.type === "content_block_start"
-        && record(event.data.content_block)
-      ) {
-        types.push(event.data.content_block.type)
+      const data = record(event) && record(event.data) ? event.data : {}
+      if (data.type === "content_block_start" && record(data.content_block)) {
+        types.push(data.content_block.type)
+      } else if (data.type === "response.output_item.done" && record(data.item)) {
+        types.push(data.item.type)
       }
     }
-  } else if (record(value) && Array.isArray(value.content)) {
-    for (const block of value.content) {
+  } else if (record(value)) {
+    const blocks = value.content ?? value.output
+    for (const block of Array.isArray(blocks) ? blocks : []) {
       if (record(block)) {
         types.push(block.type)
       }
@@ -610,11 +615,12 @@ const contentSummary = (value: unknown): { contentBlocks: string[]; toolCalls: n
   }
 
   const known = new Set([
+    ...toolCallTypes,
+    "message",
+    "reasoning",
     "text",
     "thinking",
     "redacted_thinking",
-    "tool_use",
-    "server_tool_use",
     "web_search_tool_result",
   ])
 
@@ -622,7 +628,7 @@ const contentSummary = (value: unknown): { contentBlocks: string[]; toolCalls: n
     contentBlocks: types
       .slice(0, 100)
       .map((type) => typeof type === "string" && known.has(type) ? type : "unknown"),
-    toolCalls: types.filter((type) => type === "tool_use" || type === "server_tool_use").length,
+    toolCalls: types.filter((type) => typeof type === "string" && toolCallTypes.has(type)).length,
   }
 }
 
@@ -710,6 +716,24 @@ const normalizeWebSearchIds = (
   }
 
   return copy
+}
+
+// A Codex reply the relay translates from Claude depends on the clock in two places: created_at, and
+// a response.in_progress repeated while Claude is silent. Anything else is compared as it is.
+const withoutClock = (value: unknown): unknown => {
+  const withoutTime = (response: unknown): unknown =>
+    record(response) && integer(response.created_at) ? { ...response, created_at: 0 } : response
+
+  if (!Array.isArray(value)) {
+    return withoutTime(value)
+  }
+
+  return value
+    // The one right after response.created is always sent.
+    .filter((event, index) => index < 2 || !record(event) || event.event !== "response.in_progress")
+    .map((event) => record(event) && record(event.data)
+      ? { ...event, data: { ...event.data, ...(event.data.response !== undefined && { response: withoutTime(event.data.response) }) } }
+      : event)
 }
 
 const recordedError = (name = "Error"): Error => Object.assign(new Error("Recorded transport failure"), { name })
@@ -916,6 +940,13 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
         && request.tools.some((tool) => record(tool) && tool.type === "web_search_preview")
     })
 
+    const translatedForCodex = manifest.path === "/v1/responses"
+      && manifest.exchanges.some((exchange) => exchange.path === "/v1/messages")
+    const comparableReply = (reply: unknown, symbols: Map<string, symbol>): unknown => {
+      const withoutIds = normalizeWebSearchIds(reply, protectedIds, hasWebSearch, symbols)
+      return translatedForCodex ? withoutClock(withoutIds) : withoutIds
+    }
+
     const expectedRequests = new Map(manifest.exchanges.map((exchange) => [
       exchange.order,
       parseBody(files.get(exchange.request.file)!, "application/json"),
@@ -985,13 +1016,8 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
         const bytes = new Uint8Array(await response.arrayBuffer())
         const symbols = new Map<string, symbol>()
         compare(
-          normalizeWebSearchIds(expectedClient, protectedIds, hasWebSearch, symbols),
-          normalizeWebSearchIds(
-            parseBody(bytes, response.headers.get("content-type") ?? undefined),
-            protectedIds,
-            hasWebSearch,
-            symbols,
-          ),
+          comparableReply(expectedClient, symbols),
+          comparableReply(parseBody(bytes, response.headers.get("content-type") ?? undefined), symbols),
           "client.body",
           differences,
         )
@@ -1015,6 +1041,10 @@ export const replayCapture = async (target: string): Promise<ReplayResult> => {
       return { verdict: "MALFORMED", exitCode: 1, differences: [{ path: "capture.format", reason: error.message }] }
     }
 
+    if (error instanceof UnsupportedRouteError) {
+      return { verdict: "UNSUPPORTED", exitCode: 1, differences: [{ path: "capture.path", reason: error.message }] }
+    }
+
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT"
     return {
       verdict: missing ? "MISSING" : "MALFORMED",
@@ -1032,10 +1062,12 @@ const verdictViews: Record<ReplayResult["verdict"], { state: MarkState; tone: Te
   DIFF: { state: "fail", tone: "bad", meaning: "the relay's current handling differs from the recording" },
   INCOMPLETE: { state: "warn", tone: "warning", meaning: "the capture did not settle, so no match is claimed" },
   MISSING: { state: "fail", tone: "bad", meaning: "no complete capture was found for that target" },
+  UNSUPPORTED: { state: "fail", tone: "bad", meaning: "the request was sent to a route replay cannot run" },
   MALFORMED: { state: "fail", tone: "bad", meaning: "the capture is invalid, unsafe or beyond replay limits" },
 }
 
-// The label column: a mark and INCOMPLETE, the longest verdict, then a two-space gutter.
+// The label column: a mark and INCOMPLETE, the longest verdict with a request under it, then a
+// two-space gutter.
 const labelWidth = 14
 // A line's budget: a two-space indent and a two-space gutter between columns.
 const lineWidth = 80
@@ -1211,7 +1243,7 @@ export const renderReplay = (result: ReplayResult, color = false, unicode = unic
   const lines = [
     heading("Replay", summary === undefined ? undefined : `${printableCell(summary.method)} ${printableCell(summary.path)}`, color, unicode),
     "",
-    `  ${colorText(verdict, view.tone, color)}${" ".repeat(labelWidth - verdict.length)}${view.meaning}`,
+    `  ${colorText(verdict, view.tone, color)}${" ".repeat(Math.max(gutter, labelWidth - verdict.length))}${view.meaning}`,
   ]
 
   if (summary !== undefined) {

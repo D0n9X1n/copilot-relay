@@ -398,9 +398,9 @@ copilot-relay replay /absolute/path/to/capture-directory
 Both forms are `copilot-relay replay <request-id|directory>`. A UUID searches local
 date directories under both `captures/` and `failures/`; duplicate IDs across roots
 or dates are ambiguous and refused. An explicit directory can be outside the
-default home. Replay accepts only `/v1/messages` and `/v1/messages/count_tokens`
-captures; `/v1/responses` and unknown paths are inspection-only and reported
-`MALFORMED` by the existing replay allowlist. Replay runs the **actual current
+default home. Replay accepts `/v1/messages`, `/v1/messages/count_tokens` and
+`/v1/responses` captures; other paths are inspection-only and reported
+`UNSUPPORTED`. Replay runs the **actual current
 in-process handler** using recorded ordered upstream/refresh transport, with no sockets, real authentication, token/config
 writes or new capture. It compares actual outgoing requests and final JSON/SSE,
 not just two saved files. Output is a heading, the verdict, and a table with each
@@ -416,6 +416,7 @@ Captures that relied on older alias/default routing may report `DIFF` with the s
 | `MATCH` | `0` | Current transformations and ordered operations agree with the recording. Not proof of live upstream health, answer correctness or cache efficiency. |
 | `DIFF` | `2` | Outgoing/downstream structure or transport sequence differs. Diff output contains paths and fixed reasons, **no payload text**. |
 | `INCOMPLETE` | `2` | Capture did not settle completely; no match is claimed. |
+| `UNSUPPORTED` | `1` | The request was sent to a route replay cannot run. The recorded files can still be read. |
 | `MISSING` / `MALFORMED` | `1` | Capture absent, ambiguous, unsafe, invalid or beyond replay limits. |
 
 Replay accepts at most **16 MiB metadata** and **256 MiB combined body bytes**.
