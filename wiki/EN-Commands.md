@@ -44,7 +44,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `auth` | Signs in to GitHub with a device code | GitHub |
 | `setup` | Applies reviewed client settings or supplies manual steps | GitHub, Copilot |
 | `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
-| `usage` | Shows the Copilot plan and quota | GitHub |
+| `usage` | Shows the Copilot plan and quota; with `--by`, tokens and estimated cost | GitHub; with `--by`, nothing |
 | `cache` | Reports prompt-cache hit rates from local logs | Nothing |
 | `logs` | Follows today's local log file from its last ten lines | Nothing |
 | `replay` | Replays a retained failure or debug capture offline | Nothing |
@@ -355,13 +355,17 @@ In a terminal, use Up/Down to move, Space to toggle and `/` to filter; filtering
 ```sh
 copilot-relay usage
 copilot-relay usage --json
+copilot-relay usage --by model
+copilot-relay usage --by day --since 2026-12-01
 ```
 
 | Option | Description |
 | --- | --- |
-| `--json` | Print the plan and quota fields as a JSON object. |
+| `--by` | Show tokens and estimated cost by model or day, from local records. Contacts nothing. |
+| `--since` | With --by, the start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the last 30 days. |
+| `--json` | Print the plan and quota as a JSON object, or the --by rows as a JSON array. |
 
-Shows the Copilot plan of the account behind the stored GitHub token, and how much
+Without `--by`, shows the Copilot plan of the account behind the stored GitHub token, and how much
 of each quota is left. It sends the token from `~/.copilot-relay/github_token` to
 GitHub, through `upstreamProxy` when `config.yaml` sets it, so no relay needs to
 run. It never signs in, exchanges no Copilot token and writes nothing, the log
@@ -385,6 +389,53 @@ own lines under it: GitHub's percent left, then the overage used and the credits
 used when GitHub reports them. A quota below 20% left is marked `!`, and below 5% `✗` (`x`
 where the terminal cannot show `✗`); color only adds emphasis. Numbers get thousands separators and
 keep every decimal GitHub sent; `--json` prints them as GitHub sent them.
+
+### Tokens and estimated cost
+
+`usage --by model` and `usage --by day` show what the relay's traffic used:
+
+```text
+Usage by model · estimated cost · last 30 days
+
+  MODEL            REQUESTS  INPUT  CACHED  WRITES  OUTPUT     COST
+  claude-opus-5.5     1,204   2.1M  148.3M    6.4M    1.9M  $137.72
+  gpt-6.2-astra         310   4.8M   21.5M       0  402.1K   $63.08
+  gpt-4.1                12  30.2K       0       0    1.1K       $0
+
+Total: 1,526 requests, $200.80 estimated.
+INPUT leaves out input read from the cache (CACHED) or written to it (WRITES).
+```
+
+The figures come from `~/.copilot-relay/usage.json`, the daily totals the running
+relay keeps. The command only reads: it needs no running relay or token, contacts
+nothing and writes nothing. A relay from before these totals existed recorded none,
+so they start when an updated relay is restarted.
+
+- **`COST` is an estimate, not a bill.** It uses the token prices in Copilot's model
+  catalog when each call ended. A price that changes later does not change earlier
+  days. When the catalog gives no price for cache reads or cache writes, those tokens
+  count at the input price.
+- **`–` means unknown.** A model for which the catalog gives only a multiplier, or
+  nothing, has no cost and a line under the table counts its requests. A free model
+  shows `$0`.
+- **`REQUESTS` counts calls to Copilot** that returned HTTP 200 and reported their
+  tokens. One WebSearch request can make several. A call cut off before Copilot
+  reported tokens is not counted, nor are the startup check and `models --deep`;
+  `status --deep` is.
+- **Input is counted once.** `INPUT`, `CACHED` and `WRITES` never overlap, whatever
+  the upstream route reports. A call that reports no cached count is all `INPUT`.
+- **Days are whole local days.** `--since 6h` includes all of the day it starts in.
+
+The relay adds new calls to the file about every 5 seconds and when it stops, so a
+report can be a few seconds behind, and a crash can lose those seconds.
+`logRetentionDays` does not apply to the file. It holds the day, model ID, route,
+token counts and cost, and no prompt, request ID or session. Delete it to start again from zero.
+
+`--json` prints one object per row with `model` or `day`, `requests`,
+`uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`,
+`estimatedCostUsd` (`null` when unknown) and `unpricedRequests`, the requests left
+out of the cost. An empty report exits `0`. An invalid option, or a totals file the
+command cannot read, exits `1` with one line on stderr.
 
 ## `cache`
 

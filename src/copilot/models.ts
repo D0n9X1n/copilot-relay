@@ -35,6 +35,7 @@ export interface ModelPrice {
   input: number
   output: number
   cache?: number
+  cacheWrite?: number
 }
 
 export interface CopilotModelCatalog {
@@ -90,7 +91,14 @@ const parseBilling = (billing: unknown): { price?: ModelPrice; multiplier?: numb
   const allZero = prices && prices.input_price === 0 && prices.output_price === 0
     && Object.values(prices).every((price) => price === 0)
   if (allZero && batchSize === 0) {
-    return { price: { input: 0, output: 0, ...(prices.cache_price === 0 && { cache: 0 }) } }
+    return {
+      price: {
+        input: 0,
+        output: 0,
+        ...(prices.cache_price === 0 && { cache: 0 }),
+        ...(prices.cache_write_price === 0 && { cacheWrite: 0 }),
+      },
+    }
   }
 
   if (prices && isPositiveInteger(batchSize) && isPrice(prices.input_price) && isPrice(prices.output_price)) {
@@ -98,9 +106,10 @@ const parseBilling = (billing: unknown): { price?: ModelPrice; multiplier?: numb
     const input = perMillion(prices.input_price)
     const output = perMillion(prices.output_price)
     const cache = isPrice(prices.cache_price) ? perMillion(prices.cache_price) : undefined
+    const cacheWrite = isPrice(prices.cache_write_price) ? perMillion(prices.cache_write_price) : undefined
     // A price too large to convert is no price: fall back to the multiplier, if any.
     if (isPrice(input) && isPrice(output)) {
-      return { price: { input, output, ...(isPrice(cache) && { cache }) } }
+      return { price: { input, output, ...(isPrice(cache) && { cache }), ...(isPrice(cacheWrite) && { cacheWrite }) } }
     }
   }
 

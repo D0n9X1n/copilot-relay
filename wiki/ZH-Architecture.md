@@ -154,7 +154,9 @@ Messages/token 计数/Responses的非空 POST 正文必须使用 `application/js
 | `src/replay.ts` | 严格校验捕获，用当前进程内 handler 离线重放。 |
 | `src/cache.ts` | `copilot-relay cache`：按模型与上游路由统计 prompt 缓存命中率。只读已有的本地配置和日志；不加 HTTP 路由，不调用上游，不写任何文件。 |
 | `src/lib/cache-report.ts` | 解析上游 `completion` 日志条目，按路由归一化总输入，按本地小时或日期分桶，并渲染报告。 |
-| `src/usage.ts` | `copilot-relay usage`：显示 GitHub 为已保存 GitHub token 报告的 Copilot 套餐与配额。不需要中继在运行；不加 HTTP 路由，不换取 Copilot token，不写任何文件。 |
+| `src/usage.ts` | `copilot-relay usage`：显示 GitHub 为已保存 GitHub token 报告的 Copilot 套餐与配额；加 `--by` 时根据本地记录显示 token 与估算费用。不需要中继在运行；不加 HTTP 路由，不换取 Copilot token，不写任何文件。 |
+| `src/lib/usage-totals.ts` | 为结束的调用计价，并维护 `usage.json`，即按模型与路由的每日合计。只有运行中的中继写它。 |
+| `src/lib/usage-report.ts` | 把合计按模型或按天分组，并渲染报告。 |
 | `src/lib/usage.ts` | 读取已保存的 token 和 `upstreamProxy`（不改写 `config.yaml`），通过 `getCopilotUsage` 请求 `copilot_internal/user`，只保留套餐与配额字段，渲染报告，并把每种失败转换为一行消息。 |
 | `src/lib/atomic-file.ts` | 用户文件的快照冲突检查与原子目标替换。 |
 | `src/lib/file-identity.ts` | 判断两次 stat 是否指向同一个文件：两次路径 stat 用 `sameFile`（比较 `dev` 和 `ino`）；句柄 stat 与路径 stat 用 `sameOpenedFile`，它在 Windows 上把为 0 的 `dev` 视为未报告。 |
@@ -225,6 +227,7 @@ HTTP/1.1 server 立即调用 `closeIdleConnections()`。2 秒宽限期结束后�
   copilot_token.json
   codex-models.json
   setup-receipts/<target>.json
+  usage.json   <- 每日 token 与费用合计
   copilot-relay.pid
   logs/
     copilot-relay.2026-07-31.log   <- 当前文件，本地日期

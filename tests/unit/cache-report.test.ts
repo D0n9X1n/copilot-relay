@@ -98,6 +98,7 @@ test("reads the completion entry of each upstream route", () => {
     route: "/chat/completions",
     inputTokens: 31431,
     cacheReadTokens: 30924,
+    outputTokens: 55,
   })
   assert.deepEqual(parseCompletionLine(messagesLine), {
     timestamp: new Date("2026-10-03T06:52:40.772Z"),
@@ -106,6 +107,7 @@ test("reads the completion entry of each upstream route", () => {
     inputTokens: 2,
     cacheReadTokens: 31136,
     cacheWriteTokens: 516,
+    outputTokens: 55,
   })
   assert.deepEqual(parseCompletionLine(responsesLine), {
     timestamp: new Date("2026-10-03T06:54:39.268Z"),
@@ -113,8 +115,16 @@ test("reads the completion entry of each upstream route", () => {
     route: "/responses",
     inputTokens: 19297,
     cacheReadTokens: 17920,
+    outputTokens: 22,
   })
   assert.equal(parseCompletionLine(failedLine), undefined)
+})
+
+test("reads the cost an entry carries, zero included, and skips an entry whose cost is damaged", () => {
+  assert.equal(parseCompletionLine(`${messagesLine} estimated_cost_usd=0.012345000`)?.costUsd, 0.012345)
+  assert.equal(parseCompletionLine(`${messagesLine} estimated_cost_usd=0.000000000`)?.costUsd, 0)
+  assert.equal(parseCompletionLine(messagesLine)?.costUsd, undefined)
+  assert.equal(parseCompletionLine(`${messagesLine} estimated_cost_usd=-1`), undefined)
 })
 
 test("attributes a completion to its exact wire model even with a different or absent echo", () => {

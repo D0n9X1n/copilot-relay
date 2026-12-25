@@ -494,7 +494,8 @@ info request_id=3b241101-e2bb-4255-8caf-4136c566a962 stream completed 1234ms
 successfully. Separate `request outcome` and upstream `completion` entries report
 `http_status`, body state, `stop_reason`/`finish_reason`, response status, terminal
 evidence, refusal category, incomplete reason and reported cache/input/output
-usage. Missing terminal fields are `unknown`; do not infer zero cache usage from
+usage. A `completion` entry ends in `estimated_cost_usd` when the catalog gives the
+model a price. Missing terminal fields are `unknown`; do not infer zero cache usage from
 an absent field. An HTTP 200 may carry refusal, `max_tokens`, a tool-result error
 or a broken SSE stream. Inspect those outcomes, not just the transport status.
 

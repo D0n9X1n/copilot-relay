@@ -65,11 +65,11 @@ const loadCatalog = async (data: Array<unknown>) => {
 }
 
 // Copilot reports prices in hundredths of a USD per batch_size tokens.
-const tokenPrices = (input: unknown, output: unknown, cache?: unknown) => ({
+const tokenPrices = (input: unknown, output: unknown, cache?: unknown, cacheWrite?: unknown) => ({
   restricted_to: [],
   token_prices: {
     batch_size: 1_000_000,
-    default: { input_price: input, output_price: output, ...(cache !== undefined && { cache_price: cache }) },
+    default: { input_price: input, output_price: output, ...(cache !== undefined && { cache_price: cache }), ...(cacheWrite !== undefined && { cache_write_price: cacheWrite }) },
   },
 })
 
@@ -82,6 +82,16 @@ test("token prices become USD per million tokens", async () => {
   assert.deepEqual(models.get("gpt-6.2-astra")?.price, { input: 8, output: 40, cache: 0.4 })
   assert.deepEqual(models.get("claude-opus-5.5")?.price, { input: 4, output: 20 })
   assert.equal(models.get("gpt-6.2-astra")?.multiplier, undefined)
+})
+
+test("a cache-write price is read beside the cache-read price, and left out when it is not a price", async () => {
+  const models = await loadCatalog([
+    entry("claude-opus-5.5", tokenPrices(400, 2000, 40, 500)),
+    entry("malformed", tokenPrices(400, 2000, 40, "500")),
+  ])
+
+  assert.deepEqual(models.get("claude-opus-5.5")?.price, { input: 4, output: 20, cache: 0.4, cacheWrite: 5 })
+  assert.deepEqual(models.get("malformed")?.price, { input: 4, output: 20, cache: 0.4 })
 })
 
 test("a multiplier is kept as reported, a fraction and zero included", async () => {
@@ -103,7 +113,7 @@ test("a model whose prices are all zero, with batch_size 0, costs nothing rather
     entry("gpt-4.1", { token_prices: { batch_size: 0, default: { input_price: 0, output_price: 0, cache_price: 0, cache_write_price: 0 } } }),
   ])
 
-  assert.deepEqual(models.get("gpt-4.1")?.price, { input: 0, output: 0, cache: 0 })
+  assert.deepEqual(models.get("gpt-4.1")?.price, { input: 0, output: 0, cache: 0, cacheWrite: 0 })
 })
 
 test("a price that converts to infinity is dropped, and a valid multiplier is used instead", async () => {

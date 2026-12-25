@@ -420,7 +420,8 @@ info request_id=3b241101-e2bb-4255-8caf-4136c566a962 stream completed 1234ms
 
 `stream completed` 只表示 handler 结束，不表示模型成功回答。独立的 `request outcome`
 与上游 `completion` 条目记录 `http_status`、正文状态、`stop_reason`/`finish_reason`、
-响应状态、终止证据、拒答类别、未完成原因及已报告缓存/输入/输出用量。终止字段缺失时
+响应状态、终止证据、拒答类别、未完成原因及已报告缓存/输入/输出用量。目录给出模型价格时，
+`completion` 条目还以 `estimated_cost_usd` 结尾。终止字段缺失时
 为 `unknown`；不能把缺少的缓存字段当成零用量。HTTP 200 仍可能携带拒答、`max_tokens`、
 工具结果错误或损坏的 SSE 流，应查看完成结果而不只看传输状态。
 

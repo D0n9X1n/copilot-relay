@@ -55,6 +55,9 @@ export interface CompletionRecord {
   /** Absent when the entry did not report it, which makes the call's caching unknown, not zero. */
   cacheReadTokens?: number
   cacheWriteTokens?: number
+  outputTokens?: number
+  /** The relay's estimate when the call ended; absent when the model had no known price. */
+  costUsd?: number
 }
 
 /**
@@ -140,9 +143,10 @@ export const defaultGoal = 95
 const timestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const fieldPattern = /^([A-Za-z0-9_]+)=(\S+)$/
 const countPattern = /^\d+$/
-const countFields = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+const costPattern = /^\d+\.\d+$/
+const countFields = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
 
-const isCompletionRoute = (value: string | undefined): value is CompletionRoute =>
+export const isCompletionRoute = (value: unknown): value is CompletionRoute =>
   completionRoutes.some((route) => route === value)
 
 const parseTimestamp = (text: string): Date | undefined => {
@@ -214,10 +218,16 @@ export const parseCompletionLine = (line: string): CompletionRecord | undefined 
     return undefined
   }
 
+  const cost = fields.get("estimated_cost_usd")
+  if (cost !== undefined && !costPattern.test(cost)) {
+    return undefined
+  }
+
   const route = fields.get("path")
   const inputTokens = countField(fields, "input_tokens")
   const cacheReadTokens = countField(fields, "cache_read_input_tokens")
   const cacheWriteTokens = countField(fields, "cache_creation_input_tokens")
+  const outputTokens = countField(fields, "output_tokens")
 
   if (!isCompletionRoute(route) || fields.get("http_status") !== "200" || inputTokens === undefined) {
     return undefined
@@ -241,6 +251,8 @@ export const parseCompletionLine = (line: string): CompletionRecord | undefined 
     inputTokens,
     ...(cacheReadTokens !== undefined && { cacheReadTokens }),
     ...(cacheWriteTokens !== undefined && { cacheWriteTokens }),
+    ...(outputTokens !== undefined && { outputTokens }),
+    ...(cost !== undefined && { costUsd: Number(cost) }),
   }
 }
 
@@ -777,7 +789,7 @@ export interface CacheArguments {
 }
 
 // citty hands over a repeated string flag as an array of its values.
-const singleValue = (value: unknown, flag: string): string | undefined => {
+export const singleValue = (value: unknown, flag: string): string | undefined => {
   if (value === undefined) {
     return undefined
   }

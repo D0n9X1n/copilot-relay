@@ -791,6 +791,7 @@ Claude 的预算变量是全局设置：所有兼容模型都公布限制时，s
   copilot_token.json
   codex-models.json
   setup-receipts/<target>.json
+  usage.json   <- 每日 token 与费用合计
   logs/copilot-relay.2026-07-25.log   <- 当前文件，本地零点轮转
   logs/copilot-relay.2026-07-24.log
   captures/<local-date>/<request-id>/   <- debug：全部已接入捕获；私有正文

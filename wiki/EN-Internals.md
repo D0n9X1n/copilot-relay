@@ -1718,6 +1718,35 @@ a cache benchmark, or proof of a historical refusal's cause. Incomplete/aborted
 captures cannot produce a match; see the CLI verdict table in
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
 
+## Usage totals
+
+`src/lib/usage-totals.ts` keeps `~/.copilot-relay/usage.json`: one entry per local
+day, model and upstream route, with token counts and estimated cost.
+
+**One definition of a call.** `RequestTrace.logCompletion` builds the `completion`
+entry, reads it back with `parseCompletionLine` from `src/lib/cache-report.ts`, and
+passes the result to `recordUsage`. The totals and a report read from the logs
+therefore count the same calls. The cost is worked out once, from the price in the
+request's catalog, and written to both places: `estimated_cost_usd` in the entry and
+`estimatedCostUsd` in the file.
+
+**Only the running relay writes.** `recordUsage` does nothing until `startRelay` calls
+`startUsageTotals`, so a replay, a probe or a test server adds nothing.
+
+**No write on a request.** `recordUsage` adds to a map in memory. One timer, set at
+startup, flushes it every 5 seconds, and shutdown flushes it after the last body has
+settled. The timer is never set inside a request, where it would keep that request's
+async context alive.
+
+**Each call is added once.** A flush reads the file, adds the waiting counts and
+publishes the result with `writeFileSnapshot`, mode `0600`. The counts leave memory
+only when that succeeds. A failed write, a restart, or a second relay that wrote in
+between neither repeats nor drops a call. A file that is not valid is left as it is:
+the relay logs one error and keeps the counts in memory until the file is gone.
+
+Costs are rounded to a billionth of a dollar after every addition, so the same calls
+add up to the same number however they are grouped.
+
 ## Terminal views
 
 Every command's human output is built from `src/lib/terminal.ts`, so all views share

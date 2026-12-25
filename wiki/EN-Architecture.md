@@ -171,7 +171,9 @@ for selection and [Internals](EN-Internals.md) for history and cache boundaries.
 | `src/replay.ts` | Strictly validated offline captures replayed through the current in-process handler. |
 | `src/cache.ts` | `copilot-relay cache`: prompt-cache hit rate per model and upstream route. Reads only existing local configuration and logs; no HTTP route, no upstream call, no file written. |
 | `src/lib/cache-report.ts` | Parses upstream `completion` log entries, normalizes total input per route, buckets by local hour or day, and renders the report. |
-| `src/usage.ts` | `copilot-relay usage`: the Copilot plan and quota GitHub reports for the stored GitHub token. Needs no running relay; no HTTP route, no Copilot token exchange, no file written. |
+| `src/usage.ts` | `copilot-relay usage`: the Copilot plan and quota GitHub reports for the stored GitHub token, or with `--by`, tokens and estimated cost from local records. Needs no running relay; no HTTP route, no Copilot token exchange, no file written. |
+| `src/lib/usage-totals.ts` | Prices finished calls and keeps `usage.json`, the daily totals per model and route. Only the running relay writes it. |
+| `src/lib/usage-report.ts` | Groups the totals by model or day and renders the report. |
 | `src/lib/usage.ts` | Reads the stored token and `upstreamProxy` without rewriting `config.yaml`, requests `copilot_internal/user` through `getCopilotUsage`, keeps only the plan and quota fields, renders the report, and turns each failure into one line. |
 | `src/lib/atomic-file.ts` | Snapshot conflict checks and atomic target replacement for user-owned files. |
 | `src/lib/file-identity.ts` | Whether two stats name the same file: `sameFile` for two path stats (`dev` and `ino`), `sameOpenedFile` for a handle stat and a path stat, which on Windows treats a `dev` of 0 as unreported. |
@@ -246,6 +248,7 @@ A changed host or port does not rebind an existing listener. See
   copilot_token.json
   codex-models.json
   setup-receipts/<target>.json
+  usage.json   <- daily token and cost totals
   copilot-relay.pid
   logs/
     copilot-relay.2026-07-31.log   <- active, local date

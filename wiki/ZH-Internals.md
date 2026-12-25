@@ -1411,6 +1411,28 @@ recorded transport 传入，以准确复现本地错误关联文本；客户端 
 本地转换一致，不是新的模型执行、缓存基准，也不能证明历史拒答的原因。未完成/中止
 捕获不能得到匹配；CLI 结果表见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
+## 用量合计
+
+`src/lib/usage-totals.ts` 维护 `~/.copilot-relay/usage.json`：每个本地日期、模型和上游路由一项，记录 token
+数量和估算费用。
+
+**一次调用只有一种定义。** `RequestTrace.logCompletion` 生成 `completion` 条目，用
+`src/lib/cache-report.ts` 的 `parseCompletionLine` 读回它，再把结果交给 `recordUsage`。因此合计与从日志
+读出的报告统计的是同一批调用。费用只按请求所用目录中的价格计算一次，并写到两处：条目中的
+`estimated_cost_usd` 和文件中的 `estimatedCostUsd`。
+
+**只有运行中的中继写入。** 在 `startRelay` 调用 `startUsageTotals` 之前，`recordUsage` 什么都不做，所以
+重放、探测或测试服务器不会增加任何内容。
+
+**请求过程中不写文件。** `recordUsage` 只加到内存中的 map。启动时设置的一个定时器每 5 秒写出一次，关停时
+在最后一个正文结束后再写一次。定时器从不在请求内设置，否则会让该请求的异步上下文一直存活。
+
+**每次调用只加一次。** 每次写出会读取文件、加上等待中的数量，再用 `writeFileSnapshot` 以 `0600` 权限发布。
+只有成功后，这些数量才离开内存。写入失败、重启，或另一个中继在此期间写过文件，都不会重复或丢失调用。无效的
+文件保持原样：中继记录一条错误，并把数量留在内存中，直到该文件被移走。
+
+每次相加后，费用都舍入到十亿分之一美元，所以同一批调用无论怎样分组，合计都相同。
+
 ## 终端视图
 
 每个命令面向人的输出都由 `src/lib/terminal.ts` 构建，因此所有视图外观一致、遵守同一套规则。

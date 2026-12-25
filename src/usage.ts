@@ -1,25 +1,48 @@
-// `copilot-relay usage`: the Copilot plan and quota GitHub reports for the stored GitHub token.
+// `copilot-relay usage`: the Copilot plan and quota GitHub reports for the stored GitHub token, or
+// with --by, tokens and estimated cost from the relay's own local records.
 import { defineCommand } from "citty"
 
+import { CacheUsageError } from "~/lib/cache-report"
 import { colorEnabled, terminalText } from "~/lib/terminal"
 import { CopilotUsageError, loadCopilotUsage, renderCopilotUsage } from "~/lib/usage"
+import { buildUsageRows, renderUsageReport, resolveUsageOptions, type UsageReportOptions } from "~/lib/usage-report"
+import { UsageTotalsError } from "~/lib/usage-totals"
+
+// stdout, never the logger: neither report writes a file, the log included.
+const printUsageReport = async (options: UsageReportOptions, json: boolean): Promise<void> => {
+  const rows = await buildUsageRows(options)
+  console.log(json ? JSON.stringify(rows, null, 2) : renderUsageReport(rows, options, colorEnabled()).join("\n"))
+}
 
 export const usage = defineCommand({
   meta: {
     name: "usage",
-    description: "Show the Copilot plan and quota GitHub reports for the stored GitHub token.",
+    description: "Show the Copilot plan and quota left, or with --by, tokens and estimated cost from local records.",
   },
   args: {
+    by: {
+      description: "Show tokens and estimated cost by model or day, from local records. Contacts nothing.",
+      type: "string",
+    },
+    since: {
+      description: "With --by, the start of the window: a duration such as 6h or 2d, or an ISO date or time. Without it, the last 30 days.",
+      type: "string",
+    },
     json: {
-      description: "Print the plan and quota fields as a JSON object.",
+      description: "Print the plan and quota as a JSON object, or the --by rows as a JSON array.",
       type: "boolean",
     },
   },
   async run({ args }) {
     try {
+      const options = resolveUsageOptions(args, new Date())
+      if (options !== undefined) {
+        await printUsageReport(options, Boolean(args.json))
+        return
+      }
+
       const report = await loadCopilotUsage()
 
-      // stdout, never the logger: this command writes no file, the log included.
       if (args.json) {
         console.log(JSON.stringify(report, null, 2))
       } else {
@@ -28,9 +51,10 @@ export const usage = defineCommand({
     } catch (error) {
       // Reported here rather than thrown. citty prints a thrown error with consola.error, which
       // src/lib/log.ts also writes to the log file. loadCopilotUsage turns every failure it expects
-      // into a CopilotUsageError. Any other error is named but not quoted, so no text it carries
-      // reaches the terminal.
-      if (error instanceof CopilotUsageError) {
+      // into a CopilotUsageError, and the --by reports have an error of their own for a flag and for
+      // the totals file. Any other error is named but not quoted, so no text it carries reaches the
+      // terminal.
+      if (error instanceof CopilotUsageError || error instanceof CacheUsageError || error instanceof UsageTotalsError) {
         console.error(error.message)
       } else {
         const name = error instanceof Error ? error.name : typeof error

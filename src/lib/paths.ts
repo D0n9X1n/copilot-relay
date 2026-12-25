@@ -37,6 +37,8 @@ const legacyLogPath = path.join(logsDir, `${logFileBaseName}.log`)
 const pidPath = path.join(appDir, "copilot-relay.pid")
 // The model catalog explicit client setup writes for Codex.
 const codexCatalogPath = path.join(appDir, "codex-models.json")
+// Daily token and cost totals, written by the running relay; see usage-totals.ts.
+const usagePath = path.join(appDir, "usage.json")
 
 /**
  * Local-date stamp used in log file names.
@@ -77,6 +79,7 @@ export const paths = {
   logFileBaseName,
   logsDir,
   pidPath,
+  usagePath,
 }
 
 export async function ensurePaths(): Promise<void> {

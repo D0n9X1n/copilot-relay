@@ -926,6 +926,7 @@ Use `copilot-relay setup claude-code-cli` to apply the selected IDs and their ca
   copilot_token.json
   codex-models.json
   setup-receipts/<target>.json
+  usage.json   <- daily token and cost totals
   logs/copilot-relay.2026-07-25.log   <- active, rotates at local midnight
   logs/copilot-relay.2026-07-24.log
   captures/<local-date>/<request-id>/   <- debug: all admitted captures; private bodies

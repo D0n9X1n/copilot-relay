@@ -52,7 +52,7 @@ Settings live in `~/.copilot-relay/config.yaml`. If you already have a two-model
 | `copilot-relay models --deep --model claude-opus-5.5` | Tests one model end to end (**consumes Copilot usage**) |
 | `copilot-relay cache` | Prompt-cache hit rate per model; `--hourly`, `--daily`, `--timeline`, `--since 6h`, `--json` |
 | `copilot-relay logs` | Follows today's local log file from its last ten lines |
-| `copilot-relay usage` | Your Copilot plan and quota left, straight from GitHub |
+| `copilot-relay usage` | Your Copilot plan and quota left, straight from GitHub; `--by model` or `--by day` shows tokens and estimated cost |
 | `copilot-relay stop` | Stops the relay when you are done |
 
 Tab completion: `eval "$(copilot-relay completion zsh)"` in `~/.zshrc`. Every command and option is in [Commands](wiki/EN-Commands.md).
