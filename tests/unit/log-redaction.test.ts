@@ -186,9 +186,8 @@ test("leaves an unregistered url untouched in both sinks", async () => {
   assert.ok(!fileContent.includes("[redacted]"))
 })
 
-// Why: the 9.3 GB lesson. Redaction runs on the same path that renders payloads
-// and must not reintroduce multi-line dumps, which would break every grep
-// recipe in wiki/EN-Logging-Troubleshooting.md. See CLAUDE.md.
+// Why: redaction runs on the same path that renders payloads and must not
+// introduce line breaks, which would break every line search. See CLAUDE.md.
 test("keeps one entry on one physical line while redacting", async () => {
   const host = uniqueHost("oneline")
   registerSensitiveOrigin(`https://${host}/tenant/LINE_SECRET`)

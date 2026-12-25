@@ -218,7 +218,7 @@ copilot-relay models --deep --model claude-opus-5.5    # 测试一个模型
 | `--total-timeout` | 所有测试的总秒数。默认 300。 |
 
 表中 `--deep` 之后的选项都需要 `--deep`；搜索不能与它同时使用。`--deep` 的结果如何解读，
-见[配置说明](ZH-Configuration.md)。
+见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 `COST` 是每百万输入和输出 token 的美元价格，或每次调用的高级请求数（`1×`）。
 颜色从所显示的最便宜输出价格的绿色，过渡到最贵的红色。`[1m]` 表示 context 窗口至少为 1M。`!`

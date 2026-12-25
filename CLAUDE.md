@@ -72,7 +72,7 @@ Both audiences live there. High-level architecture *and* precise technical detai
 - `EN-Prompt-Caching` / `ZH-Prompt-Caching` — how prompt caching works: what Claude Code marks, what the relay sends on each route, how to measure the hit rate.
 - `EN-Codex` / `ZH-Codex` — Codex CLI and Codex app setup, model choice, what the relay changes, limits.
 - `EN-Copilot-App` / `ZH-Copilot-App` — GitHub Copilot app and Copilot CLI custom-provider setup, which wire API reaches a relay route, limits.
-- `EN-Logging-Troubleshooting` / `ZH-Logging-Troubleshooting` — log format and operational recipes.
+- `EN-Logging-Troubleshooting` / `ZH-Logging-Troubleshooting` — what to do per symptom, log format, captures and replay.
 - `EN-Background` / `ZH-Background` — `start --background`, what it writes on each system, and moving from a hand-written job.
 
 Keep the split clean *within* the wiki: user-facing configuration stays in Configuration, deep mechanics stay in Internals, and pages cross-link rather than restating each other. Duplicated prose is how the two trees drifted in the first place.
@@ -117,7 +117,7 @@ Configuration-first rule: if behavior might reasonably vary per user, add a conf
 
 Two invariants, both learned from a log that reached 9.3 GB:
 
-**One entry, one physical line.** `formatLogValue` needs *both* `compact: true` and `breakLength: Infinity`. The Node docs read as though the default `compact: 3` suffices — it does not. The number counts inner elements united, not a threshold, so it only collapses payloads nesting no deeper than that count. On a real 4-level error payload: `compact: 3` → 10 lines, `compact: 1` → **22**, `compact: true` → 1. `tests/unit/log-format.test.ts` pins this; do not "simplify" it away. Multi-line dumps also break every `grep` recipe in `wiki/EN-Logging-Troubleshooting.md`.
+**One entry, one physical line.** `formatLogValue` needs *both* `compact: true` and `breakLength: Infinity`. The Node docs read as though the default `compact: 3` suffices — it does not. The number counts inner elements united, not a threshold, so it only collapses payloads nesting no deeper than that count. On a real 4-level error payload: `compact: 3` → 10 lines, `compact: 1` → **22**, `compact: true` → 1. `tests/unit/log-format.test.ts` pins this; do not "simplify" it away. Multi-line dumps also break `copilot-relay logs --errors`, `logs --request` and every line search.
 
 **Retention needs rotation.** The active file is `copilot-relay.<local-date>.log`, resolved for each entry when it is logged, so it rotates at local midnight with no timer. Retention ages files by the **filename date**, never by mtime, which every append refreshes; a file without a valid date in its name is left alone. Local date, not UTC — `logRetentionDays` is a human "how many days" setting.
 

@@ -246,7 +246,7 @@ Lists the models Copilot offers your account. A listed model is not tested: use 
 | `--total-timeout` | Seconds for all tests. Default 300. |
 
 The options after `--deep` need `--deep`, and a search cannot be combined with it.
-[Configuration](EN-Configuration.md) explains the results of `--deep`.
+[Logs and troubleshooting](EN-Logging-Troubleshooting.md) explains the results of `--deep`.
 
 `COST` is in USD per million input and output tokens, or `1×` premium requests per call. The color
 runs from green for the cheapest output price shown to red for the dearest. `[1m]` marks a context
