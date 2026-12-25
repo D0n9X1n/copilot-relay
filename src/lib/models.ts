@@ -207,7 +207,7 @@ export const refusedModelField = (error: unknown, requested: unknown): string =>
     return ""
   }
 
-  const name = [...scrubLogSecrets(terminalText(requested))].slice(0, maxLoggedNameLength).join("")
+  const name = scrubLogSecrets(terminalText(requested)).slice(0, maxLoggedNameLength)
   return ` requested_model=${JSON.stringify(name)}`
 }
 

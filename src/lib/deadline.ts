@@ -1,7 +1,7 @@
 // One upstream deadline per operation: a relay request, a CLI command's catalog load, preflight or a
 // model probe. The operation owns the timer and disposes it when it settles, so a finished request
 // holds no timer and nothing that timer would keep alive.
-export interface UpstreamDeadline {
+interface UpstreamDeadline {
   // Aborts with a TimeoutError when the time runs out; never aborts for a deadline of 0.
   signal: AbortSignal
   // Clears the timer. Safe to call more than once.

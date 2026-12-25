@@ -120,7 +120,9 @@ Copilot 用一个 GPT 模型执行，Claude 再根据结果回答。Codex 把每
   失败结果交回 Claude，Claude 仍会回答。
 - Claude 拿到结果后再次搜索时，Codex 会用 `unsupported call: web_search` 回答该调用，Claude 从那里
   继续。
-- Codex 的 `web_search = "cached"` 和 `"live"` 执行同样的搜索。它的位置和上下文大小设置不会使用。
+- Codex 的 `web_search = "cached"` 或 `"live"` 以 `external_web_access` 传给 Copilot，与 GPT 模型相同。
+  Copilot 接受这个设置，但不说明是否遵守，所以仅缓存的搜索仍可能读取实时网页。indexed 模式按 live 发送。
+  Codex 的位置和上下文大小设置不会使用。
 - `web_search = "disabled"` 时没有该工具；请求带有 `allowed_domains` 或 `tool_choice: "required"`
   时，中继的搜索无法遵守，所以也会去掉该工具。
 

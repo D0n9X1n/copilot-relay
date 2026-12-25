@@ -156,7 +156,7 @@ export const renderSetupReport = (
 }
 
 /** The targets named on the command line, or every target when none is named. */
-export const parseSetupTargets = (names: Array<string>): Array<SetupTarget> => {
+const parseSetupTargets = (names: Array<string>): Array<SetupTarget> => {
   if (names.length === 0) {
     return [...setupTargets]
   }

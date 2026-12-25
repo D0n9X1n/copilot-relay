@@ -31,7 +31,7 @@ export interface JobState {
 /** A job that cannot be written, loaded or removed. The message is for the user and is complete. */
 export class BackgroundJobError extends Error {}
 
-export interface JobCommand {
+interface JobCommand {
   node: string
   /** The installed `copilot-relay` script. */
   entry: string
@@ -264,6 +264,10 @@ const taskScheduler: Platform = {
       await fs.writeFile(file, `\uFEFF${content}`, "utf16le")
       await must("create the background job", "schtasks.exe", ["/Create", "/TN", jobName, "/XML", file, "/F"])
       await must("start the background job", "schtasks.exe", ["/Run", "/TN", jobName])
+    } catch (error) {
+      // Left alone, a created task would start the relay within a minute.
+      await run("schtasks.exe", ["/Delete", "/TN", jobName, "/F"])
+      throw error
     } finally {
       await fs.rm(directory, { recursive: true, force: true })
     }

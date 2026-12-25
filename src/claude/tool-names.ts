@@ -35,9 +35,6 @@ export const getToolNameMapperOptionsForModel = (
   return { allowDots: false, maxNameLength: defaultToolNameMaxLength }
 }
 
-export const getClaudeToolNameMaxLength = (modelId: string): number =>
-  getToolNameMapperOptionsForModel(modelId).maxNameLength
-
 const makeHash = (value: string): string =>
   createHash("sha1").update(value).digest("hex").slice(0, hashLength)
 

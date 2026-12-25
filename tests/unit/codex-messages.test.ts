@@ -100,7 +100,7 @@ test("toClaudeRequest puts two groups of searches in separate assistant messages
   const group = (id: string) => ({ type: "reasoning", summary: [], encrypted_content: encodeSearches([
     { type: "server_tool_use", id, name: "web_search", input: { query: id } },
     { type: "web_search_tool_result", tool_use_id: id, content: [] },
-  ]) })
+  ], [0]) })
   const { payload } = toClaudeRequest({ model: "m", input: [userText("Go"), group("a"), group("b"), userText("On")] }, "claude-opus-5.5", opus)
   const messages = (payload as unknown as JsonRecord).messages
   assert.deepEqual(messages.map((turn: JsonRecord) => [turn.role, turn.content.length]), [["user", 1], ["assistant", 2], ["assistant", 2], ["user", 1]])

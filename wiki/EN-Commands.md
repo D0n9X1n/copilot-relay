@@ -40,7 +40,7 @@ allows, a colored `cache --timeline` also prints a color key. `--json` is never 
 | `start` | Runs the relay in the foreground | GitHub, Copilot |
 | `stop` | Stops every relay it finds, on any port | Nothing |
 | `restart` | Runs `stop`, then `start` | GitHub, Copilot |
-| `status` | Shows whether the relay on the configured port is running and usable | The relay; with `--deep`, Copilot through it |
+| `status` | Shows whether the relay on the configured port is running and usable | The relay; npm, at most once a day; with `--deep`, Copilot through the relay |
 | `auth` | Signs in to GitHub with a device code | GitHub |
 | `setup` | Applies reviewed client settings or supplies manual steps | GitHub, Copilot |
 | `models` | Lists, searches, tests or selects Copilot models | GitHub, Copilot |
@@ -193,6 +193,7 @@ copilot-relay 0.8.0 · http://127.0.0.1:4142
   ✓ process   running (pid 65686, up 2d 21h)
   ✓ health    ok (3ms)
   – upstream  not checked (use --deep)
+  ! recent    58 requests, 7 failed (network)
   ✓ models    gpt-6.2-astra[1m], claude-opus-5.5[1m]
 
 Files
@@ -206,6 +207,26 @@ Config
     host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
+
+The `recent` row counts the last hour's requests to `/v1/messages` and `/v1/responses`. It reads them from the local log, so it needs no request of its own. A stream that broke after HTTP 200 counts as failed. A request the client ended itself does not. Nor does a Codex stream that simply stops without an error, because the log does not record that as a failure. The row names the most common cause:
+
+| Cause | `--json` key | Meaning |
+| --- | --- | --- |
+| `network` | `network` | Copilot could not be reached, or the connection broke. |
+| `upstream 5xx` | `upstream5xx` | Copilot answered with a server error. |
+| `rate limit` | `rateLimit` | Copilot answered `429`. |
+| `refused locally` | `refused` | The relay refused the request, for example for a model that is not selected. |
+| `other` | `other` | Anything else, such as a request Copilot rejected or a timeout. |
+
+The mark is `✓` with no failures, `!` with any, and `–` with no requests. It is also `–` when the log is missing or cannot be read, and with `logLevel: error`, which does not log requests that work. `status --json` has the counts under `recent`: `requests`, `failed` and every cause under `causes`. `recent` is `null` when the hour is unknown, and absent when no relay runs. Failed requests never change the exit code.
+
+An `update` row appears when npm has a newer version. It names the version and the command that installs it:
+
+```text
+  ! update    1.1.0 is available: npm install -g copilot-relay@latest
+```
+
+`status` asks `registry.npmjs.org` for the latest `copilot-relay`, at most once a day, through `upstreamProxy`. The request is a plain `GET` with no version, account or machine data. The whole check has two seconds. One that fails says nothing and also waits a day. The answer is kept in `~/.copilot-relay/update-check.json`. Before that directory exists, `status` does not ask. A prerelease is named only when the installed version is one. `status --json` has `update` with a `version` only when the row would show. The check never changes the exit code, and nothing is updated by itself. The relay process never contacts npm. Set `updateCheck: false` in `config.yaml` to turn the check off.
 
 Each time you run `status`, it checks the settings files for the clients you picked in setup and lists the other clients separately. “Changed since setup” compares the file with **this client’s** last verified setup. Any byte can differ, even whitespace. For example, setting up just the Codex app can refresh a catalog shared with Codex CLI; the CLI then correctly shows a change. This does not mean someone edited the file or the client is broken. For a GUI that needs an import or a manual step, a prepared file or instructions do not prove the app used them. To confirm that, reopen the app and check its model picker.
 

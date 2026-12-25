@@ -466,10 +466,12 @@ const claudeEvents = [
   { type: "message_stop" },
 ]
 
-const replyClaudeSse: Reply = (response) => {
+const replyClaudeEvents = (events: Array<{ type: string }>): Reply => (response) => {
   response.writeHead(200, { "content-type": "text/event-stream" })
-  response.end(claudeEvents.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""))
+  response.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""))
 }
+
+const replyClaudeSse = replyClaudeEvents(claudeEvents)
 
 const opusEntry: [string, Record<string, unknown>] = ["claude-opus-5.5", {
   supportedEndpoints: ["/v1/messages", "/chat/completions"],
@@ -512,6 +514,17 @@ test("a Claude model reaches Copilot's native Messages API and its stream comes 
   assert.deepEqual(completed?.response.output.map((item: { type: string }) => item.type), ["reasoning", "message", "function_call"])
   assert.equal(completed?.response.output[2].arguments, "{\"cmd\":\"ls\"}")
   assert.equal(completed?.response.usage.input_tokens_details.cached_tokens, 1000)
+})
+
+test("tool arguments that are not JSON reach Codex as they came, so the model can correct them", async (t) => {
+  const broken = '{"cmd":"ls'
+  const events = claudeEvents.map((event) =>
+    event.delta?.type === "input_json_delta" ? { ...event, delta: { ...event.delta, partial_json: broken } } : event)
+  const relay = await startRelay(t, replyClaudeEvents(events), { models: [["gpt-6-astra", astra], opusEntry] })
+
+  const completed = readEvents(await (await relay.send(codexBody({ model: "claude-opus-5.5", tools: [execTool] }))).text()).at(-1)
+  assert.equal(completed?.type, "response.completed")
+  assert.equal(completed?.response.output[2].arguments, broken)
 })
 
 test("the next Codex turn sends Claude's signed thinking and the tool result back upstream", async (t) => {
@@ -692,8 +705,52 @@ test("a search beside a client tool call keeps the call for Codex and answers bo
 
   const { messages } = claudeCalls(relay)[1]!.body
   assert.deepEqual(messages.map((message: { role: string }) => message.role), ["user", "assistant", "user"])
-  assert.deepEqual(messages[1].content.map((block: { type: string; id: string }) => [block.type, block.id]), [["tool_use", "toolu_ls"], ["tool_use", "toolu_search"]])
+  assert.deepEqual(messages[1].content.map((block: { type: string; id: string }) => [block.type, block.id]), [["tool_use", "toolu_search"], ["tool_use", "toolu_ls"]])
   assert.deepEqual(messages[2].content.map((block: { tool_use_id: string }) => block.tool_use_id).sort(), ["toolu_ls", "toolu_search"])
+})
+
+test("text between two searches keeps its place on the next request, so the cached prefix holds", async (t) => {
+  const relay = await startSearchRelay(t, [
+    { stop: "tool_use", blocks: [{ type: "text", text: "First." }, searchCall("toolu_a"), { type: "text", text: "Then." }, searchCall("toolu_b")] },
+    { stop: "end_turn", blocks: [{ type: "text", text: "Found it." }] },
+    { stop: "end_turn", blocks: [{ type: "text", text: "Yes." }] },
+  ])
+  const final = readEvents(await (await relay.send(claudeSearchBody())).text()).at(-1)
+  await (await relay.send(claudeSearchBody({ input: [userTurn("Reply with ok."), ...asCodexReplays(final?.response.output), userTurn("Sure?")] }))).text()
+
+  const [, answer, next] = claudeCalls(relay).map((request) => withoutCacheMarks(request.body).messages)
+  assert.deepEqual(next.slice(0, answer.length), answer)
+})
+
+for (const access of [true, false, undefined]) {
+  test(`the search sends Codex's external_web_access ${access} to Copilot, and never to Claude`, async (t) => {
+    const relay = await startSearchRelay(t, [
+      { stop: "tool_use", blocks: [searchCall("toolu_a")] },
+      { stop: "end_turn", blocks: [{ type: "text", text: "Found it." }] },
+    ])
+    const search = { type: "web_search", ...(access !== undefined && { external_web_access: access }) }
+    await (await relay.send(claudeSearchBody({ tools: [search] }))).text()
+
+    assert.deepEqual(responsesCalls(relay)[0]?.body.tools, [access === undefined ? { type: "web_search_preview" } : search])
+    assert.equal(JSON.stringify(claudeCalls(relay)[0]?.body.tools).includes("external_web_access"), false)
+  })
+}
+
+test("a prompt too long only for the answer after a search reaches Codex as context_length_exceeded", async (t) => {
+  let passes = 0
+  const relay = await startRelay(t, (response, request) => {
+    if (request.path === "/responses") {
+      replyJson(200, searchReply)(response, request)
+    } else if (++passes === 1) {
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      response.end(claudePassEvents({ stop: "tool_use", blocks: [searchCall("toolu_a")] }, 0))
+    } else {
+      replyJson(400, { error: { message: "prompt token count of 1100000 exceeds the limit of 1000000", code: "model_max_prompt_tokens_exceeded" } })(response, request)
+    }
+  }, { models: [["gpt-6-astra", astra], opusEntry] })
+  const final = readEvents(await (await relay.send(claudeSearchBody())).text()).at(-1)
+  assert.equal(final?.type, "response.failed")
+  assert.equal(final?.response.error.code, "context_length_exceeded")
 })
 
 for (const [failure, input, search] of [

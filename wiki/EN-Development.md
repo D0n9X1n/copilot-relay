@@ -2,27 +2,9 @@
 
 [中文](ZH-Development.md)
 
-Setup, checks, and the workflow every change goes through. For the design map see
-[Architecture](EN-Architecture.md); for the mechanics and invariants see
+Setup, checks, and the workflow every change goes through. The design is in
+[Architecture](EN-Architecture.md), and the rules a change could break are in
 [Internals](EN-Internals.md).
-
-## Goal and scope
-
-`copilot-relay` is just another relay for Claude Code and Codex to use a GitHub
-Copilot subscription. The public API serves Claude Code and Codex:
-
-- `POST /v1/messages`
-- `POST /v1/messages/count_tokens`
-- `GET /v1/models`
-- `GET /healthz`
-- `GET|HEAD /api/hello`
-- `POST /v1/responses` (Codex CLI and the Codex app)
-
-The relay may call Copilot `/chat/completions`, `/responses` or native `/v1/messages`
-internally. `POST /v1/responses` is the one public OpenAI-compatible route, added for
-Codex; do not expand the public surface further without a product decision. Unknown admitted routes return `500` with bounded
-compatibility diagnostics. Host/Origin/JSON admission is not network authentication;
-keep real listeners on loopback. See [Architecture](EN-Architecture.md).
 
 ## Setup and checks
 
@@ -34,158 +16,93 @@ npm run test:integration
 npm run build
 ```
 
-Use the committed `package-lock.json`; CI/release installs use `npm ci`, not an
-unlocked dependency resolution. Keep root package and lockfile versions aligned.
+Install with `npm ci`, so the committed `package-lock.json` decides the versions. `npm test` runs
+both suites.
 
-`npm test` runs the unit and integration suites together. Tests use Node's
-built-in runner via `tsx`, with `scripts/test-bootstrap.mjs` preloaded first to
-isolate `HOME`, `USERPROFILE`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and temporary paths **before any source import**.
-Focused tests must retain that preload; see [Internals](EN-Internals.md).
-The wiki publisher and code-style tests also require Python
-3.12 or newer (`python3` on POSIX, `python` on Windows, or the executable named by
-`PYTHON`). CI provisions Python 3.12 on all six legs. Python is a
-development dependency only, not a requirement for running the relay.
+The tests also need these tools on `PATH`:
 
-Offline release-pipeline tests also need Git, Bash, `jq`, `mkdir`, `cp`, `mktemp`, `rm`,
-`basename`, `cmp`, `grep`, and a `tar` that reads archives from standard input on
-PATH. Git Bash supplies the shell and Unix utilities on Windows; install `jq`
-separately if absent. Both Windows' BSD tar and Git's GNU tar are supported:
-`package-smoke.mjs` lists and extracts the same checksummed bytes through stdin,
-with the extraction directory set as the child working directory rather than a
-Windows drive-qualified archive argument.
+- Python 3.12 or newer, for the wiki and code-style tests. It is `python3`, `python` on Windows, or
+  the program that `PYTHON` names. The relay itself needs no Python.
+- Git, Bash, `tar`, `jq` and the usual Unix tools, for the release tests. On Windows, Git Bash has
+  all of them except `jq`.
 
-Prefer unit tests for pure logic — config validation, model routing, token-count
-heuristics, Claude/Copilot protocol edge cases. Use integration tests only when
-Hono routing or mocked upstream behavior is part of the contract.
+Run one test file with the same preload the npm scripts use. It gives the process a private home and
+temporary folder **before any source is imported**, so a test cannot touch your real settings:
 
-Integration tests mock the upstream GitHub Copilot API with a local HTTP server.
-They must never call real Copilot services.
+```sh
+node --import ./scripts/test-bootstrap.mjs --import tsx --test tests/unit/wiki-docs.test.ts
+```
+
+Use a unit test for logic, and an integration test only when the server or the mocked upstream is
+part of what you check. No test may call the real Copilot or GitHub. Test rules, such as how to
+redirect the home folder and read logs, are in [Internals](EN-Internals.md).
 
 ## Supported runtimes and CI
 
-`package.json` requires Node `>=22`. CI (`.github/workflows/ci.yml`) runs a
-matrix of **Node 22 and 26** across **`ubuntu-latest`, `macos-latest`, and
-`windows-latest`** — six legs, all of which must be green:
-
-- install locked dependencies with `npm ci`
-- typecheck
-- unit tests
-- integration tests
-- build
-
-Windows is not decorative. It is why any suite touching the config or log path
-must set both `HOME` and `USERPROFILE`; see the testing section of
-[Internals](EN-Internals.md).
-
-## CLI lifecycle
-
-```sh
-copilot-relay auth
-copilot-relay start
-copilot-relay status
-copilot-relay restart
-copilot-relay stop
-```
-
-`status` and `stop` detect a running relay differently and deliberately so —
-`status` is scoped to a port, `stop` scans globally. The reasoning, and the exit
-code contract, are in [Internals](EN-Internals.md).
+`package.json` requires Node `>=22`. `.github/workflows/ci.yml` runs **Node 22 and 26** on
+**`ubuntu-latest`, `macos-latest` and `windows-latest`**. All six legs must pass: install,
+typecheck, unit tests, integration tests, build.
 
 ## Workflow: milestone → issue → PR → release
 
-This is the standard for all work. Nothing lands on `main` without an issue and a
-PR.
+Nothing lands on `main` without an issue and a PR.
 
-1. **Milestone first.** Titled exactly like the release tag it ships in
-   (`v0.2.4`). Create it before the issues that target it.
-2. **Issue.** Every change gets one, on the milestone. Labels: `bug`,
-   `enhancement`, `documentation`, `question`.
-3. **PR.** Branch off `main`, `Closes #N` in the commit body so the issue
-   auto-closes on merge. Put the PR on the milestone too. Fill in
-   `.github/pull_request_template.md`. Merge commit, delete the branch — the
-   remote keeps only `main` plus active branches.
-4. **Release.** Bump `package.json`, commit as `Release vX.Y.Z`, tag, push. Close
-   the milestone.
-
-Some history predates this — `v0.2.2` shipped by direct push and has no PR — but
-it is the rule going forward.
+1. **Milestone.** Its title is exactly the release tag it ships in, such as `v1.2.0`. Create it
+   first.
+2. **Issue.** Every change has one, on the milestone. Labels: `bug`, `enhancement`, `documentation`,
+   `question`.
+3. **PR.** Branch off `main`. Put `Closes #N` in the commit body, so the merge closes the issue. Put
+   the PR on the milestone and fill in `.github/pull_request_template.md`. Use a merge commit and
+   delete the branch.
+4. **Release.** See [Releasing](#releasing). Close the milestone when it has shipped.
 
 ### Required post-merge cleanup
 
-A merged PR is not complete until its inactive feature branches and temporary
-worktrees are cleaned up, or preserved exceptions are explicitly reported.
+A PR is not complete until its inactive branches and worktrees are gone, or you have reported why
+one stays.
 
-1. Confirm the PR is merged and fetch the current base branch. Check
-   `git status --short`, `git worktree list --porcelain`, and branch ancestry;
-   a branch's age or name does not prove its work was merged.
-2. Check which sessions own the worktrees and locks. Never remove an active
-   worktree or clear another session's lock merely to make cleanup succeed.
-3. Switch away from the merged feature branch only in a checkout you own.
-   Remove clean, inactive worktrees before deleting their local branches with
-   `git branch -d`. Use ordinary `git worktree remove`, not forced removal.
-4. Delete the confirmed merged remote branch if it remains, then run
-   `git fetch --prune origin`. Keep `main` and genuinely active branches.
-5. Report the final working-tree status, remaining branches/worktrees, and any
-   preserved exceptions. Remove only disposable build outputs, never credentials,
-   runtime state, or another session's files.
+1. Confirm that the PR is merged and fetch the base branch. Check `git status --short`,
+   `git worktree list --porcelain` and the branch's ancestry. A name or an age does not prove that
+   work was merged.
+2. Check which session owns each worktree and lock. Never remove an active worktree or another
+   session's lock.
+3. Leave the merged branch only in a checkout you own. Remove clean, inactive worktrees with plain
+   `git worktree remove`, then delete their branches with `git branch -d`.
+4. Delete the merged remote branch if it remains, then run `git fetch --prune origin`. Keep `main`
+   and active branches.
+5. Report the final status, what remains and why. Remove only build output that can be made again,
+   never credentials, runtime state or another session's files.
 
-Uncommitted changes or unique commits block ordinary deletion. Preserve them in
-place, or create and verify a private recovery archive before an explicitly
-agreed stale-work cleanup. Do not use forced deletion to bypass these checks.
+Uncommitted changes or unique commits stay where they are. Before an agreed cleanup of stale work,
+make and check a private archive first. Never force a deletion to get past these checks.
 
-`git branch -d` relies on ancestry and can refuse a squash/rebase-merged branch.
-For that case only, `git branch -D` is permitted after confirming all of these:
+`git branch -d` can refuse a squash- or rebase-merged branch. Only then, `git branch -D` is allowed,
+after all of these hold:
 
-- The PR is merged and its merge result is reachable from the current base.
-- The local branch tip exactly matches the PR's head commit recorded at merge,
-  not the resulting squash/rebase commit. Extra or rewritten local commits mean
-  preserve the branch, even when the original PR diff landed.
-- All changes from that recorded PR head landed. `git cherry -v main <branch>`
-  with no `+` entries confirms per-commit patch equivalence; a multi-commit squash
-  may still show `+`, so compare the complete PR diff with its squash commit.
+- The PR is merged, and its result is reachable from the current base.
+- The local branch tip is exactly the PR head recorded at merge. If you have extra or rewritten
+  commits, keep the branch.
+- Every change of that head has landed. `git cherry -v main <branch>` without a `+` line proves it.
+  After a multi-commit squash it can still show `+`; then compare the whole PR diff with the squash
+  commit.
 
-Recheck each branch tip immediately before deletion, including the remote tip;
-if it changed or the recorded PR head/equivalence cannot be verified, preserve it.
-Never infer safety from a PR being closed, or use this exception to force-remove
-a dirty or active worktree.
+Check each local and remote tip again right before you delete it. If it moved, or you cannot verify
+it, keep it. A closed PR is not proof of a merge.
 
 ### Milestone membership
 
-Membership is decided by **commit ancestry, not close dates**. Use
-`git tag --contains <merge-sha>` and take the earliest tag. Close timestamps are
-misleading: an issue closed minutes after a tag ships in the *next* release, and
-three issues were assigned wrongly this way before being corrected.
-
-Items closed `wontfix` / `NOT_PLANNED` get **no milestone** — they shipped
-nothing, and attaching them misrepresents the release.
+**Commit ancestry decides membership, not close dates.** Run `git tag --contains <merge-sha>` and
+take the earliest tag. An issue closed minutes after a tag ships in the *next* release. Items closed
+as `wontfix` or `NOT_PLANNED` get no milestone, because they shipped nothing.
 
 ## Releasing
 
-**Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on a
-`v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm
-cannot be meaningfully unpublished. There is no dry run.
+**Pushing a tag cannot be undone.** `.github/workflows/publish.yml` starts on a
+`v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. There is no dry run,
+and npm has no real unpublish.
 
-Stable releases use `vX.Y.Z`; prereleases use a matching SemVer prerelease tag,
-such as `vX.Y.Z-rc.N`. Create one annotated version tag on the verified merge
-commit. Do not create codename or prefixed tags such as `apollo-…`, or a second
-tag beside it.
-
-The workflow first requires the tagged commit to be on `main` with a successful
-`main` CI run for that exact commit. It then validates the tag's committed
-package/lockfile versions, builds one locked candidate artifact, and gates all
-three publishing jobs on six source-test **and packed-artifact smoke** legs.
-`validate` refuses a tag that moved after the provenance check. The two registry
-publishers then publish the validated commit's tested bytes and do not read the
-tag again. The GitHub release compares both the checked-out tag and the exact
-tag ref on the remote with the validated commit: before it generates the notes,
-just before each create, upload and edit, and after the last write. A tag that
-moved, or could not be read, stops the job and fails it. It never deletes a
-release: an unreadable tag is not proof of a move, and the release at the tag
-may no longer be the one the job wrote. A failure after a write means a person
-checks the release; it does not undo the registry publishes. Repository tag
-protection that forbids moving `v*` tags closes the last gap, between a check
-and the write after it. Run the full local gate on the exact tree being tagged anyway: CI passing on the PR is
-not the same tree as the release commit.
+A stable release is `vX.Y.Z`. A prerelease is `vX.Y.Z-rc.N`. Create one annotated tag on the
+verified merge commit, with no prefix or code name, and no second tag beside it.
 
 ```sh
 gh pr checks <N>                          # all legs green first
@@ -204,144 +121,90 @@ gh issue list --state open && gh pr list --state open   # both must be empty
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
 
-Leave nothing open at release: before tagging, no issue and no pull request may
-be open. Tag the same merge SHA you previewed and checked, not an implicit `HEAD`
-that another merge may have moved.
+- `npm version` must change both `package.json` and `package-lock.json`. Commit both.
+- Run the full gate on the tagged tree even when the PR passed: it is not the same tree.
+- Leave nothing open. Before you tag, no issue and no PR may be open.
+- Tag the SHA you checked, never `HEAD`, which another merge can move.
+- `<previous-tag>` is the previous stable tag for a stable release, and the previous tag of any kind
+  for a prerelease.
 
-`npm version ... --no-git-tag-version` must update both `package.json` and
-`package-lock.json`; include both in the release commit. Then verify all publish
-jobs and actual availability (`npm view copilot-relay version` and
-`gh release view vX.Y.Z`) before closing the milestone.
+Afterwards, check that every publish job passed, then run `npm view copilot-relay version` and
+`gh release view vX.Y.Z`, and close the milestone.
 
-### Immutable candidate gate
+### What the workflow checks
 
-`.github/workflows/publish.yml` resolves the release tag to one commit and checks
-its package version against the committed lockfile. `candidates` performs one
-`npm ci` and build, packs the npm tarball with scripts disabled, and derives the
-GitHub Packages tarball by changing only the scoped package name while keeping
-`dist` identical. Both tarballs and their `SHA256SUMS` enter one workflow artifact.
+| Job | What it does |
+| --- | --- |
+| `provenance` | Refuses a commit that is not on `main` or has no green `main` CI run of its own |
+| `validate` | Refuses a tag that moved, or that does not match the version in both package files |
+| `candidates` | Installs and builds once, then packs the npm and GitHub Packages tarballs with `SHA256SUMS`. They differ only in the package name |
+| `test` | On all six legs: the full source checks, then `scripts/package-smoke.mjs` on both tarballs |
+| `publish-npm`, `publish-github` | Publish exactly the tested bytes, with scripts disabled |
+| `github-release` | Creates or updates the GitHub Release with the npm tarball and `SHA256SUMS` |
 
-All **Node 22/26 × Linux/macOS/Windows** legs run source typecheck/unit/integration/
-build and download those exact candidates. `scripts/package-smoke.mjs` checks
-checksums, package name/version, then runs only packed JavaScript in an isolated
-home with production dependencies from that leg's lockfile install. It exercises
-help, the running version, exact token counts from two bundled tokenizers (which
-`start` loads before its server listens) and both translated model routes against a guarded
-local mock. It checks the ordered defaults in the packed template, asserts startup
-probes only the first model and compares isolated client profiles before and after serving. It cannot call real Copilot or the installed relay, and it cleans up
-only its own child, sockets and temporary files.
+`scripts/package-smoke.mjs` checks the checksums, then runs only the packed code in a private home
+against a local mock. It checks help, version, token counts, both model routes, that startup tests
+only the first model, and that no client setting changes. It cannot reach Copilot or an installed
+relay.
 
-Publish jobs verify and publish the already-gated tarball bytes with scripts
-disabled: no publish-time rebuild or version rewrite. On rerun, a registry version
-is skipped only if its `dist.integrity` matches the candidate. Different integrity
-or a lookup failure other than a confirmed missing version aborts publication.
-Existing GitHub Release assets are downloaded and byte-compared; missing assets
-may be added, differing assets are never clobbered. A rerun is not permission to
-replace immutable artifacts. Release notes may still be updated separately.
+**A rerun never replaces what is published.** A registry version is skipped only when its
+`dist.integrity` matches the candidate; anything else stops the job. Release files that exist are
+compared byte by byte, and only missing ones are added. The notes are written again.
 
-### Release-note generation
+**The release job watches the tag.** It compares the local and the remote tag with the validated
+commit before the notes, before every write and after the last one. A tag that moved or cannot be
+read fails the job. It never deletes a release and cannot undo the registry publishes, so a failure
+after a write needs a person. A repository rule that forbids moving `v*` tags closes the last gap.
 
-GitHub writes the list of changes. The `github-release` job calls the
-`releases/generate-notes` API, which returns one line per merged pull request, with
-its title, author and link, and a link to the full comparison. Write PR titles for
-release readers. The job puts the npm install command and a link to `SHA256SUMS`
-above the list. It uses the same text to create a release and to update an existing
-one on a rerun.
+### Release notes
 
-The job passes the previous tag to the API. A stable release starts at the previous
-stable tag, so its notes include everything its prereleases listed. A prerelease
-starts at the previous tag of any kind. The previous tag is the nearest one in the
-history before the tagged commit, not the highest version number, and tags that do
-not look like `vX.Y.Z` are skipped. If the job finds no
-previous tag, or the API call fails, it stops before it writes to the GitHub Release.
+GitHub writes the list: one line per merged PR since the previous tag, with title, author and link.
+Write PR titles for release readers. A direct push to `main` and the resolved issues are not in the
+list. The job adds the npm install command and a link to `SHA256SUMS` above it.
 
-GitHub lists only pull requests. A commit pushed directly to `main` is not in the
-notes, and neither are the resolved issues; each pull request links its own issue.
+The previous tag is the nearest version tag in the history before the tagged commit, not the highest
+number. A stable release skips prerelease tags, so its notes cover everything they listed. If there
+is no such tag, or the API call fails, the job stops before it writes.
 
-A release can add hand-written sections, such as breaking changes or measurements,
-in `release-notes/<tag>.md`. The job reads that file from the tagged commit and adds
-it after the generated list, so a rerun adds the same sections. The file must be a
-regular file, not a symlink or an executable; otherwise the job stops before it
-writes to the GitHub Release. Commit it in the feature PR, where it is reviewed like
-any other file.
-
-Notes do not gate the parallel npm and GitHub Packages jobs: verify all publish
-jobs, not just package availability.
-
-Before tagging, preview the notes for the exact merge commit. The command needs no
-tag and creates nothing. `$sha` must be the full hash:
-
-```sh
-gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body
-git log --first-parent --oneline <previous-tag>.."$sha"
-```
-
-The second command lists what landed on `main`. Each line must be a pull request in
-the notes. Any other line is a direct push, which the notes leave out.
-
-The GitHub Release is titled `copilot-relay vX.Y.Z`. A
-prerelease tag (one with a hyphen, such as `v1.2.0-rc.1`) publishes to npm's `next`
-dist-tag on both registries and creates a GitHub prerelease, so it never becomes
-`latest`.
+For hand-written sections, such as breaking changes, commit `release-notes/<tag>.md` in the feature
+PR. The job adds it after the list. It must be a regular file, not a symlink.
 
 ### Publishing details
 
-- `0.0.x` versions were used for registry publishing smoke tests; they are still real, irreversible publications. Use offline candidate smoke tests for development.
-- Pushing a `vX.Y.Z` tag creates or updates the GitHub Release and uploads the npm
-  tarball plus `SHA256SUMS`.
-- npm publish uses npm Trusted Publishing with GitHub Actions OIDC, so it
-  requires `id-token: write` in the workflow instead of `NPM_TOKEN`.
-- Configure npm's trusted publisher for repository `D0n9X1n/copilot-relay` and
-  workflow filename `publish.yml`; npm matches these fields exactly.
-- GitHub Packages publish uses `GITHUB_TOKEN`.
-- The GitHub package is published as `@<owner>/copilot-relay`.
+- A prerelease goes to the `next` dist-tag on both registries and is a GitHub prerelease. It never
+  becomes `latest`.
+- npm uses Trusted Publishing, so the workflow needs `id-token: write` and no `NPM_TOKEN`. On npm,
+  the trusted publisher must be exactly repository `D0n9X1n/copilot-relay` and workflow
+  `publish.yml`.
+- GitHub Packages uses `GITHUB_TOKEN` and the name `@<owner>/copilot-relay`.
+- The publish jobs run side by side. Release notes do not hold back the packages, so check every
+  job.
 
 ## Documentation
 
-`wiki/` is the **only** in-repo documentation tree and the source for the GitHub
-Wiki tab. `.github/workflows/publish-wiki.yml` publishes relevant changes on
-`main`. It runs `scripts/publish-wiki.py build wiki wiki-repo`, renaming
-`README.md` to `Home.md` and rewriting flat internal `.md` link destinations
-(including links back to `README.md`). Inline code, fenced code, external URLs,
-and same-page anchors are preserved. The workflow and tests run this same script,
-not independent regular-expression copies.
+`wiki/` is the **only** documentation in the repository and the source of the GitHub Wiki tab.
+`.github/workflows/publish-wiki.yml` publishes it from `main` with `scripts/publish-wiki.py`, which
+renames `README.md` to `Home.md` and removes `.md` from links. An edit made in the browser is lost
+at the next publish.
 
-Rules that keep publishing correct:
+- **Flat.** Only top-level `.md` pages. Folders and symlinks are refused.
+- **Links keep `.md`**, such as `](EN-Internals.md)`, so they also work in the repository.
+- **No link to a heading of another page.** `](EN-Internals.md#section)` is refused. A same-page
+  `#anchor` is fine.
+- **English and 中文 match.** Every `EN-` page has a `ZH-` page with the same structure and facts,
+  changed in the same commit.
+- **The sidebar links every page once per language.** Add a new page to both groups of
+  `wiki/_Sidebar.md`.
+- **Diagrams use Mermaid**, with about twelve nodes at most.
 
-- **Flat only.** The script accepts only top-level `.md` pages and rejects
-  subdirectories and symlinks; it preserves the destination's `.git` metadata
-  and non-page files, and removes only stale top-level `.md` files.
-- **Source links keep `.md`** — `](EN-Internals.md)` — so they resolve when
-  browsing the folder in the repo. The workflow strips the extension for the tab.
-- **No cross-page anchors.** An actual link like `](EN-Internals.md#section)`
-  is rejected before publishing; the transform does not rewrite it. Same-page
-  `#anchor` links and examples inside code are fine.
-- **English and 中文 stay synchronized.** Every `EN-` page has a `ZH-`
-  counterpart with matching structure.
-- **The sidebar links every page.** `wiki/_Sidebar.md` is the one page with no
-  `EN-`/`ZH-` pair and the only underscore page the publisher accepts; GitHub
-  shows it beside every page. It has an English group, open, and a 中文 group,
-  folded, and each links Home and every page of its language exactly once. A new
-  or renamed page goes into both groups in the same change.
+A change to a path, option or command that users see is not finished until `wiki/` shows it.
 
-**One-way.** Edits made in the wiki tab's browser editor are overwritten on the
-next publish. Change `wiki/`.
+`tests/unit/wiki-docs.test.ts` and `tests/unit/wiki-sidebar.test.ts` enforce these rules in the unit
+suite. They also fail when a Commands page misses a command or an option. Check the publisher itself
+with `python3 scripts/publish-wiki_tests.py`. For an offline preview, build into an empty folder
+with `publish-wiki.py build wiki <folder>`, then run `verify` on it.
 
-The wiki used to be a separate repo, outside the PR surface. #21 changed the log
-filename in v0.2.3, the wiki was not updated, and 30 stale log paths survived two
-releases before #29 caught them — every documented `tail` and `grep` silently
-matching nothing. In-repo, that change and its doc update land in the same
-review. Treat a user-visible path, flag, or command change as incomplete until
-`wiki/` reflects it.
-
-### The README screenshot
-
-`npm run screenshot` regenerates `.github/assets/models.svg` with a fixed synthetic catalog and the same table and selection-guide renderers as `copilot-relay models`. It does not launch a CLI, read credentials, or contact the network. The prices and windows are examples, not current quotes. Regenerate the asset with changes to the listing.
-
-### Verifying a wiki change
-
-A merged doc change is not done until the publish workflow succeeded **and** the
-live tab shows it:
+After the merge, check the workflow and the live tab:
 
 ```sh
 gh run list --workflow=publish-wiki.yml --limit 1
@@ -352,54 +215,20 @@ ls /tmp/relay-wiki                       # Home.md present, tree flat
 python3 scripts/publish-wiki.py verify /tmp/relay-wiki
 ```
 
-Run the verifier from the code checkout. It examines link destinations outside
-code, checks `Home.md`, flatness, and target existence, and exits nonzero for an
-internal `.md` link left in published prose. It does not flag literal examples
-or its own documented command. For an offline preview, build into a separate,
-empty temporary folder, then run `verify` on that folder. A nonempty destination
-must already be a wiki checkout or build; never use the source folder as the
-destination.
+Then open the tab, click through both languages from `Home`, and see that the diagrams render. No
+offline check proves that.
 
-Run the offline publisher and structural checks before review:
+### The README screenshot
 
-```sh
-python3 scripts/publish-wiki_tests.py
-node --import ./scripts/test-bootstrap.mjs --import tsx --test tests/unit/wiki-docs.test.ts
-```
-
-Keep flow diagrams in Mermaid, with roughly twelve nodes or fewer per diagram.
-Render locally only if a renderer is already installed; do not install one or
-upload private source just for a preview. Structural tests do not prove rendering.
-After publication, open the tab and click through EN and ZH navigation from `Home`,
-and check that Mermaid diagrams render in both languages. An offline check is
-not a claim the live wiki was published or verified.
-
-## Structural tests for documentation
-
-`tests/unit/wiki-docs.test.ts` enforces the rules above mechanically: `docs/` is
-absent, `wiki/` is flat, `EN-`/`ZH-` pairs match, every relative link resolves,
-no cross-page anchor link exists, the publish transform leaves no broken link,
-no tracked file references the removed `docs/` tree, and each Commands page has a
-section for every command `src/main.ts` registers, naming its options and
-arguments. `tests/unit/wiki-sidebar.test.ts` checks the sidebar: its two groups in
-order, English open and 中文 folded, and each page linked once in its group.
-
-It invokes the production publisher on the real wiki and also runs
-`scripts/publish-wiki_tests.py`: offline fixtures for navigation, code spans,
-backtick/tilde fences, external URLs, verification, and safe flat-directory
-replacement. These tests use temporary folders and isolated `HOME` and
-`USERPROFILE`, without importing the relay or contacting Copilot.
-
-They run in the normal unit suite. A documentation change that breaks publishing
-fails CI rather than the wiki tab.
+`npm run screenshot` draws `.github/assets/models.svg` from a fixed, made-up catalog with the same
+code as `copilot-relay models`. It reads no credentials and no network. Run it when the listing
+changes. Its prices are examples.
 
 ## Code style
 
-Write for the next human reader. `tests/unit/code-style.test.ts` enforces the
-mechanical rules below on every script under `src/`, `tests/` and `scripts/`, plus
-root config files. It runs in the normal unit suite, so a violation fails CI with
-its `file:line`. The check parses source with the TypeScript compiler API the
-project already uses, so it adds no linter dependency.
+Write for the next human reader. `tests/unit/code-style.test.ts` checks the rules below on every
+script under `src/`, `tests/` and `scripts/` and on root config files, and fails with `file:line`.
+It uses the TypeScript compiler the project already has, so there is no linter to install.
 
 | Enforced rule | Closest ESLint rule |
 | --- | --- |
@@ -414,96 +243,52 @@ project already uses, so it adds no linter dependency.
 | `===` and `!==`; `== null` only to match both `null` and `undefined` | `eqeqeq` with `null: "ignore"` |
 | `const` or `let` with one variable per declaration; loop headers excepted | `no-var`, `one-var: "never"` |
 | Python: no compound one-line statements, `case` clauses included, and no `;` separators | PEP 8 (pycodestyle E701–E704) |
-| Comments and strings, test names included, cite no issue or PR: no `#N`, `name#N` or `owner/repo#N`; no `issue`, `PR`, `pull request` or `GH` followed by a number (after a space, `#`, `:`, `-`, `no.` or `number`); no path to an issue, pull request or merge request page. Code outside comments and strings is not read. A template literal or f-string is read whole, without the code in its fields, so a link continues across a field; a string inside a field is read on its own. Python reads f-strings from 3.12; up to 3.11 an f-string is one token, so its text is not checked. Other links, HTML entities, and a 3-, 4-, 6- or 8-digit color that fills a string or follows a CSS color property are not citations. Ordinals take no hash | none (project rule) |
+| Another file names every export in `src` | none (project rule) |
+| Comments and strings, test names included, cite no issue or PR | none (project rule) |
 
-This brace rule is deliberately stricter than the Google, Airbnb and Microsoft
-guides, which each allow some brace-less one-line bodies. It matches ESLint's
-`curly` default and [CERT C EXP19-C](https://wiki.sei.cmu.edu/confluence/display/c/EXP19-C.+Use+braces+for+the+body+of+an+if%2C+for%2C+or+while+statement):
-without braces, a line added under a one-statement body looks conditional but
-always runs. That is the shape of Apple's 2014 `goto fail` TLS bug, which CERT
-blames "in large part" on not following this recommendation. Adam Langley's
-[write-up](https://www.imperialviolet.org/2014/02/22/applebug.html) is more
-cautious, because indentation can mislead with braces too: braces remove one easy
-mistake, not every misleading layout.
+A citation is `#N`, `name#N` or `owner/repo#N`; `issue`, `PR`, `pull request` or `GH` followed by a
+number, also after `#`, `:`, `-`, `no.` or `number`; or a path to an issue, pull request or merge
+request page. Only comments and strings are read. A template literal or f-string is read whole,
+without the code in its fields, and f-strings are read from Python 3.12 on. Other links, HTML
+entities, and a color of 3, 4, 6 or 8 digits that fills a string or follows a CSS color property are
+not citations. An ordinal takes no hash.
 
-Reviewed rather than enforced:
+The brace rule is stricter than the Google, Airbnb and Microsoft guides on purpose. It follows
+ESLint's `curly` default and [CERT C
+EXP19-C](https://wiki.sei.cmu.edu/confluence/display/c/EXP19-C.+Use+braces+for+the+body+of+an+if%2C+for%2C+or+while+statement):
+without braces, a line added under a one-statement body looks conditional but always runs. Apple's
+`goto fail` TLS bug had [that shape](https://www.imperialviolet.org/2014/02/22/applebug.html).
+
+A reviewer checks what the test cannot:
 
 - Blank lines separate the logical steps of a function, not only blocks.
-- Names say what a value is or does; booleans read as predicates; no unexplained
-  abbreviations. Renames never change public API, config keys, error codes or
-  wire fields.
-- Comments state how the code works and why — an invariant, ordering constraint or
-  non-obvious reason — not what the next line already says. Fix stale comments
-  instead of adding more.
-- Code states how it works today, never its history: no story of how a bug was
-  found. That history belongs in commit messages, PR descriptions and the wiki.
-- Prefer guard clauses to deep nesting.
-- Tests separate arrange, act and assert with blank lines; fixtures do not hide
-  the behavior under test.
+- Names say what a value is or does. Booleans read as predicates. No unexplained abbreviations. A
+  rename never changes public API, config keys, error codes or wire fields.
+- Comments state how the code works and why: an invariant, an order, a reason that is not obvious.
+  They do not repeat the next line. Fix a stale comment instead of adding one.
+- Code says how it works today, never its history. History belongs in commits, PRs and issues.
+- Guard clauses come before deep nesting.
+- Tests separate arrange, act and assert with blank lines. Fixtures do not hide the behavior under
+  test.
 
-Keep formatting-only commits apart from renames and logic changes, so a reviewer
-can confirm the formatting commit compiles to the same program.
+Keep formatting-only commits apart from renames and logic, so a reviewer can confirm that they
+compile to the same program.
 
-## Configuration-first rule
+## Product rules
 
-Prefer config over hardcoded behavior. If a behavior can reasonably vary per
-user, add it to `config.default.yaml` and reflect the new key in the README and
-in [Configuration](EN-Configuration.md) in **both** languages.
+- **Configuration first.** A behavior that can vary per user is a config key. A new key goes into
+  `config.default.yaml`, the README and both [Configuration](EN-Configuration.md) pages.
+- **A saved value is the user's.** A changed default reaches new installs only. Do not add
+  migrations.
+- **Model IDs are Copilot's.** Check a name against the live `/models` list, for example with
+  `copilot-relay models`.
+- **Tests of the translated Claude route** set `claudeUpstreamApi: "chat-completions"` themselves,
+  because the default is `auto`.
+- **Logs never hold tokens, and what they show of a body is cut short.** `error` has failures,
+  `info` adds one-line summaries, and `debug` adds timing and capture paths. Only captures store
+  whole bodies, apart from the log. Keep one entry on one line, and the date in the file name; see
+  [Internals](EN-Internals.md).
 
-`readAppConfig()` preserves the original document and appends only absent keys;
-shipped default changes do not migrate saved values. Snapshot/atomic writes must
-preserve symlinks and detect observed concurrent edits. The watcher is read-only
-and rejects partial documents, retaining the last valid settings. Do not reintroduce
-default migrations; see [Internals](EN-Internals.md).
-
-`claudeUpstreamApi` defaults to `auto`. Tests that exercise the translated chat
-route set `claudeUpstreamApi: "chat-completions"` themselves instead of relying on
-the default. Native protocol correctness and signed-history tests do not explain
-historical refusals. Preserve the evidence and limitations, including the 2026-12-07
-matched benchmark, in [Internals](EN-Internals.md).
-
-## Logging rules
-
-| Level | Logs |
-| --- | --- |
-| `error` | Startup, preflight, request, token refresh, and upstream failures |
-| `info` | Errors plus startup/preflight status, request IDs, model/effort summaries, upstream lifecycle, HTTP codes and separate completion/cache outcomes |
-| `debug` | Info plus timing/capture-path logs and private raw observed-body captures; no routine payload-object dumps |
-
-Any other `logLevel` value is invalid and must fail startup. Separately,
-`captureFailures: true` (default) temporarily records every admitted `/v1/*` POST,
-then retains failure/indeterminate captures under `failures/` and deletes clean
-complete requests after settlement. `false` disables that mode, not debug's
-all-request capture under `captures/`. Both use `logRetentionDays`; there is no
-total disk quota, and deletion is not secure erasure.
-
-Keep model/effort metadata at `info`; native requests also identify their API.
-Report completion/refusal/truncation and cache usage separately from HTTP 200.
-Do not promote bounded error-context logs into purported byte-exact recordings.
-Only the separate capture channel stores raw observed bodies. Routine debug logs
-report timing and capture paths; remaining request/response context is bounded
-error logging, not a second full-payload dump. Examples and privacy rules are in
-[Logs and troubleshooting](EN-Logging-Troubleshooting.md).
-
-Exclude auth headers/token state from capture metadata. Raw prompts/tool results
-can still contain secrets and **must never be shared wholesale**. Capture overload
-or failure must be explicitly incomplete; offline replay must not open a socket
-or touch credentials/config. Keep the safety and diagnostic contracts in
-[Internals](EN-Internals.md) and [Logs and troubleshooting](EN-Logging-Troubleshooting.md).
-The one-line and rotation invariants are not stylistic — do not simplify them away.
-
-## Things intentionally removed
-
-Do not reintroduce these without a product decision:
-
-- public `/v1/chat/completions`
-- public `/v1/embeddings`
-- `/usage`
-- Codex support
-- Automatic model-selection mode (not the `claudeUpstreamApi: auto` protocol selector)
-- rate limiting
-- Bun-only scripts
-- `configVersion` migration machinery (removed in #26)
-
-Model IDs are Copilot upstream IDs. Verify against the live `/models` endpoint
-rather than assuming a name exists.
+These were left out on purpose. Do not add one without a product decision: public
+`/v1/chat/completions` or `/v1/embeddings`, a `/usage` route, automatic model choice, rate limiting,
+Bun-only scripts, and config migrations.

@@ -44,11 +44,11 @@ class LogReader {
     this.handle = handle
   }
 
-  /** Everything between the position and the end of the file. */
-  async* pieces(): AsyncGenerator<string> {
+  /** Everything between the position and the end of the file, or the given earlier end. */
+  async* pieces(end = Infinity): AsyncGenerator<string> {
     const buffer = Buffer.allocUnsafe(maxEntryBytes)
     while (true) {
-      const { bytesRead } = await this.handle.read(buffer, 0, buffer.length, this.position)
+      const { bytesRead } = await this.handle.read(buffer, 0, Math.min(buffer.length, end - this.position), this.position)
       if (bytesRead === 0) {
         return
       }
@@ -66,16 +66,20 @@ class LogReader {
   }
 }
 
-/**
- * Opens a log file for reading, only as a regular file inside real directories. Undefined when the
- * path still names the file that is already open.
- */
-const openLog = async (logPath: string, alreadyOpen?: LogReader): Promise<LogReader | undefined> => {
+const checkDirectories = async (): Promise<void> => {
   for (const directory of [paths.appDir, paths.logsDir]) {
     if (!(await fs.lstat(directory)).isDirectory()) {
       throw new LogsError(`Refusing to read logs through an unsafe directory: ${homeRelative(directory)}`)
     }
   }
+}
+
+/**
+ * Opens a log file for reading, only as a regular file inside real directories. Undefined when the
+ * path still names the file that is already open.
+ */
+const openLog = async (logPath: string, alreadyOpen?: LogReader): Promise<LogReader | undefined> => {
+  await checkDirectories()
 
   const unsafeFile = new LogsError(`Refusing to read a non-regular or symlink log file: ${homeRelative(logPath)}`)
   const observed = await fs.lstat(logPath)
@@ -120,9 +124,11 @@ const follow = async (write: Write, errorsOnly: boolean, signal: AbortSignal): P
 
   try {
     // The last ten lines of any level start within this much of the end; errors can be anywhere.
-    log.position = errorsOnly ? 0 : Math.max(0, (await log.handle.stat()).size - (shownLines + 1) * maxEntryBytes)
+    // Entries added meanwhile are left to the loop below, which prints every one of them.
+    const { size } = await log.handle.stat()
+    log.position = errorsOnly ? 0 : Math.max(0, size - (shownLines + 1) * maxEntryBytes)
     let recent: Array<string> = []
-    for await (const piece of log.pieces()) {
+    for await (const piece of log.pieces(size)) {
       const lines = log.takeLines(piece)
       recent = [...recent, ...(errorsOnly ? lines.filter(isErrorEntry) : lines)].slice(-shownLines)
     }
@@ -162,6 +168,7 @@ const showRequest = async (write: Write, request: string, errorsOnly: boolean): 
   }
 
   const entries: Array<string> = []
+  await checkDirectories().catch(undefinedIfMissing)
   const names = await fs.readdir(paths.logsDir).catch(undefinedIfMissing) ?? []
   for (const name of names.filter((candidate) => datedLogFilePattern.test(candidate))) {
     const log = await openLog(path.join(paths.logsDir, name)).catch(undefinedIfMissing)

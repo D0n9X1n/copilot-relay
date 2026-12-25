@@ -286,6 +286,7 @@ test("a converted relay with an apiKey admits only keyed clients and applies a r
     "logLevel: info",
     "gpt_model: GPT-fixture-chat",
     "opusModel: claude-opus-5.5",
+    "updateCheck: false",
     "codexSetup: true",
     "claude_setup: true",
     "",

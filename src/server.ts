@@ -267,9 +267,9 @@ export const createServer = (config: ProxyConfig) => {
   app.onError((error, c) => {
     c.set("requestErrorMessage", error.message)
     log.error("Unhandled Claude API request error", {
+      requestId: c.get("requestId"),
       method: c.req.method,
       path: c.req.path,
-      requestId: c.get("requestId"),
       error,
     })
     c.get("requestTrace")?.recordFailure("internal-error")
@@ -308,9 +308,9 @@ export const createServer = (config: ProxyConfig) => {
     const message = "Unsupported Claude API route"
     c.set("requestErrorMessage", message)
     log.error("Unsupported Claude API request", {
+      requestId: c.get("requestId"),
       method: c.req.method,
       path: c.req.path,
-      requestId: c.get("requestId"),
       headers: getLoggedHeaders(c.req.raw),
       payload: await readRequestPayloadForLog(c.req.raw),
     })

@@ -46,8 +46,12 @@ const {
   readRelayPidFileEntry,
   stopExistingRelay
 } = await import("../../src/lib/lifecycle")
-const { paths } = await import("../../src/lib/paths")
+const { getLogPath, paths } = await import("../../src/lib/paths")
 const { flushLogs } = await import("../../src/lib/log")
+const { npmRegistry } = await import("../../src/lib/update-check")
+const { refuseNpmRegistry } = await import("../fixtures/npm-registry")
+
+refuseNpmRegistry(npmRegistry)
 
 await fs.mkdir(paths.appDir, { recursive: true })
 
@@ -739,7 +743,7 @@ test("deep status probes the daemon's first ID or falls back to the configured d
   await savePid(p)
   inventory(t, [p])
   const key = "STATUS_COMMAND_KEY_SENTINEL"
-  await fs.writeFile(paths.configPath, `port: 45001\napiKey: ${key}\nmodels:\n  - configured\n  - secondary\n`)
+  await fs.writeFile(paths.configPath, `port: 45001\nupdateCheck: false\napiKey: ${key}\nmodels:\n  - configured\n  - secondary\n`)
   t.after(() => fs.rm(paths.configPath, { force: true }))
   const sent: string[] = []
   let offered = ["daemon-default[1m]", "other"]
@@ -771,8 +775,14 @@ test("deep status probes the daemon's first ID or falls back to the configured d
   t.after(() => {
     process.exitCode = previousExitCode
   })
+  const time = new Date()
+  await fs.mkdir(paths.logsDir, { recursive: true })
+  t.after(() => fs.rm(paths.logsDir, { recursive: true, force: true }))
+  await fs.appendFile(getLogPath(time), `${time.toISOString()} info request_id=recent-fixture POST /v1/messages -> 400 1ms\n`)
   await runCommand(status, { rawArgs: ["--json"] })
   await runCommand(status, { rawArgs: [] })
+  assert.equal(JSON.parse(output[0]).recent.causes.refused, 1)
+  assert.match(output[1], /recent\s+\d+ requests?, 1 failed \(refused locally\)/)
   assert.deepEqual(JSON.parse(output[0]).models, ["[redacted]", "[redacted]"])
   assert.match(output[1], /models\s+\[redacted\], \[redacted\]/)
 })

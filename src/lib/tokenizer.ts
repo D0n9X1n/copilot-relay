@@ -161,7 +161,7 @@ export const preloadTokenizers = async (reported: Iterable<string | undefined>):
 // Tokenizer names with a loaded encoder, in the order they were loaded.
 export const loadedTokenizers = (): Array<string> => [...encodingCache.keys()]
 
-export const getTokenizerFromModel = (model: TokenizerModel): string =>
+const getTokenizerFromModel = (model: TokenizerModel): string =>
   model.capabilities.tokenizer || "o200k_base"
 
 // Tool/function overhead differs by tokenizer family. Keep these constants
@@ -298,7 +298,7 @@ const calculateToolTokens = (
   return tokens
 }
 
-export const numTokensForTools = (
+const numTokensForTools = (
   tools: Array<Tool>,
   encoder: Encoder,
   constants: ReturnType<typeof getModelConstants>,

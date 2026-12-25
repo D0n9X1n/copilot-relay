@@ -299,7 +299,8 @@ export function validateNativeMessages(payload: ClaudeMessagesPayload): void {
   normalizeNativeHistory(payload.messages)
 }
 
-// The relay executes WebSearch itself, so upstream receives an ordinary client tool.
+// The relay executes WebSearch itself, so upstream receives an ordinary client tool, without Codex's
+// external_web_access, which is for the search itself.
 const toNativeTool = (tool: ClaudeTool) => {
   if (!isClaudeWebSearchTool(tool)) {
     return tool
@@ -308,6 +309,7 @@ const toNativeTool = (tool: ClaudeTool) => {
   return {
     ...tool,
     type: undefined,
+    external_web_access: undefined,
     input_schema: tool.input_schema ?? {
       type: "object",
       properties: { query: { type: "string" } },
@@ -419,6 +421,10 @@ export async function createNativeMessages(
   return response
 }
 
+// The input text a tool call streamed. A held call is sent on as this text: parsing it and writing it
+// again would change it, such as an integer over 2^53.
+const streamedInputs = new WeakMap<NativeBlock, string>()
+
 function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent> {
   // Text, thinking and tool_use blocks start empty; their text, thinking, signature and input
   // follow as deltas. Any other block, such as the server_tool_use and web_search_tool_result
@@ -457,14 +463,14 @@ function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent>
     yield {
       type: "content_block_delta",
       index,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+      delta: { type: "input_json_delta", partial_json: streamedInputs.get(block) ?? JSON.stringify(block.input ?? {}) },
     }
   }
 
   yield { type: "content_block_stop", index }
 }
 
-export async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
+async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
   // A JSON reply is replayed as the events a stream would have sent.
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     const message: unknown = await response.json()
@@ -531,8 +537,30 @@ export async function* nativeEvents(response: Response): AsyncGenerator<NativeEv
   }
 }
 
+// Codex reports broken arguments to the model, which then corrects them, so its call goes on with
+// the text as it came. Claude Code gets only input that is an object.
+const parseToolInput = (text: string, isCodex: boolean): Record<string, unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (valid(parsed)) {
+      return parsed
+    }
+  } catch (error) {
+    if (!isCodex) {
+      throw error
+    }
+  }
+
+  if (!isCodex) {
+    throw new Error("Native tool input must be an object.")
+  }
+
+  return {}
+}
+
 async function collectNative(
   response: Response,
+  isCodex: boolean,
   onEvent?: (event: NativeEvent) => Promise<void>,
 ): Promise<NativeResponse> {
   let message: NativeResponse | undefined
@@ -611,12 +639,9 @@ async function collectNative(
   } else {
     for (const [index, input] of inputs) {
       // A tool that takes no parameters streams an empty fragment, and "" is not JSON.
-      const parsed: unknown = input.trim() ? JSON.parse(input) : {}
-      if (!valid(parsed)) {
-        throw new Error("Native tool input must be an object.")
-      }
-
-      blocks[index].input = parsed
+      const text = input.trim() ? input : "{}"
+      streamedInputs.set(blocks[index], text)
+      blocks[index].input = parseToolInput(text, isCodex)
     }
   }
 
@@ -650,6 +675,7 @@ export async function handleNativeMessages(
   options.onAccepted?.()
   const message = await collectNative(
     firstResponse,
+    isCodex,
     write ? async (event) => {
       if (event.type === "message_delta") {
         decisionDelta = {
@@ -804,6 +830,7 @@ export async function handleNativeMessages(
   let finalHeldFrom: number | undefined
   const finalMessage = await collectNative(
     followUpResponse,
+    isCodex,
     write ? async (event) => {
       if (event.type === "message_start" || event.type === "message_delta" || event.type === "message_stop") {
         return
