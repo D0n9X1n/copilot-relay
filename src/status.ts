@@ -77,7 +77,7 @@ interface ProbeResult {
  * `upstreamProxy` is the display form too: a proxy URL can carry a user name
  * and password, so only its origin is shown.
  */
-export type StatusConfig = Omit<AppConfig, "upstreamProxy" | "webSearchBackend"> & {
+type StatusConfig = Omit<AppConfig, "upstreamProxy" | "webSearchBackend"> & {
   upstreamProxy: string | null
   webSearchBackend: string | null
 }

@@ -56,7 +56,8 @@ const waitUntilHealthy = async (config: ProxyConfig): Promise<boolean> => {
       return true
     }
 
-    const running = (await readBackgroundJob())?.running ?? false
+    // A query that fails says nothing new about the job.
+    const running = await readBackgroundJob().then((job) => job?.running ?? false, () => wasRunning)
     if (wasRunning && !running) {
       return false
     }
@@ -82,10 +83,12 @@ const start = async (restart: boolean): Promise<void> => {
     if (others.length > 0) {
       throw new BackgroundJobError(`Another job already mentions copilot-relay: ${others.map(printableCell).join(", ")}. Remove it first; it was left unchanged.`)
     }
+  }
 
-    if (!await isPortFree(savedConfig.host, savedConfig.port)) {
-      throw new BackgroundJobError(`Port ${savedConfig.port} is in use. If a relay runs in another terminal, run copilot-relay stop first.`)
-    }
+  // On a restart the port may be held by the relay that is about to be replaced.
+  const { host, port } = savedConfig
+  if (!await isPortFree(host, port) && !(restart && await findRelayOnPort({ host, port }))) {
+    throw new BackgroundJobError(`Port ${port} is in use. If a relay runs in another terminal, run copilot-relay stop first.`)
   }
 
   const appConfig = await readStartupConfig()
@@ -108,9 +111,15 @@ const start = async (restart: boolean): Promise<void> => {
   await loadBackgroundJob(command)
   log.info("Starting the relay in the background; it checks Copilot first")
   if (!await waitUntilHealthy(config)) {
-    await unloadBackgroundJob(true)
+    // A job that worked before stays: the system tries again every minute, for example until the
+    // network is back.
+    if (!restart) {
+      await unloadBackgroundJob(true)
+    }
+
+    const outcome = restart ? "The relay did not start yet; the background job tries again every minute" : "The relay did not start, so the background job was removed"
     const reason = await readStartFailure(since)
-    throw new BackgroundJobError(`The relay did not start, so the background job was removed. ${reason ? `Reason: ${reason}` : `See ${homeRelative(getLogPath())}`}`)
+    throw new BackgroundJobError(`${outcome}. ${reason ? `Reason: ${reason}` : `See ${homeRelative(getLogPath())}`}`)
   }
 
   log.info(`copilot-relay runs in the background on ${getRelayBaseUrl(config.host, config.port)}, starts at login and restarts after a crash`)

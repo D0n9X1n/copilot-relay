@@ -15,7 +15,7 @@ copilot-relay start --background
 | 结束，下次登录也不再启动 | `copilot-relay stop` |
 | 重新启用 | `copilot-relay start --background` |
 
-升级时运行 `npm install -g copilot-relay@latest`，再运行 `copilot-relay restart`。重启之前仍由旧版本提供服务，`status` 会显示 `version` 行。
+升级时运行 `npm install -g copilot-relay@latest`，再运行 `copilot-relay restart`。重启之前仍由旧版本提供服务，`status` 会显示 `version` 行。如果重启后中继无法启动，例如没有网络，任务会保留，并每分钟重试一次。
 
 卸载之前先运行 `copilot-relay stop`。npm 不会删除这个任务。
 

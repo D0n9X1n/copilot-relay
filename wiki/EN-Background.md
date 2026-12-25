@@ -15,7 +15,7 @@ The relay now runs without a terminal, starts when you log in, and starts again 
 | End it, now and at the next login | `copilot-relay stop` |
 | Bring it back | `copilot-relay start --background` |
 
-Upgrade with `npm install -g copilot-relay@latest`, then `copilot-relay restart`. Until you restart, the old version keeps serving and `status` shows a `version` row.
+Upgrade with `npm install -g copilot-relay@latest`, then `copilot-relay restart`. Until you restart, the old version keeps serving and `status` shows a `version` row. If the relay cannot start after a restart, for example without a network, the job stays and tries again every minute.
 
 Before you uninstall, run `copilot-relay stop`. npm does not remove the job.
 

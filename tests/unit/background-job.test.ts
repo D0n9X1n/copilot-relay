@@ -133,6 +133,15 @@ const fakeManager = (onLoad: () => void = () => {}) => {
         return { stdout: "p42\nfcwd\nn/" }
       }
 
+      // No process holds the port or looks like a relay.
+      case "lsof -nP": {
+        return { code: 1 }
+      }
+
+      case "ps -axo": {
+        return {}
+      }
+
       case "ps -p": {
         return { stdout: args.at(-1) === "lstart=" ? "Thu Dec 24 12:00:00 2026" : "node /usr/local/bin/copilot-relay start" }
       }
@@ -370,6 +379,53 @@ test("a relay that does not come up is removed again, with the reason", async (t
   assert.equal(process.exitCode, 1)
   assert.equal(job.loaded, false)
   await assert.rejects(fs.stat(jobFiles.darwin), { code: "ENOENT" })
+})
+
+test("a restart that does not come up keeps the job, which goes on trying", async (t) => {
+  onPlatform(t, "darwin")
+  installed(t)
+  const lines = captureLog(t)
+  await fs.rm(path.join(home, ".copilot-relay", "copilot-relay.pid"), { force: true })
+  await relayConfig(await freePort())
+  const job = fakeManager(() => {
+    setTimeout(() => {
+      job.running = false
+      job.exitStatus = 1
+    }, 700)
+  })
+
+  await loadBackgroundJob(command)
+  await startInBackground({ restart: true })
+  assert.match(lines.at(-1)!, /did not start yet; the background job tries again every minute/)
+  assert.equal(process.exitCode, 1)
+  assert.equal(job.loaded, true)
+  await unloadBackgroundJob(true)
+})
+
+test("a restart onto a port another program holds changes nothing", async (t) => {
+  onPlatform(t, "darwin")
+  installed(t)
+  const lines = captureLog(t)
+  const other = createServer().listen(0, "127.0.0.1")
+  await new Promise((resolve) => other.once("listening", resolve))
+  t.after(() => other.close())
+  await relayConfig((other.address() as { port: number }).port)
+  const job = fakeManager()
+
+  await loadBackgroundJob(command)
+  commands = []
+  await startInBackground({ restart: true })
+  assert.match(lines.at(-1)!, /Port \d+ is in use/)
+  assert.equal(job.loaded, true)
+  assert.ok(!commands.some((line) => /bootout|bootstrap/.test(line)), commands.join("\n"))
+  await unloadBackgroundJob(true)
+})
+
+test("a scheduled task that cannot be run is deleted, or Windows would start it within a minute", async (t) => {
+  onPlatform(t, "win32")
+  answer = (_file, args) => args.includes("/Run") ? { code: 1, stderr: "Access is denied." } : {}
+  await assert.rejects(loadBackgroundJob(command), /Could not start the background job/)
+  assert.match(commands.at(-1)!, /schtasks\.exe \/Delete \/TN copilot-relay-background/)
 })
 
 test("a file of that name the user wrote is refused, not replaced or deleted", async (t) => {
