@@ -363,15 +363,24 @@ copilot-relay cache --timeline
 
 ```sh
 copilot-relay logs
+copilot-relay logs --errors
+copilot-relay logs --request 3b241101
 ```
 
-跟踪当天的本地日志文件（`~/.copilot-relay/logs/copilot-relay.<local-date>.log`），先输出最后十行，再持续输出新追加的内容。它没有选项，也不打印横幅或额外格式。
+| 选项 | 说明 |
+| --- | --- |
+| `--errors` | 只显示 error 条目。 |
+| `--request` | 按 ID 或至少前 8 个字符，打印一个请求的全部保留条目，然后退出。 |
 
-在 macOS 和 Linux 上它直接调用原生 `tail -n 10 -f`；在 Windows 上它通过原生 PowerShell 子进程使用共享的 .NET `FileStream` 游标直接流式输出原始 UTF-8 字节，在保留原有换行与编码的同时让新追加内容立即可见。它在启动时按本地日历日期解析一次当天日志路径，跨过本地零点不会自动切换；零点后需要重新运行 `copilot-relay logs` 以跟踪新一天的日志文件。
+先输出当天本地日志文件（`~/.copilot-relay/logs/copilot-relay.<local-date>.log`）的最后十行，再持续输出新追加的行。中继写入下一个本地日期的第一条日志后，它会转到那一天的文件。文件被截短或替换时，从头重新读取。各行原样输出，不打印横幅或额外格式。
 
-它只读取当天日志文件：不读取 `config.yaml` 或 token，不联系中继或 Copilot，也不创建或修改任何文件。当天日志文件为空时，它会静默等待新日志写入。当天日志文件尚不存在，或路径及其日志目录是符号链接或非常规文件时，它向 stderr 输出提示并以 `1` 退出，不创建任何文件。
+使用 `--errors` 时，先输出当天文件中最后十条 `error` 条目，之后只跟踪 `error` 条目。
 
-按 Ctrl+C 停止跟踪（以 `0` 退出）。在 POSIX 上收到 `SIGTERM` 或下游 stdout 管道关闭时，它也会清理跟踪子进程并以 `0` 退出；当天日志缺失、不安全、不可读，或平台跟踪命令启动失败/异常退出时，以 `1` 退出。日志格式与检索命令见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
+使用 `--request` 时，它搜索所有保留的日期，按时间顺序打印该请求的条目，并以 `0` 退出。没有匹配，或 ID 的开头匹配多个请求时，它输出一行说明并以 `1` 退出。同时使用 `--errors` 时，只打印该请求的 error 条目。ID 可以在中继的错误消息、`x-copilot-relay-request-id` 响应头或任意日志条目中找到。
+
+它只读取日志文件，在 macOS、Linux 和 Windows 上的做法相同。它不读取 `config.yaml` 或 token，不联系中继或 Copilot，也不创建或修改任何文件。当天日志文件为空时，它会等待新日志写入。当天日志文件尚不存在，或日志文件及其目录是符号链接或非常规文件时，它向 stderr 输出提示并以 `1` 退出，不创建任何文件。
+
+按 Ctrl+C 停止跟踪（以 `0` 退出）。在 POSIX 上收到 `SIGTERM`，或读取其输出的程序关闭管道时，它也以 `0` 退出。日志文件不安全、不可读，或输出无法写入时，以 `1` 退出。日志格式与检索命令见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
 ## `replay`
 

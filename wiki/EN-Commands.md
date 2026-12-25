@@ -415,15 +415,24 @@ The default summary includes configured models even when there was no eligible c
 
 ```sh
 copilot-relay logs
+copilot-relay logs --errors
+copilot-relay logs --request 3b241101
 ```
 
-Follows today's local log file (`~/.copilot-relay/logs/copilot-relay.<local-date>.log`), printing its last ten lines and then new lines as they are appended. It has no options and prints no banner or extra formatting.
+| Option | Description |
+| --- | --- |
+| `--errors` | Only error entries. |
+| `--request` | Print every retained entry of one request, by its ID or at least its first 8 characters, then exit. |
 
-On macOS and Linux it runs native `tail -n 10 -f`; on Windows it runs a native PowerShell child that streams raw UTF-8 bytes from a shared .NET `FileStream` cursor so new appends appear immediately while preserving line endings and encoding. It resolves today's local calendar date once at startup and does not roll over automatically at local midnight; restart `copilot-relay logs` after midnight to follow the new day's file.
+Prints the last ten lines of today's local log file (`~/.copilot-relay/logs/copilot-relay.<local-date>.log`), then new lines as they are appended. When the relay writes the first entry of the next local day, it moves to that day's file. A file that is cut short or replaced is read again from its start. The lines are printed as they are, with no banner or extra formatting.
 
-It only reads today's log file: it does not read `config.yaml` or tokens, contact the relay or Copilot, or create or modify any file. If today's log file is empty, it waits for new lines. If today's log file does not exist yet, or if the path or its log directories are symlinks or non-regular files, it writes a message to stderr and exits `1` without creating anything.
+With `--errors` it prints the last ten `error` entries of today's file and then follows only `error` entries.
 
-Press Ctrl+C to stop following (exits `0`). It also cleans up its follower process and exits `0` on `SIGTERM` or a closed downstream stdout pipe on POSIX, and exits `1` when today's log file is missing, unsafe, or unreadable, or when the platform follower cannot start or fails. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for the log format and search recipes.
+With `--request` it searches every retained day, prints the entries of that request in time order and exits `0`. It exits `1` with one line when nothing matches, or when the start of an ID matches more than one request. With `--errors` as well, it prints only the error entries of that request. Find the ID in the relay's error message, in the `x-copilot-relay-request-id` response header or in any log entry.
+
+It only reads log files, in the same way on macOS, Linux and Windows. It does not read `config.yaml` or tokens, contact the relay or Copilot, or create or modify any file. If today's log file is empty, it waits for new lines. If today's log file does not exist yet, or if a log file or its directories are symlinks or not regular, it writes a message to stderr and exits `1` without creating anything.
+
+Press Ctrl+C to stop following (exits `0`). It also exits `0` on `SIGTERM` on POSIX and when the program that reads its output closes the pipe. It exits `1` when a log file is unsafe or unreadable, or when its output cannot be written. See [Logs and troubleshooting](EN-Logging-Troubleshooting.md) for the log format and search recipes.
 
 ## `replay`
 
