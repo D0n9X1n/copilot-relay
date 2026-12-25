@@ -839,6 +839,21 @@ for (const stream of [false, true]) {
   }
 }
 
+test("a native search call without an ID is rejected, with or without a query", async () => {
+  for (const input of [{}, { query: "reference" }]) {
+    const payload = {
+      model: "claude-opus-5.5",
+      max_tokens: 512,
+      messages: [{ role: "user" as const, content: "Look it up." }],
+      tools: [{ name: "WebSearch", input_schema: { type: "object" } }],
+    }
+    await withRecordedTransport({
+      fetch: async () => Response.json(message([{ type: "tool_use", name: "WebSearch", input }], "tool_use")),
+      refresh: async () => {},
+    }, () => assert.rejects(handleNativeMessages(config, payload, { requestId: "search-without-id" }), /Invalid native search call/))
+  }
+})
+
 test("native redacted thinking survives request and streamed response unchanged", async () => {
   const redacted = { type: "redacted_thinking", data: "opaque-fixture" }
   const emitted: import("../../src/claude/types").ClaudeStreamEventData[] = []

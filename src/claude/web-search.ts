@@ -232,7 +232,7 @@ const getQueryFromToolArguments = (value: string | undefined): string | undefine
 
   try {
     const parsed = JSON.parse(trimmed) as unknown
-    return readSearchQuery(typeof parsed === "string" ? { query: parsed } : parsed)
+    return typeof parsed === "string" ? parsed.trim() || undefined : readSearchQuery(parsed)
   } catch {
     return trimmed
   }

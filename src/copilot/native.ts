@@ -670,6 +670,11 @@ export async function handleNativeMessages(
       return false
     }
 
+    // Nobody can answer a call that has no ID.
+    if (!block.id) {
+      throw new Error("Invalid native search call.")
+    }
+
     const runnable = readSearchQuery(block.input) !== undefined
     if (!runnable) {
       logSearchWithoutQuery(options.requestId, block.name!)
@@ -704,10 +709,6 @@ export async function handleNativeMessages(
     } as ClaudeStreamEventData)
     await write({ type: "message_stop" })
     return
-  }
-
-  if (searches.some((searchCall) => !searchCall.id)) {
-    throw new Error("Invalid native search call.")
   }
 
   const executions = await runClaudeWebSearches(
