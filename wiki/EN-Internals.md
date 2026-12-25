@@ -1453,12 +1453,12 @@ Timer and request refreshes share one in-flight exchange. The attempted token an
 refresh generation identify late rejections, so they reuse an already-completed
 refresh even if the replacement token text is identical. A replacement is written
 to a private temporary file and atomically renamed over the cache before updating
-live state and rescheduling renewal. Each upstream operation allows one auth
-recovery plus the existing transient retry allowance, at most three HTTP attempts;
+live state and rescheduling renewal. Each upstream operation allows one resend after a
+token refresh, on top of the send limits under "What may be sent again" above;
 chat-to-Responses fallback is a separate operation under the same caller deadline.
 A 5xx, or a local failure such as a blocked port, is retried at once. A request
-whose connection failed waits `connectionResetRetryDelayMs` (2 s) first.
-`isConnectionFailure` decides by the socket error code in the error's cause, such as
+whose connection failed waits `connectionResetRetryDelayMs` (2 s) first, and twice as long after
+each further failure, up to 8 s. `connectionFailureDelivery` decides by the socket error code in the error's cause, such as
 `ECONNRESET`, `EPIPE`, `ENETUNREACH` or `UND_ERR_SOCKET`, not by the message, which redaction can
 change. A TLS record that failed its integrity check (`ERR_SSL_TLS_ALERT_BAD_RECORD_MAC`,
 `ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC`) counts as a connection failure too: the bytes were
@@ -1665,8 +1665,8 @@ unexpected operations are differences, not a network fallback. The validated
 manifest request ID is supplied through internal recorded transport so local error
 correlation text is reproduced exactly; client headers never select that identity.
 Older error recordings can legitimately differ when the current error text changes.
-A recorded transport error keeps only its name, not its socket code, so replay
-retries a failed connection without the 2 s wait. When the live request's deadline
+A recorded transport error keeps its name and `delivery`, not its socket code. Replay
+retries a failed connection as often as the live request did, without the waits. When the live request's deadline
 passed during that wait, it sent no second request, and replay reports the retry
 replay makes as an unexpected operation.
 

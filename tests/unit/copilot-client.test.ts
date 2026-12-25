@@ -400,13 +400,20 @@ test("a request Copilot may have received is sent at most twice, whatever else f
 test("a server that reads the whole request and hangs up gets it twice, not more", async (t) => {
   skipWaits(t)
   const bodies: string[] = []
-  const server = createServer(async (request) => {
+  let answerFirst = false
+  const server = createServer(async (request, response) => {
     let body = ""
     for await (const chunk of request) {
       body += chunk
     }
 
     bodies.push(body)
+    if (answerFirst && bodies.length === 1) {
+      response.writeHead(503)
+      response.end()
+      return
+    }
+
     request.socket.destroy()
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -415,13 +422,15 @@ test("a server that reads the whole request and hangs up gets it twice, not more
   assert(address && typeof address === "object")
 
   // Each send either finds no server or reaches this one, which takes the request and hangs up.
-  for (const refusals of [[], [0], [1], [0, 2], [1, 2], [0, 1, 3]]) {
+  // The first request it takes can also be answered with a 503.
+  for (const [refusals, answered] of [[[], false], [[0], false], [[1], false], [[0, 2], false], [[1, 2], false], [[0, 1, 3], false], [[1], true]] as const) {
     bodies.length = 0
+    answerFirst = answered
     let sends = 0
     const body = JSON.stringify({ text: "x".repeat(200_000) })
     await assert.rejects(withRecordedTransport({
       fetch: async (request) => {
-        if (refusals.includes(sends++)) {
+        if ((refusals as ReadonlyArray<number>).includes(sends++)) {
           throw failure("ECONNREFUSED", "connect")
         }
 

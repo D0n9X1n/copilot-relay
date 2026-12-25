@@ -1209,10 +1209,9 @@ V8 只在启动时读取 semi-space 大小：启动后调用 `v8.setFlagsFromStr
 定时刷新和请求触发的刷新共用一个正在进行的交换操作。通过实际发送的 token 和刷新
 代数识别延迟到达的拒绝，已完成的刷新会被复用，即使替换 token 的文本完全相同。
 替换值先写入私有临时文件，再原子重命名覆盖缓存，随后更新内存状态并重新安排定时器。
-每个上游操作最多进行一次认证恢复，加上原有瞬时故障重试额度，总计最多三次 HTTP
-尝试；chat 到 Responses 的 fallback 是独立操作，但仍受同一个调用方期限约束。
+每个上游操作在上文"哪些请求可以重发"的次数上限之外，还允许在刷新 token 后重发一次；chat 到 Responses 的 fallback 是独立操作，但仍受同一个调用方期限约束。
 5xx 或本地失败（例如被阻止的端口）会立即重试。连接失败的请求先等待
-`connectionResetRetryDelayMs`（2 秒）。`isConnectionFailure` 依据错误 cause 中的 socket
+`connectionResetRetryDelayMs`（2 秒），之后每再失败一次等待时间加倍，最长 8 秒。`connectionFailureDelivery` 依据错误 cause 中的 socket
 错误码判断，例如 `ECONNRESET`、`EPIPE`、`ENETUNREACH` 或 `UND_ERR_SOCKET`，而不是依据消息，因为脱敏
 可能改写消息。TLS 记录完整性校验失败（`ERR_SSL_TLS_ALERT_BAD_RECORD_MAC`、
 `ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC`）也算连接失败：字节在传输中被损坏，立即重试时有
@@ -1372,7 +1371,7 @@ token 交换，不写配置或新捕获。它比较当前 handler 实际生成�
 未消费或意外的操作被标为差异，不回退到网络。已校验 manifest 的请求 ID 通过内部
 recorded transport 传入，以准确复现本地错误关联文本；客户端 header 无权选择此 ID。
 当前错误文本变化后，旧错误记录合理地可能返回差异。
-记录的传输错误只保留名称，不保留 socket 错误码，因此 replay 重试失败的连接时不会等待 2 秒。
+记录的传输错误保留名称和 `delivery`，不保留 socket 错误码。replay 重试失败连接的次数与实时请求相同，但不等待。
 若实时请求的期限在这段等待中到达，它不会发出第二个请求，replay 会把自己发出的重试报告为
 意外操作。
 
