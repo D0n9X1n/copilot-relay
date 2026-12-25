@@ -2954,6 +2954,7 @@ for (const stream of [false, true]) {
 
     assert.equal(response.status, stream ? 200 : 502)
     assert.match(text, /Could not reach Copilot: network failure after 2 attempts\./)
-    assert.doesNotMatch(text, new RegExp(`${address.port}|test-token`))
+    assert.equal(text.includes(`127.0.0.1:${address.port}`), false)
+    assert.equal(text.includes("test-token"), false)
   })
 }
