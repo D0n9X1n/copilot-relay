@@ -38,6 +38,7 @@ export interface AppConfig {
   models: string[]
   port: number
   thinkEffort: ConfiguredReasoningEffort
+  updateCheck: boolean
   upstreamTimeoutSeconds: number
   youngGenerationMiB: number
   webSearchBackend?: string
@@ -63,6 +64,7 @@ const defaultConfig: AppConfig = {
   models: [...defaultModelRouting.models],
   port: 4142,
   thinkEffort: defaultReasoningEffort,
+  updateCheck: true,
   upstreamTimeoutSeconds: 180,
   youngGenerationMiB: 4,
   webSearchBackend: undefined,
@@ -99,7 +101,7 @@ export const normalizeLogLevel = (value: unknown): LogLevelName | undefined => {
   return normalized
 }
 
-const normalizeCaptureFailures = (value: unknown): boolean | undefined => {
+const normalizeBoolean = (value: unknown, key: string): boolean | undefined => {
   if (value === undefined) {
     return undefined
   }
@@ -112,7 +114,7 @@ const normalizeCaptureFailures = (value: unknown): boolean | undefined => {
     return false
   }
 
-  throw new ConfigValidationError("Invalid captureFailures: expected true or false")
+  throw new ConfigValidationError(`Invalid ${key}: expected true or false`)
 }
 
 const normalizeClaudeUpstreamApi = (value: unknown): AppConfig["claudeUpstreamApi"] => {
@@ -447,6 +449,7 @@ const configAliases: Record<string, string> = {
   log_level: "logLevel",
   log_retention_days: "logRetentionDays",
   think_effort: "thinkEffort",
+  update_check: "updateCheck",
   upstream_proxy: "upstreamProxy",
   upstream_timeout_seconds: "upstreamTimeoutSeconds",
   web_search_backend: "webSearchBackend",
@@ -660,6 +663,9 @@ const serializeConfig = (config: AppConfig): string =>
     "# HTTPS_PROXY, HTTP_PROXY and NO_PROXY; or a URL such as http://proxy.example:3128.",
     `upstreamProxy: ${config.upstreamProxy ?? ""}`,
     "",
+    "# Let status ask npm once a day whether a newer copilot-relay exists. Nothing updates by itself.",
+    `updateCheck: ${config.updateCheck}`,
+    "",
     "# Log verbosity:",
     "#   error - startup/preflight/request failures only",
     "#   info  - errors plus status, model/effort and semantic completion summaries",
@@ -698,7 +704,7 @@ const serializeConfig = (config: AppConfig): string =>
 
 const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   apiKey: normalizeApiKey(raw.apiKey) ?? defaultConfig.apiKey,
-  captureFailures: normalizeCaptureFailures(raw.captureFailures) ?? defaultConfig.captureFailures,
+  captureFailures: normalizeBoolean(raw.captureFailures, "captureFailures") ?? defaultConfig.captureFailures,
   copilotBaseUrl: normalizeCopilotBaseUrl(
     normalizeRequiredString(raw.copilotBaseUrl, "copilotBaseUrl"),
   ) ?? defaultConfig.copilotBaseUrl,
@@ -709,6 +715,7 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
   models: raw.models === undefined ? [...defaultConfig.models] : normalizeModels(raw.models),
   port: normalizeInteger(raw.port, "port", 1, 65_535) ?? defaultConfig.port,
   thinkEffort: normalizeThinkEffort(raw.thinkEffort) ?? defaultConfig.thinkEffort,
+  updateCheck: normalizeBoolean(raw.updateCheck, "updateCheck") ?? defaultConfig.updateCheck,
   upstreamTimeoutSeconds: normalizeUpstreamTimeoutSeconds(raw.upstreamTimeoutSeconds)
     ?? defaultConfig.upstreamTimeoutSeconds,
   youngGenerationMiB: normalizeInteger(raw.youngGenerationMiB, "youngGenerationMiB", 0, 64)

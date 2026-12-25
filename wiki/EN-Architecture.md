@@ -284,6 +284,7 @@ host: 127.0.0.1
 port: 4142
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
+updateCheck: true
 logLevel: info
 captureFailures: true
 logRetentionDays: 3
@@ -298,7 +299,7 @@ models:
 ```
 
 `host`, `port`, `upstreamProxy`, and `youngGenerationMiB` take effect at startup. The
-other keys hot-reload for newly admitted requests. Empty `webSearchBackend` uses
+other keys hot-reload for newly admitted requests, except `updateCheck`, which only `status` reads. Empty `webSearchBackend` uses
 the first eligible selected Responses model; empty `upstreamProxy` connects directly.
 `upstreamTimeoutSeconds` caps one request's total upstream wait; `0` disables
 that relay deadline.

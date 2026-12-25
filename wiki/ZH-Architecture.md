@@ -260,6 +260,7 @@ host: 127.0.0.1
 port: 4142
 copilotBaseUrl: https://api.githubcopilot.com
 upstreamProxy:
+updateCheck: true
 logLevel: info
 captureFailures: true
 logRetentionDays: 3
@@ -274,7 +275,7 @@ models:
 ```
 
 `host`、`port`、`upstreamProxy`、`youngGenerationMiB` 在启动时生效，其余键对新接入的请求
-热重载。`webSearchBackend` 为空表示使用所选列表中第一个兼容 Responses 的模型；`upstreamProxy` 为空表示直连。
+热重载，只有 `updateCheck` 例外：仅 `status` 读取它。`webSearchBackend` 为空表示使用所选列表中第一个兼容 Responses 的模型；`upstreamProxy` 为空表示直连。
 `upstreamTimeoutSeconds` 限制单个请求在上游上的总等待预算；`0` 禁用 relay 的这项
 总超时。
 

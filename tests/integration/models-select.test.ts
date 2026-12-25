@@ -138,7 +138,7 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
   t.after(() => catalog.close())
   const config = path.join(dir, "config.yaml")
   // Status checks only a port owned by this fixture, never a developer's listening relay.
-  const original = `# keep this comment\nport: ${new URL(catalog.origin).port}\ncopilotBaseUrl: ${catalog.origin}/fixture\napiKey: ${secret}\nmodels:\n  - alpha\n  - beta\n`
+  const original = `# keep this comment\nport: ${new URL(catalog.origin).port}\nupdateCheck: false\ncopilotBaseUrl: ${catalog.origin}/fixture\napiKey: ${secret}\nmodels:\n  - alpha\n  - beta\n`
   if (!options.fresh) {
     await fs.writeFile(config, original)
   }

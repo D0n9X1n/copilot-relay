@@ -69,11 +69,13 @@ src/
     preflight.ts              启动期上游验证
     lifecycle.ts              pid 文件、findRelayOnPort、findRelayProcessIds
     log.ts                    formatLogValue、轮转、保留
+    recent-requests.ts        从日志读取最近一小时的请求与失败，供 status 使用
     redact.ts                 纯函数 URL/密钥脱敏
     claude-settings.ts        ~/.claude/settings.json 管理
     tokenizer.ts              count_tokens 启发式
     upstream-diagnostics.ts   上游错误上下文采集
     upstream-dispatcher.ts    Copilot 与 GitHub 调用共用的 undici dispatcher、upstreamProxy
+    update-check.ts           查询 npm 上是否有新版本，仅供 status 使用
     error.ts                  错误整形
     state.ts                  运行期状态、请求快照、路由代次
     terminal.ts               共享视图工具：表格、标记、宽度、颜色
@@ -661,6 +663,13 @@ type 和消息；路由追加 ` (request_id=<id>)`，计数模式不会读取它
 dispatcher。设置 `NODE_USE_ENV_PROXY=1` 时，Node 自己的 `fetch` 连发往 localhost 的请求
 也会经过 `HTTP_PROXY`，除非 `NO_PROXY` 豁免它；经过一个拒绝连接的代理时，`status` 会把
 健康的 relay 报告为不可用。
+
+`status` 的更新检查是 `src/lib/update-check.ts` 的 `findNewerVersion`。它用
+`buildUpstreamDispatcher` 构建自己的 dispatcher，请求结束后销毁。它在查询之前就保存这次尝试的
+时间，所以失败的检查同样要等一天；这个时间无法保存时就不查询。它从不通过链接读写
+`update-check.json`，只从结果中读取格式严格的版本字符串。两秒限制同时涵盖这个文件和请求。Node
+无法取消正在建立的连接或域名查询，因此这个限制切断检查时，`status` 会在输出写完
+后结束自己的进程。
 
 两者都通过 `src/lib/undici.ts` 的 `loadUndici` 在首次调用时加载 undici，而不是在导入
 时加载；默认的直连 dispatcher 也在首次使用时才构建。`stop`、`cache`、`setup`、`--help`
@@ -1318,6 +1327,16 @@ cwd 解析的 `dist/main.js` 或 `src/main.ts`，`packageEntryProof` 要求该�
 `--deep` 会额外经由 Copilot 发一个真实请求。它是唯一能证明中继真的可以服务 Claude
 Code 的检查，因为 `/healthz` 和 `/v1/models` 都不访问上游。它是可选的，因为要花掉
 一点 token。
+
+### 最近的请求来自日志
+
+`src/lib/recent-requests.ts` 的 `readRecentRequests` 从末尾向前读取日志，每次 256 KiB，遇到
+第一条早于一小时的条目就停止。跨过本地午夜的一小时会读取两天的文件。请求的状态行
+（`POST /v1/messages -> 200 9ms`）在这一小时内，才计入请求数。它的 `request outcome` 和
+`Error during Claude stream request` 条目表明流在 HTTP 200 之后中断；它最后一条
+`return from upstream` 或 `upstream failed` 条目给出原因。
+`tests/integration/recent-requests.test.ts` 发送真实请求并读取它们写下的条目，因此日志文字一旦
+改变，测试就会失败。
 
 ### 关停：只调用 `server.close()` 关不掉
 

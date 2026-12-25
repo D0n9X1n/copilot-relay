@@ -255,6 +255,20 @@ test("failure capture defaults on and persists strict boolean settings and alias
   }
 })
 
+test("the update check defaults on, can be turned off under both spellings, and accepts only a boolean", async () => {
+  assert.equal((await readAppConfig()).updateCheck, true)
+  assert.match(await readConfigFile(), /^updateCheck: true$/m)
+
+  for (const key of ["updateCheck", "update_check"]) {
+    await writeConfigFile(`${key}: false\n`)
+    assert.equal((await readAppConfig()).updateCheck, false)
+    assert.match(await readConfigFile(), new RegExp(`^${key}: false$`, "m"))
+  }
+
+  await writeConfigFile("updateCheck: SYNTHETIC_SECRET\n")
+  await assert.rejects(readAppConfig(), { message: "Invalid updateCheck: expected true or false" })
+})
+
 test("failure capture reload applies only to future policy snapshots", async (t) => {
   const { readProxyConfig, snapshotProxyConfig } = await import("../../src/lib/config")
   await writeConfigFile("captureFailures: true\n")

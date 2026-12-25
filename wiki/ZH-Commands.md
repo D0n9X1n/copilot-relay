@@ -35,7 +35,7 @@ copilot-relay models --help
 | `start` | 在前台运行中继 | GitHub、Copilot |
 | `stop` | 停止找到的每个中继，不限端口 | 无 |
 | `restart` | 先执行 `stop`，再执行 `start` | GitHub、Copilot |
-| `status` | 显示配置端口上的中继是否在运行、是否可用 | 中继；加 `--deep` 时经中继联系 Copilot |
+| `status` | 显示配置端口上的中继是否在运行、是否可用 | 中继；npm，每天最多一次；加 `--deep` 时经中继联系 Copilot |
 | `auth` | 用设备码登录 GitHub | GitHub |
 | `setup` | 应用核对后的客户端设置或给出手动步骤 | GitHub、Copilot |
 | `models` | 列出、搜索、测试或选择 Copilot 模型 | GitHub、Copilot |
@@ -161,6 +161,7 @@ copilot-relay 0.8.0 · http://127.0.0.1:4142
   ✓ process   running (pid 65686, up 2d 21h)
   ✓ health    ok (3ms)
   – upstream  not checked (use --deep)
+  ! recent    58 requests, 7 failed (network)
   ✓ models    gpt-6.2-astra[1m], claude-opus-5.5[1m]
 
 Files
@@ -174,6 +175,26 @@ Config
     host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
+
+`recent` 一行统计最近一小时发往 `/v1/messages` 和 `/v1/responses` 的请求。数据来自本地日志，因此不需要另外发送请求。返回 HTTP 200 之后中断的流计为失败；客户端自己结束的请求不计为失败。没有报错就停止的 Codex 流也不计入，因为日志不把它记录为失败。这一行写明最常见的原因：
+
+| 原因 | `--json` 键 | 含义 |
+| --- | --- | --- |
+| `network` | `network` | 无法连接 Copilot，或连接中断。 |
+| `upstream 5xx` | `upstream5xx` | Copilot 返回服务器错误。 |
+| `rate limit` | `rateLimit` | Copilot 返回 `429`。 |
+| `refused locally` | `refused` | 中继拒绝了请求，例如请求的模型未选中。 |
+| `other` | `other` | 其他情况，例如请求被 Copilot 拒绝，或超时。 |
+
+没有失败时标记为 `✓`，有失败时为 `!`，没有请求时为 `–`。日志不存在或无法读取时也是 `–`；`logLevel: error` 不记录成功的请求，因此同样是 `–`。`status --json` 在 `recent` 下给出这些数字：`requests`、`failed`，以及 `causes` 下的每种原因。无法得知这一小时的情况时 `recent` 为 `null`；没有中继在运行时没有这个键。失败的请求从不改变退出码。
+
+npm 上有更新的版本时，会显示 `update` 一行，写明版本和安装命令：
+
+```text
+  ! update    1.1.0 is available: npm install -g copilot-relay@latest
+```
+
+`status` 经 `upstreamProxy` 向 `registry.npmjs.org` 查询最新的 `copilot-relay`，每天最多一次。这是一个普通的 `GET`，不含版本、账号或机器数据。整个检查最多用两秒；失败时不显示任何内容，同样要等一天才再查询。结果保存在 `~/.copilot-relay/update-check.json`；该目录还不存在时不查询。只有已安装的版本是预发布版本时，才会提示预发布版本。只有这一行会显示时，`status --json` 才有 `update` 及其中的 `version`。这项检查从不改变退出码，也不会自动更新任何东西。中继进程从不联系 npm。在 `config.yaml` 中设置 `updateCheck: false` 可关闭这项检查。
 
 每次运行 `status` 都会检查你在 setup 中选过的客户端的设置文件，其他客户端单独列出。“自 setup 后已更改”表示文件与**该客户端**上次经核验的设置有所不同，哪怕只改了一个空格。例如，只为 Codex app 运行 setup，也可能刷新它与 Codex CLI 共用的模型目录，因此 CLI 会显示文件已更改。这不代表有人手动编辑了文件，也不代表客户端已损坏。对于需要导入或手动操作的桌面应用，已准备好文件或操作说明不代表应用已经采用设置；请重新打开应用，检查模型列表。
 

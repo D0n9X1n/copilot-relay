@@ -72,11 +72,13 @@ src/
     preflight.ts              startup upstream verification
     lifecycle.ts              pid file, findRelayOnPort, findRelayProcessIds
     log.ts                    formatLogValue, rotation, retention
+    recent-requests.ts        the last hour's requests and failures, read from the log for status
     redact.ts                 pure URL/secret redaction
     claude-settings.ts        ~/.claude/settings.json management
     tokenizer.ts              count_tokens heuristics
     upstream-diagnostics.ts   upstream error context capture
     upstream-dispatcher.ts    one undici dispatcher for Copilot and GitHub calls, upstreamProxy
+    update-check.ts           asks npm for a newer version, for status only
     error.ts                  error shaping
     state.ts                  runtime state, request snapshots, routing generations
     terminal.ts               shared view kit: tables, marks, widths, color
@@ -789,6 +791,15 @@ of their own, neither this dispatcher nor the global one. With
 `NODE_USE_ENV_PROXY=1`, Node's own `fetch` sends even a request to localhost
 through `HTTP_PROXY` unless `NO_PROXY` exempts it, and through a proxy that
 refuses, `status` would report a healthy relay as unusable.
+
+The update check `status` makes, `findNewerVersion` in `src/lib/update-check.ts`,
+builds a dispatcher of its own with `buildUpstreamDispatcher` and destroys it after
+the request. It saves the time of the attempt before it asks, so a check that fails
+also waits a day, and one whose time cannot be saved is not made. It never reads or
+writes `update-check.json` through a link. It takes only a strict version string from
+the answer. The two-second limit covers the file as well as the request. Node cannot cancel a connection
+attempt or a name lookup, so when the limit cut the check off, `status` ends its
+process once the output is written.
 
 Both load undici through `loadUndici` in `src/lib/undici.ts`, on the first call
 rather than at import, and the default direct dispatcher is built on first use.
@@ -1589,6 +1600,17 @@ relay as fine (#34).
 `--deep` additionally sends a real request through Copilot. It is the only check
 that proves the relay can actually serve Claude Code, because `/healthz` and
 `/v1/models` never contact upstream. It is opt-in because it spends a few tokens.
+
+### Recent requests come from the log
+
+`readRecentRequests` in `src/lib/recent-requests.ts` reads the log backwards, 256 KiB at a
+time, and stops at the first entry older than an hour. An hour that crosses local
+midnight is read from both days' files. A request counts when its status line
+(`POST /v1/messages -> 200 9ms`) is in that hour. Its `request outcome` and
+`Error during Claude stream request` entries show a stream that broke after HTTP 200,
+and its last `return from upstream` or `upstream failed` entry gives the cause.
+`tests/integration/recent-requests.test.ts` runs real requests and reads the entries
+they log, so a changed log text fails there.
 
 ### Shutdown: `server.close()` alone does not shut down
 
