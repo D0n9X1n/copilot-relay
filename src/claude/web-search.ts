@@ -219,33 +219,38 @@ const getRequestedQuery = (payload: ClaudeMessagesPayload): string => {
   return searchMatch?.[1]?.trim() || cleaned || "web search"
 }
 
-const getQueryFromToolArguments = (value: string): string | undefined => {
-  const trimmed = value.trim()
+/** The query of a search call's input, or undefined when it has none and the call cannot run. */
+export const readSearchQuery = (input: unknown): string | undefined =>
+  (isRecord(input) && typeof input.query === "string" && input.query.trim()) || undefined
+
+// Arguments that are not a JSON object can still be the query itself, as plain text or a JSON string.
+const getQueryFromToolArguments = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim()
   if (!trimmed) {
     return undefined
   }
 
   try {
     const parsed = JSON.parse(trimmed) as unknown
-    if (
-      isRecord(parsed)
-      && typeof parsed.query === "string"
-      && parsed.query.trim()
-    ) {
-      return parsed.query.trim()
-    }
+    return typeof parsed === "string" ? parsed.trim() || undefined : readSearchQuery(parsed)
   } catch {
     return trimmed
   }
-
-  return trimmed
 }
 
-/** Every WebSearch call in a decision, in call order; empty when the turn does not search. */
+export const logSearchWithoutQuery = (requestId: string | undefined, toolName: string): void => {
+  log.info(`request_id=${requestId ?? "unknown"} ${sanitizeTerminalString(toolName)} call has no query; returned to the client`)
+}
+
+/**
+ * Every WebSearch call in a decision that can run, in call order; empty when the turn does not
+ * search. A call without a query is left out, so it reaches the client like any other tool call.
+ */
 export const getClaudeWebSearchToolCallsFromChatResponse = (
   response: ChatCompletionResponse,
   toolNameMapper: ClaudeToolNameMapper,
   resolver: WebSearchResolver,
+  requestId?: string,
 ): Array<ClaudeWebSearchToolCall> => {
   if (response.choices.some((choice) => choice.finish_reason !== "tool_calls" || choice.message.refusal)) {
     return []
@@ -254,9 +259,19 @@ export const getClaudeWebSearchToolCallsFromChatResponse = (
   return response.choices
     .flatMap((choice) => choice.message.tool_calls ?? [])
     .flatMap((toolCall) => {
-      const tool = resolver.resolve(toolNameMapper.toClaude(toolCall.function.name))
-      const query = tool && getQueryFromToolArguments(toolCall.function.arguments)
-      return query ? [{ query, toolCall, tool }] : []
+      const name = toolNameMapper.toClaude(toolCall.function.name)
+      const tool = resolver.resolve(name)
+      if (!tool) {
+        return []
+      }
+
+      const query = getQueryFromToolArguments(toolCall.function.arguments)
+      if (query === undefined) {
+        logSearchWithoutQuery(requestId, name)
+        return []
+      }
+
+      return [{ query, toolCall, tool }]
     })
 }
 

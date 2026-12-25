@@ -13,9 +13,11 @@ import { getClaudeTurnEffort } from "~/claude/utils"
 import {
   createClaudeWebSearchResponse,
   createWebSearchResolver,
+  readSearchQuery,
   hasClaudeWebSearch,
   isClaudeWebSearchTool,
   isClaudeWebSearchToolName,
+  logSearchWithoutQuery,
   runClaudeWebSearches,
 } from "~/claude/web-search"
 import type { ProxyConfig } from "~/lib/config"
@@ -660,9 +662,28 @@ export async function handleNativeMessages(
     } : undefined,
   )
 
-  const searches = canSearch && message.stop_reason === "tool_use"
-    ? message.content.filter((block) => block.type === "tool_use" && searchResolver.isSearch(block.name ?? ""))
-    : []
+  // The relay runs a search only when the call names one and gives a query. A call without a query
+  // goes to the client like any other tool call, as on the translated routes: the client reports the
+  // bad input, and the model can correct it.
+  const isRunnableSearch = (block: NativeBlock): boolean => {
+    if (block.type !== "tool_use" || !searchResolver.isSearch(block.name ?? "")) {
+      return false
+    }
+
+    // Nobody can answer a call that has no ID.
+    if (!block.id) {
+      throw new Error("Invalid native search call.")
+    }
+
+    const runnable = readSearchQuery(block.input) !== undefined
+    if (!runnable) {
+      logSearchWithoutQuery(options.requestId, block.name!)
+    }
+
+    return runnable
+  }
+
+  const searches = canSearch && message.stop_reason === "tool_use" ? message.content.filter(isRunnableSearch) : []
   if (searches.length === 0) {
     if (!write) {
       return message as ClaudeResponse
@@ -688,17 +709,6 @@ export async function handleNativeMessages(
     } as ClaudeStreamEventData)
     await write({ type: "message_stop" })
     return
-  }
-
-  for (const searchCall of searches) {
-    if (
-      !searchCall.id
-      || !searchCall.name
-      || typeof searchCall.input?.query !== "string"
-      || !searchCall.input.query.trim()
-    ) {
-      throw new Error("Invalid native search call.")
-    }
   }
 
   const executions = await runClaudeWebSearches(
@@ -795,7 +805,7 @@ export async function handleNativeMessages(
     } : undefined,
   )
 
-  if (finalMessage.content.some((block) => block.type === "tool_use" && searchResolver.isSearch(block.name ?? ""))) {
+  if (finalMessage.content.some(isRunnableSearch)) {
     throw new Error("Repeated bridge-managed search is unsupported.")
   }
 

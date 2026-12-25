@@ -1058,6 +1058,10 @@ search name that no tool declares still runs with the first declared search tool
 same resolver drives the streaming decision, call extraction, the translated final pass and the
 native checks.
 
+A search call without a query never runs. Every route returns it to the client as an ordinary
+`tool_use`, next to the turn's other calls, so the client reports the bad input and the model can
+correct it.
+
 On native, search starts only from a search tool declared in `tools[]`. A client tool defined
 inline by a system message only marks its name as a client call. An inline `WebSearch` neither
 starts a search nor takes a name away from a declared search tool. On the chat route the searches' text, with any

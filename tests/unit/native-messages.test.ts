@@ -762,6 +762,98 @@ for (const sibling of [false, true]) {
   })
 }
 
+for (const stream of [false, true]) {
+  for (const { name, queries, sibling } of [
+    { name: "beside a client tool", queries: [{}], sibling: true },
+    { name: "alone", queries: [{}], sibling: false },
+    { name: "beside a real search", queries: [{ query: " " }, { query: "reference" }], sibling: false },
+  ]) {
+    test(`a native search call without a query goes back to the client, ${name} (${stream ? "SSE" : "JSON"})`, async () => {
+      const decision = message([
+        ...queries.map((input, index) => ({ type: "tool_use", id: `toolu_search_${index}`, name: "WebSearch", input })),
+        ...(sibling ? [{ type: "tool_use", id: "toolu_client", name: "Bash", input: { command: "true" } }] : []),
+      ], "tool_use")
+      const payload = {
+        model: "claude-opus-5.5",
+        max_tokens: 512,
+        messages: [{ role: "user" as const, content: "Look it up." }],
+        tools: [{ name: "WebSearch", input_schema: { type: "object" } }, { name: "Bash", input_schema: { type: "object" } }],
+      }
+      const calls: Array<{ path: string; body: any }> = []
+      const emitted: import("../../src/claude/types").ClaudeStreamEventData[] = []
+
+      await withRecordedTransport({
+        fetch: async (request) => {
+          calls.push({ path: request.path, body: JSON.parse(request.body!) })
+          if (request.path === "/responses") {
+            return Response.json({
+              id: "resp_search",
+              status: "completed",
+              output: [{ type: "message", content: [{ type: "output_text", text: "Reference https://example.com/reference" }] }],
+              usage: { input_tokens: 1, output_tokens: 1 },
+            })
+          }
+
+          return stream ? streamedNative(decision) : Response.json(decision)
+        },
+        refresh: async () => {},
+      }, async () => {
+        const response = await handleNativeMessages(
+          config,
+          payload,
+          { requestId: "search-without-query" },
+          stream ? async (event) => {
+            emitted.push(event)
+          } : undefined,
+        )
+        const content: any[] = stream ? collectClientBlocks(emitted) : response!.content
+        const stopReason = stream
+          ? (emitted.find((event) => event.type === "message_delta") as any).delta.stop_reason
+          : response!.stop_reason
+
+        // The client answers these calls itself: it reports the missing query to the model.
+        const clientCalls = content.filter((block) => block.type === "tool_use")
+        assert.equal(stopReason, "tool_use")
+        assert.deepEqual(clientCalls.map((block) => block.id), ["toolu_search_0", ...(sibling ? ["toolu_client"] : [])])
+        assert.deepEqual(clientCalls[0].input, queries[0])
+
+        // Only a call with a query reaches the search backend.
+        const realSearches = queries.length - 1
+        assert.equal(calls.filter((call) => call.path === "/responses").length, realSearches)
+        assert.equal(content.filter((block) => block.type === "web_search_tool_result").length, realSearches)
+
+        const results = clientCalls.map((block) => ({ type: "tool_result", tool_use_id: block.id, content: "Fixture" }))
+        await createNativeMessages(config, {
+          ...payload,
+          messages: [...payload.messages, { role: "assistant", content }, { role: "user", content: results }],
+        } as never, { requestId: "search-without-query-next" })
+
+        const sent = calls.at(-1)!.body.messages
+        assert.deepEqual(sent[1].content, decision.content)
+        assert.deepEqual(
+          sent[2].content.map((block: any) => block.tool_use_id).sort(),
+          decision.content.map((block: any) => block.id).sort(),
+        )
+      })
+    })
+  }
+}
+
+test("a native search call without an ID is rejected, with or without a query", async () => {
+  for (const input of [{}, { query: "reference" }]) {
+    const payload = {
+      model: "claude-opus-5.5",
+      max_tokens: 512,
+      messages: [{ role: "user" as const, content: "Look it up." }],
+      tools: [{ name: "WebSearch", input_schema: { type: "object" } }],
+    }
+    await withRecordedTransport({
+      fetch: async () => Response.json(message([{ type: "tool_use", name: "WebSearch", input }], "tool_use")),
+      refresh: async () => {},
+    }, () => assert.rejects(handleNativeMessages(config, payload, { requestId: "search-without-id" }), /Invalid native search call/))
+  }
+})
+
 test("native redacted thinking survives request and streamed response unchanged", async () => {
   const redacted = { type: "redacted_thinking", data: "opaque-fixture" }
   const emitted: import("../../src/claude/types").ClaudeStreamEventData[] = []

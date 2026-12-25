@@ -393,7 +393,7 @@ const handleClaudeMessageRequest = async (
 
   if (isNonStreamingResponse(effectiveResponse)) {
     const webSearchToolCalls = shouldLetModelDecideWebSearch ?
-      getClaudeWebSearchToolCallsFromChatResponse(effectiveResponse, toolNameMapper, searchResolver)
+      getClaudeWebSearchToolCallsFromChatResponse(effectiveResponse, toolNameMapper, searchResolver, requestId)
     : []
     let claudeResponse: ClaudeResponse
 
