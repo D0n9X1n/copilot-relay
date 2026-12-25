@@ -299,7 +299,8 @@ export function validateNativeMessages(payload: ClaudeMessagesPayload): void {
   normalizeNativeHistory(payload.messages)
 }
 
-// The relay executes WebSearch itself, so upstream receives an ordinary client tool.
+// The relay executes WebSearch itself, so upstream receives an ordinary client tool, without Codex's
+// external_web_access, which is for the search itself.
 const toNativeTool = (tool: ClaudeTool) => {
   if (!isClaudeWebSearchTool(tool)) {
     return tool
@@ -308,6 +309,7 @@ const toNativeTool = (tool: ClaudeTool) => {
   return {
     ...tool,
     type: undefined,
+    external_web_access: undefined,
     input_schema: tool.input_schema ?? {
       type: "object",
       properties: { query: { type: "string" } },
@@ -419,6 +421,10 @@ export async function createNativeMessages(
   return response
 }
 
+// The input text a tool call streamed. A held call is sent on as this text: parsing it and writing it
+// again would change it, such as an integer over 2^53.
+const streamedInputs = new WeakMap<NativeBlock, string>()
+
 function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent> {
   // Text, thinking and tool_use blocks start empty; their text, thinking, signature and input
   // follow as deltas. Any other block, such as the server_tool_use and web_search_tool_result
@@ -457,7 +463,7 @@ function* blockEvents(block: NativeBlock, index: number): Generator<NativeEvent>
     yield {
       type: "content_block_delta",
       index,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+      delta: { type: "input_json_delta", partial_json: streamedInputs.get(block) ?? JSON.stringify(block.input ?? {}) },
     }
   }
 
@@ -611,12 +617,14 @@ async function collectNative(
   } else {
     for (const [index, input] of inputs) {
       // A tool that takes no parameters streams an empty fragment, and "" is not JSON.
-      const parsed: unknown = input.trim() ? JSON.parse(input) : {}
+      const text = input.trim() ? input : "{}"
+      const parsed: unknown = JSON.parse(text)
       if (!valid(parsed)) {
         throw new Error("Native tool input must be an object.")
       }
 
       blocks[index].input = parsed
+      streamedInputs.set(blocks[index], text)
     }
   }
 

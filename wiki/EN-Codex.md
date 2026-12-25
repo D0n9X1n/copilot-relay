@@ -138,8 +138,10 @@ sources.
   answers.
 - If Claude searches again after its results, Codex answers that call with
   `unsupported call: web_search`, and Claude continues from there.
-- Codex's `web_search = "cached"` and `"live"` run the same search. Its location and
-  context size settings are not used.
+- Codex's `web_search = "cached"` or `"live"` reaches Copilot as `external_web_access`, as
+  it does for GPT models. Copilot accepts the setting but does not say whether it follows
+  it, so a cached-only search may still read live pages. The indexed mode is sent as live.
+  Codex's location and context size settings are not used.
 - The tool is left out when `web_search = "disabled"`, and when the request has
   `allowed_domains` or `tool_choice: "required"`, which the relay's search cannot honor.
 

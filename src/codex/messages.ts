@@ -4,8 +4,9 @@
 import type { ClaudeMessagesPayload } from "~/claude/types"
 import type { NativeEvent } from "~/copilot/native"
 import { clampReasoningEffort, type CopilotModel } from "~/copilot/models"
+import { PromptTooLongError } from "~/lib/error"
 import type { CodexPayload } from "./request"
-import { decodeSearches, decodeThinking, encodeSearches, encodeThinking, isRelaySearchItem, isSearchBlock, relaySearchId } from "./thinking"
+import { decodeThinking, encodeSearches, encodeThinking, isRelaySearchItem, isSearchBlock, relaySearchId, type CarriedSearches } from "./thinking"
 
 export { decodeThinking }
 
@@ -178,7 +179,7 @@ const convertTools = (
   }
 
   if (search && canSearch(search, choice, converted)) {
-    converted.push({ ...searchTool })
+    converted.push({ ...searchTool, ...(typeof search.external_web_access === "boolean" && { external_web_access: search.external_web_access }) })
   } else if (search) {
     dropped.add("tool:web_search")
   }
@@ -248,6 +249,22 @@ const pushBlocks = (turns: Array<ClaudeTurn>, role: ClaudeTurn["role"], blocks: 
     last.content.push(...blocks)
   } else {
     turns.push({ role, content: [...blocks] })
+  }
+}
+
+// Puts a reply's searches back into its assistant message, each call where Claude made it. The native
+// route restores one group of searches per message, so another group starts its own.
+const pushSearches = (turns: Array<ClaudeTurn>, { blocks, after }: CarriedSearches): void => {
+  const last = turns.at(-1)
+  if (last?.role !== "assistant" || last.content.some(isSearchBlock)) {
+    turns.push({ role: "assistant", content: [] })
+  }
+
+  const { content } = turns.at(-1)!
+  let call = 0
+  for (const block of blocks) {
+    const following = block.type === "server_tool_use" ? after[call++] : 0
+    content.splice(Math.max(0, content.length - following), 0, block)
   }
 }
 
@@ -374,16 +391,10 @@ export const toClaudeRequest = (
       pushBlocks(turns, role, contentBlocks(item.content, role === "user"))
     } else if (type === "reasoning") {
       const block = decodeThinking(item.encrypted_content)
-      const searches = decodeSearches(item.encrypted_content)
-      if (searches) {
-        // The native route restores one group of searches per message, so another starts its own.
-        if (turns.at(-1)?.content.some(isSearchBlock)) {
-          turns.push({ role: "assistant", content: [] })
-        }
-
-        pushBlocks(turns, "assistant", searches)
+      if (block?.type === "web_search") {
+        pushSearches(turns, block as CarriedSearches)
       } else if (block) {
-        pushBlocks(turns, "assistant", [block])
+        pushBlocks(turns, "assistant", [block as ClaudeBlock])
       } else {
         dropped.add("reasoning")
       }
@@ -723,15 +734,16 @@ const responsesUsage = (usage: JsonRecord): JsonRecord => {
 }
 
 /**
- * What a search result adds to the reply, given every search block so far: its web_search_call and,
- * after the turn's last result, the item that carries all of them to the next request.
+ * What a search result adds to the reply, given every search block so far and the number of other
+ * blocks after each call: its web_search_call and, after the turn's last result, the item that
+ * carries all of them to the next request.
  */
-const searchResultBlocks = (result: JsonRecord, blocks: Array<JsonRecord>): Array<Block> => {
+const searchResultBlocks = (result: JsonRecord, blocks: Array<JsonRecord>, after: Array<number>): Array<Block> => {
   const calls = blocks.filter((block) => block.type === "server_tool_use")
   const input = calls.find((call) => call.id === result.tool_use_id)?.input
   const query = isRecord(input) && typeof input.query === "string" ? input.query : ""
   const call: Block = { kind: "search", query, failed: !Array.isArray(result.content) }
-  return blocks.length === calls.length * 2 ? [call, { kind: "opaque", encrypted: encodeSearches(blocks) }] : [call]
+  return blocks.length === calls.length * 2 ? [call, { kind: "opaque", encrypted: encodeSearches(blocks, after) }] : [call]
 }
 
 /**
@@ -740,12 +752,12 @@ const searchResultBlocks = (result: JsonRecord, blocks: Array<JsonRecord>): Arra
  * Text becomes a message item, thinking a reasoning item whose summary is the thinking text and
  * whose encrypted_content carries the signed block back on the next turn, and tool_use a
  * function_call or custom_tool_call. A search the relay ran becomes a web_search_call, and a ping a
- * response.in_progress, since Codex ends a stream that is silent too long. Codex runs a call as soon as its item is done, so from the first
- * tool_use on, blocks are held in order until Claude stops: released with their calls when it stops
+ * response.in_progress, since Codex ends a stream that is silent too long. Codex runs a call as soon
+ * as its item is done, so from the first tool_use on, blocks are held in order until Claude stops: released with their calls when it stops
  * with tool_use, released without them when it stops any other way, as when max_tokens cuts a call
  * short. The stream ends with response.completed, or response.incomplete when Claude stopped at
  * max_tokens or refused. An upstream failure, or a stream that ends with a block still open, ends it
- * with response.failed, which Codex retries.
+ * with response.failed, which Codex retries, or compacts for when the prompt was too long.
  */
 export async function* toCodexEvents(
   events: AsyncIterable<NativeEvent>,
@@ -758,6 +770,7 @@ export async function* toCodexEvents(
   const open = new Map<number, OpenEntry>()
   const held: Array<Block> = []
   const searches: Array<JsonRecord> = []
+  const afterSearches: Array<number> = []
   let holding = false
   let usage: JsonRecord = {}
   let stopReason: unknown
@@ -803,8 +816,12 @@ export async function* toCodexEvents(
         yield { type: "response.in_progress", response: response("in_progress") }
       } else if (event.type === "content_block_start" && isSearchBlock(event.content_block)) {
         searches.push(event.content_block)
-        const blocks = event.content_block.type === "server_tool_use" ? [] : searchResultBlocks(event.content_block, searches)
-        for (const block of blocks) {
+        if (event.content_block.type === "server_tool_use") {
+          afterSearches.push(0)
+          continue
+        }
+
+        for (const block of searchResultBlocks(event.content_block, searches, afterSearches)) {
           if (holding) {
             held.push(block)
           } else {
@@ -815,6 +832,12 @@ export async function* toCodexEvents(
         const block = newBlock(event.content_block, names, `${responseId}_call_${event.index}`)
         if (block?.kind === "call") {
           holding = true
+        }
+
+        if (block !== undefined) {
+          afterSearches.forEach((following, call) => {
+            afterSearches[call] = following + 1
+          })
         }
 
         if (block !== undefined && holding) {
@@ -884,7 +907,7 @@ export async function* toCodexEvents(
     yield {
       type: "response.failed",
       response: response("failed", {
-        error: { code: "server_error", message: error instanceof Error ? error.message : "Claude stream failed." },
+        error: { code: error instanceof PromptTooLongError ? "context_length_exceeded" : "server_error", message: error instanceof Error ? error.message : "Claude stream failed." },
       }),
     }
   }

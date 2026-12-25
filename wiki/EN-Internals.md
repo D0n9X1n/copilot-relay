@@ -943,8 +943,8 @@ Claude Code (see "Native WebSearch history"). `streamNativeMessages` gives its e
 `toCodexEvents`, which returns one `web_search_call` per result. Codex 0.164 replays that
 item without sources, and clears `encrypted_content` on every item except reasoning for a
 provider that is not OpenAI. So all search blocks of a reply also travel in one reasoning
-item (`encodeSearches`), and `normalizeNativeHistory` restores the same Claude turns from
-it. The next request therefore starts with the messages of the follow-up pass.
+item (`encodeSearches`), with each call's place among the reply's other blocks.
+`pushSearches` puts them back, and `normalizeNativeHistory` restores the same Claude turns. The next request therefore starts with the messages of the follow-up pass.
 `client: "codex"` changes four things in `handleNativeMessages`: a call without a query
 becomes a failed search with `invalid_input`; Claude gets a follow-up pass even when every
 search failed; a search after the results goes to the client instead of failing the
@@ -1096,6 +1096,11 @@ the client as a `tool_use`, starts no retrieval, and a `tool_choice` naming it i
 search name that no tool declares still runs with the first declared search tool, as before. The
 same resolver drives the streaming decision, call extraction, the translated final pass and the
 native checks.
+
+A search that cannot reach Copilot becomes a failed search like one Copilot rejects. A
+client cancel, or the end of the request's own deadline, still ends the whole request.
+Tool arguments the native route holds are sent on as the text Copilot streamed, not
+written again from the parsed value.
 
 A search call without a query never runs. Every Claude Code route returns it to the client as an ordinary
 `tool_use`, next to the turn's other calls, so the client reports the bad input and the model can
@@ -1728,7 +1733,7 @@ replay makes as an unexpected operation.
 Comparison ignores transport chunk boundaries and normalizes only known freshly
 generated bridge IDs while protecting provider IDs and literal content. For a Codex
 reply translated from Claude it also ignores what depends on the clock (`withoutClock`):
-the value of `created_at` and each repeated `response.in_progress`. A forwarded GPT
+the value of `created_at` and every `response.in_progress`, which Codex ignores. A forwarded GPT
 reply is compared in full. Diff
 output prints structural paths and fixed reasons, never values or payload-derived
 property names. `MATCH` is local transformation agreement, not a new model run,
