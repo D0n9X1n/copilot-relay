@@ -58,8 +58,8 @@ const addEvidence = (evidence: Evidence, message: string): void => {
   if (outcome) {
     const [, body, fields] = outcome
     evidence.clientLeft = body === "cancelled"
-    // A reply that reached the client whole always has a terminal event and no error.
-    evidence.broken ||= body === "error" || /\b(?:terminal=unknown|response_status=failed|error=)/.test(fields)
+    // terminal=unknown alone is no failure: a complete reply too large for the observer logs it too.
+    evidence.broken ||= body === "error" || /\b(?:response_status=(?:failed|cancelled)|error=)/.test(fields)
     // A Codex stream has no entry of its own for its error; undici's is a TypeError.
     evidence.error ??= body === "error" && fields.includes("error=TypeError") ? "TypeError: terminated" : undefined
   }

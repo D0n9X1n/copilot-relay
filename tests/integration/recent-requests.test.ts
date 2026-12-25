@@ -33,6 +33,15 @@ const answers: Record<string, (response: ServerResponse) => void> = {
     response.writeHead(200, { "content-type": "text/event-stream" })
     response.end(opening)
   },
+  "reply cancelled": (response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" })
+    response.end(opening + sse({ type: "response.cancelled", response: { ...reply, status: "cancelled" } } as { type: string }))
+  },
+  // Over the 2 MiB of a JSON reply the relay reads for its own log.
+  "a complete 3 MiB reply": (response) => {
+    response.writeHead(200, { "content-type": "application/json" })
+    response.end(JSON.stringify({ ...reply, padding: "x".repeat(3 * 1024 * 1024) }))
+  },
   "never finish": (response) => {
     response.writeHead(200, { "content-type": "text/event-stream" })
     response.write(opening)
@@ -93,7 +102,11 @@ test("the relay's own log entries give each failed request its cause", async (t)
     ["responses", true, "drop the connection", "network"],
     ["messages", true, "break after the first event", "network"],
     ["responses", true, "break after the first event", "network"],
-    ["responses", true, "end without a last event", "other"],
+    ["messages", true, "end without a last event", "other"],
+    // The Codex route passes such a stream on, and the log cannot tell it from a reply too large to read.
+    ["responses", true, "end without a last event"],
+    ["responses", false, "a complete 3 MiB reply"],
+    ["responses", true, "reply cancelled", "other"],
     ["messages", true, "status 503", "upstream5xx"],
     ["responses", false, "status 503", "upstream5xx"],
     ["messages", true, "status 429", "rateLimit"],
