@@ -23,6 +23,7 @@ import {
   sanitizeTerminalString,
   scrubSensitiveUrls,
 } from "~/lib/redact"
+import { readRecentRequests, type FailureCause, type RecentRequests } from "~/lib/recent-requests"
 import { loadUndici } from "~/lib/undici"
 import { appVersion } from "~/lib/version"
 import { boldText, colorEnabled, colorText, displayWidth, heading, mark, printableCell, unicodeEnabled, withoutHiddenCharacters, wrapText } from "~/lib/terminal"
@@ -114,6 +115,8 @@ export interface RelayStatus {
   models?: Array<string>
   pid?: number
   port?: number
+  /** The last hour's client requests, from the log; null when it could not be read. Set while running. */
+  recent?: RecentRequests | null
   running: boolean
   setup: Record<string, SetupSelectionState>
   startedAt?: string
@@ -387,13 +390,37 @@ const backgroundRow = (job: NonNullable<RelayStatus["background"]>, color: boole
   return stateRow(failed ? "warn" : "ok", "login job", "on", job.lastExit === undefined ? "" : ` (last ended: ${job.lastExit})`, failed ? "warning" : "good", color, unicode)
 }
 
+const causeText: Record<FailureCause, string> = {
+  network: "network", upstream5xx: "upstream 5xx", rateLimit: "rate limit", refused: "refused locally", other: "other",
+}
+
+const recentRow = ({ logLevel, recent }: RelayStatus, color: boolean, unicode: boolean): string => {
+  if (!recent) {
+    const reason = logLevel === "error" ? "logLevel error records no requests" : "could not read the log"
+    return stateRow("off", "recent", "unknown", ` (${reason})`, "muted", color, unicode)
+  }
+
+  if (recent.requests === 0) {
+    return stateRow("off", "recent", "no requests", " in the last hour", "muted", color, unicode)
+  }
+
+  const requests = `${recent.requests} request${recent.requests === 1 ? "" : "s"}`
+  if (recent.failed === 0) {
+    return stateRow("ok", "recent", requests, ", none failed", "good", color, unicode)
+  }
+
+  const causes = Object.entries(recent.causes) as Array<[FailureCause, number]>
+  const [cause] = causes.reduce((most, next) => next[1] > most[1] ? next : most)
+  return stateRow("warn", "recent", `${requests}, ${recent.failed} failed`, ` (${causeText[cause]})`, "warning", color, unicode)
+}
+
 /**
  * Pure state-to-lines mapping, kept free of IO so it can be tested directly
  * without spawning a relay or opening a socket.
  *
  * The answer comes first: a heading with the build and address, then one marked row per question
- * (is the process up, does it answer, does Copilot answer through it, which build serves, which
- * models it offers). Paths and the resolved config follow under their own headings.
+ * (is the process up, does it answer, does Copilot answer through it, did recent requests fail,
+ * which build serves, which models it offers). Paths and the resolved config follow under their own headings.
  */
 export const renderStatus = (status: RelayStatus, color = false, unicode = unicodeEnabled(), width = 80): Array<string> => {
   if (!status.running) {
@@ -442,6 +469,8 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
   } else {
     lines.push(stateRow("off", "upstream", "not checked", " (use --deep)", "muted", color, unicode))
   }
+
+  lines.push(recentRow(status, color, unicode))
 
   // The heading names the installed build. A version row appears only when the daemon serves another
   // build, or does not say which: then the heading alone would not answer whether an upgrade landed.
@@ -707,6 +736,9 @@ export const collectStatus = async (options: {
 
   const health = await checkHealth(baseUrl)
   const models = health.result.ok ? await readModels(baseUrl, appConfig.apiKey) : []
+  // An error-level log has no entry for a request that worked, so it cannot say how many there were.
+  // Read between the probes, so the time it takes is in neither one's latency.
+  const recent = appConfig.logLevel === "error" ? null : await readRecentRequests()
   const deep =
     options.deep && health.result.ok ?
       await checkDeep(baseUrl, models[0] ?? appConfig.models[0], appConfig.apiKey)
@@ -728,6 +760,7 @@ export const collectStatus = async (options: {
     models,
     pid: relay.pid,
     port: relay.port,
+    recent,
     running: true,
     ...(relay.startedAt ? { startedAt: relay.startedAt } : {}),
   }

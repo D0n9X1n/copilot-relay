@@ -72,6 +72,7 @@ src/
     preflight.ts              startup upstream verification
     lifecycle.ts              pid file, findRelayOnPort, findRelayProcessIds
     log.ts                    formatLogValue, rotation, retention
+    recent-requests.ts        the last hour's requests and failures, read from the log for status
     redact.ts                 pure URL/secret redaction
     claude-settings.ts        ~/.claude/settings.json management
     tokenizer.ts              count_tokens heuristics
@@ -1574,6 +1575,17 @@ relay as fine (#34).
 `--deep` additionally sends a real request through Copilot. It is the only check
 that proves the relay can actually serve Claude Code, because `/healthz` and
 `/v1/models` never contact upstream. It is opt-in because it spends a few tokens.
+
+### Recent requests come from the log
+
+`readRecentRequests` in `src/lib/recent-requests.ts` reads the log backwards, 256 KiB at a
+time, and stops at the first entry older than an hour. An hour that crosses local
+midnight is read from both days' files. A request counts when its status line
+(`POST /v1/messages -> 200 9ms`) is in that hour. Its `request outcome` and
+`Error during Claude stream request` entries show a stream that broke after HTTP 200,
+and its last `return from upstream` or `upstream failed` entry gives the cause.
+`tests/integration/recent-requests.test.ts` runs real requests and reads the entries
+they log, so a changed log text fails there.
 
 ### Shutdown: `server.close()` alone does not shut down
 

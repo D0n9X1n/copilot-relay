@@ -161,6 +161,7 @@ copilot-relay 0.8.0 · http://127.0.0.1:4142
   ✓ process   running (pid 65686, up 2d 21h)
   ✓ health    ok (3ms)
   – upstream  not checked (use --deep)
+  ! recent    58 requests, 7 failed (network)
   ✓ models    gpt-6.2-astra[1m], claude-opus-5.5[1m]
 
 Files
@@ -174,6 +175,18 @@ Config
     host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
+
+`recent` 一行统计最近一小时发往 `/v1/messages` 和 `/v1/responses` 的请求。数据来自本地日志，因此不需要另外发送请求。返回 HTTP 200 之后中断的流计为失败；客户端自己结束的请求不计为失败。这一行写明最常见的原因：
+
+| 原因 | `--json` 键 | 含义 |
+| --- | --- | --- |
+| `network` | `network` | 无法连接 Copilot，或连接中断。 |
+| `upstream 5xx` | `upstream5xx` | Copilot 返回服务器错误。 |
+| `rate limit` | `rateLimit` | Copilot 返回 `429`。 |
+| `refused locally` | `refused` | 中继拒绝了请求，例如请求的模型未选中。 |
+| `other` | `other` | 其他情况，例如请求被 Copilot 拒绝，或超时。 |
+
+没有失败时标记为 `✓`，有失败时为 `!`，没有请求时为 `–`。日志不存在或无法读取时也是 `–`；`logLevel: error` 不记录成功的请求，因此同样是 `–`。`status --json` 在 `recent` 下给出这些数字：`requests`、`failed`，以及 `causes` 下的每种原因。无法得知这一小时的情况时 `recent` 为 `null`；没有中继在运行时没有这个键。失败的请求从不改变退出码。
 
 每次运行 `status` 都会检查你在 setup 中选过的客户端的设置文件，其他客户端单独列出。“自 setup 后已更改”表示文件与**该客户端**上次经核验的设置有所不同，哪怕只改了一个空格。例如，只为 Codex app 运行 setup，也可能刷新它与 Codex CLI 共用的模型目录，因此 CLI 会显示文件已更改。这不代表有人手动编辑了文件，也不代表客户端已损坏。对于需要导入或手动操作的桌面应用，已准备好文件或操作说明不代表应用已经采用设置；请重新打开应用，检查模型列表。
 

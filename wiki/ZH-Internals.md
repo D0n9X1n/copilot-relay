@@ -69,6 +69,7 @@ src/
     preflight.ts              启动期上游验证
     lifecycle.ts              pid 文件、findRelayOnPort、findRelayProcessIds
     log.ts                    formatLogValue、轮转、保留
+    recent-requests.ts        从日志读取最近一小时的请求与失败，供 status 使用
     redact.ts                 纯函数 URL/密钥脱敏
     claude-settings.ts        ~/.claude/settings.json 管理
     tokenizer.ts              count_tokens 启发式
@@ -1306,6 +1307,16 @@ cwd 解析的 `dist/main.js` 或 `src/main.ts`，`packageEntryProof` 要求该�
 `--deep` 会额外经由 Copilot 发一个真实请求。它是唯一能证明中继真的可以服务 Claude
 Code 的检查，因为 `/healthz` 和 `/v1/models` 都不访问上游。它是可选的，因为要花掉
 一点 token。
+
+### 最近的请求来自日志
+
+`src/lib/recent-requests.ts` 的 `readRecentRequests` 从末尾向前读取日志，每次 256 KiB，遇到
+第一条早于一小时的条目就停止。跨过本地午夜的一小时会读取两天的文件。请求的状态行
+（`POST /v1/messages -> 200 9ms`）在这一小时内，才计入请求数。它的 `request outcome` 和
+`Error during Claude stream request` 条目表明流在 HTTP 200 之后中断；它最后一条
+`return from upstream` 或 `upstream failed` 条目给出原因。
+`tests/integration/recent-requests.test.ts` 发送真实请求并读取它们写下的条目，因此日志文字一旦
+改变，测试就会失败。
 
 ### 关停：只调用 `server.close()` 关不掉
 

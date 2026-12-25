@@ -193,6 +193,7 @@ copilot-relay 0.8.0 · http://127.0.0.1:4142
   ✓ process   running (pid 65686, up 2d 21h)
   ✓ health    ok (3ms)
   – upstream  not checked (use --deep)
+  ! recent    58 requests, 7 failed (network)
   ✓ models    gpt-6.2-astra[1m], claude-opus-5.5[1m]
 
 Files
@@ -206,6 +207,18 @@ Config
     host, port, upstreamProxy and youngGenerationMiB take effect
     on restart; the rest hot-reload.
 ```
+
+The `recent` row counts the last hour's requests to `/v1/messages` and `/v1/responses`. It reads them from the local log, so it needs no request of its own. A stream that broke after HTTP 200 counts as failed. A request the client ended itself does not. The row names the most common cause:
+
+| Cause | `--json` key | Meaning |
+| --- | --- | --- |
+| `network` | `network` | Copilot could not be reached, or the connection broke. |
+| `upstream 5xx` | `upstream5xx` | Copilot answered with a server error. |
+| `rate limit` | `rateLimit` | Copilot answered `429`. |
+| `refused locally` | `refused` | The relay refused the request, for example for a model that is not selected. |
+| `other` | `other` | Anything else, such as a request Copilot rejected or a timeout. |
+
+The mark is `✓` with no failures, `!` with any, and `–` with no requests. It is also `–` when the log is missing or cannot be read, and with `logLevel: error`, which does not log requests that work. `status --json` has the counts under `recent`: `requests`, `failed` and every cause under `causes`. `recent` is `null` when the hour is unknown, and absent when no relay runs. Failed requests never change the exit code.
 
 Each time you run `status`, it checks the settings files for the clients you picked in setup and lists the other clients separately. “Changed since setup” compares the file with **this client’s** last verified setup. Any byte can differ, even whitespace. For example, setting up just the Codex app can refresh a catalog shared with Codex CLI; the CLI then correctly shows a change. This does not mean someone edited the file or the client is broken. For a GUI that needs an import or a manual step, a prepared file or instructions do not prove the app used them. To confirm that, reopen the app and check its model picker.
 

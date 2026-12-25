@@ -107,6 +107,7 @@ const runningStatus: RelayStatus = {
   models: ["gpt-5.6-sol[1m]", "claude-opus-5"],
   pid: 93_744,
   port: 4142,
+  recent: { requests: 58, failed: 0, causes: { network: 0, upstream5xx: 0, rateLimit: 0, refused: 0, other: 0 } },
   running: true,
   startedAt: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
 }
@@ -184,22 +185,23 @@ test("each picked client keeps its disk state in plain text, even in a narrow AS
 test("a running relay reads as a heading, marked state rows, files and config", () => {
   const lines = renderStatus({ ...runningStatus, deep: { ms: 890, ok: true } }, false, true)
 
-  assert.deepEqual(lines.slice(0, 8), [
+  assert.deepEqual(lines.slice(0, 9), [
     "copilot-relay 0.2.5 · http://127.0.0.1:4142",
     "",
     "  ✓ process   running (pid 93744, up 1h 30m)",
     "  ✓ health    ok (2ms)",
     "  ✓ upstream  ok (890ms) — end-to-end Copilot round trip",
+    "  ✓ recent    58 requests, none failed",
     "  ✓ models    gpt-5.6-sol[1m], claude-opus-5",
     "",
     "Files",
   ])
-  assert.deepEqual(lines.slice(8, 11), [
+  assert.deepEqual(lines.slice(9, 12), [
     "    log       /home/u/.copilot-relay/logs/copilot-relay.2026-07-25.log",
     "    config    /home/u/.copilot-relay/config.yaml",
     "",
   ])
-  assert.equal(lines[11], "Config")
+  assert.equal(lines[12], "Config")
   assert.ok(lines.some((line) => /^ {4}models {18}gpt-5\.6-sol, claude-opus-5$/.test(line)))
 })
 
@@ -217,6 +219,28 @@ test("state rows mark failure, warning and not-checked without relying on color"
   assert.match(broken, /^ {2}! models {4}unavailable$/m)
   assert.match(renderStatus(runningStatus, false, true).join("\n"), /^ {2}– upstream {2}not checked \(use --deep\)$/m)
   assert.match(renderStatus(runningStatus, false, false).join("\n"), /^ {2}- upstream {2}not checked \(use --deep\)$/m)
+})
+
+// Why: health passes on a relay whose requests fail, so the last hour's failures get their own row. It
+// is a warning, never an exit code: that answers whether the process works, not how the hour went.
+test("the recent row counts the last hour's failures and names the most common cause", () => {
+  const none = runningStatus.recent!.causes
+  const cases: Array<[RelayStatus["recent"], string]> = [
+    [{ requests: 58, failed: 7, causes: { ...none, network: 4, upstream5xx: 3 } }, "! recent    58 requests, 7 failed (network)"],
+    [{ requests: 5, failed: 3, causes: { ...none, network: 1, upstream5xx: 2 } }, "! recent    5 requests, 3 failed (upstream 5xx)"],
+    [{ requests: 2, failed: 1, causes: { ...none, rateLimit: 1 } }, "! recent    2 requests, 1 failed (rate limit)"],
+    [{ requests: 1, failed: 1, causes: { ...none, refused: 1 } }, "! recent    1 request, 1 failed (refused locally)"],
+    [{ requests: 0, failed: 0, causes: none }, "– recent    no requests in the last hour"],
+    [null, "– recent    unknown (could not read the log)"],
+  ]
+  for (const [recent, row] of cases) {
+    const status = { ...runningStatus, recent }
+    assert.ok(renderStatus(status, false, true).includes(`  ${row}`), render(status))
+    assert.equal(resolveExitCode(status), 0)
+  }
+
+  assert.match(render({ ...runningStatus, recent: null, logLevel: "error" }), /recent {4}unknown \(logLevel error records no requests\)/)
+  assert.doesNotMatch(render(baseStatus), /^ {2}\S+ recent/m)
 })
 
 test("a stopped relay reads as a heading, one marked row, files, config and the next step", () => {
