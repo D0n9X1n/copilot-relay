@@ -267,13 +267,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      # GitHub's generated notes list the merged pull requests.
-      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.commit }}
-          # The previous-tag lookup needs every tag and the history between them.
+          # The moved-tag check reads the local tag.
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -290,9 +288,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VALIDATED_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
-          # GitHub generates the notes from the tag on the remote and attaches the release to it, so
-          # both that tag and the checked-out one must still name the commit the assets were built
-          # from: before the notes, just before each write, and after the last.
+          # GitHub attaches the release to the tag on the remote, so both that tag and the checked-out
+          # one must still name the commit the assets were built from: first, just before each write,
+          # and after the last.
           # A failed check stops the job; nothing is deleted, since an unreadable tag is not proof
           # that it moved, and the release at the tag may no longer be the one this job wrote.
           remote_tag_commit() {
@@ -321,42 +319,13 @@ jobs:
           mkdir release
           cp candidates/npm/* release/
           tag="${RELEASE_TAG}"
-          notes_file="$(mktemp)"
           comparison="$(mktemp -d)"
-          trap 'rm -f "$notes_file"; rm -rf "$comparison"' EXIT
-          # A prerelease (a hyphen in the tag) is marked as one on GitHub too, and its notes start at
-          # the previous tag of any kind. A stable release's notes start at the previous stable tag,
-          # so they include everything its own prereleases listed.
+          trap 'rm -rf "$comparison"' EXIT
+          # A prerelease (a hyphen in the tag) is marked as one on GitHub too.
           prerelease=()
-          skipped_tags=()
           case "$tag" in
             *-*) prerelease=(--prerelease) ;;
-            *) skipped_tags=(--exclude '*-*') ;;
           esac
-          # Starting at the parent finds an earlier tag, not the one being released. Earlier releases
-          # exist, so finding none means the checkout lacks their tags; GitHub would then choose the
-          # previous tag itself.
-          previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${skipped_tags[@]}" "${VALIDATED_COMMIT}^")" \
-            || { printf '%s\n' "No release tag before ${tag}; refusing." >&2; exit 1; }
-          # Hand-written sections come from the validated commit, never the working tree, where a
-          # committed symlink would publish a file of the runner.
-          sections="release-notes/${tag}.md"
-          sections_entry="$(git ls-tree "$VALIDATED_COMMIT" -- "$sections")"
-          case "$sections_entry" in
-            "" | "100644 blob "* | "100755 blob "*) ;;
-            *) printf '%s\n' "${sections} is not a regular file; refusing." >&2; exit 1 ;;
-          esac
-          {
-            printf 'Install from npm: `npm install -g copilot-relay@%s`\n\n' "${tag#v}"
-            printf 'Checksum of the attached npm tarball: [`SHA256SUMS`](%s)\n\n' \
-              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/SHA256SUMS"
-            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -X POST \
-              -f tag_name="$tag" -f previous_tag_name="$previous" --jq .body
-            if [ -n "$sections_entry" ]; then
-              printf '\n'
-              git cat-file blob "${VALIDATED_COMMIT}:${sections}"
-            fi
-          } > "$notes_file"
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" > "$comparison/state.json" 2> "$comparison/lookup.err"; then
             for file in release/*; do
               name="$(basename "$file")"
@@ -373,11 +342,11 @@ jobs:
               fi
             done
             tag_unmoved || refuse_moved_tag
-            gh release edit "$tag" --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
+            gh release edit "$tag" --title "copilot-relay ${tag}" "${prerelease[@]}"
           else
             grep -q '(HTTP 404)' "$comparison/lookup.err" || { printf '%s\n' 'GitHub release lookup failed; refusing publication.' >&2; exit 1; }
             tag_unmoved || refuse_moved_tag
-            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes-file "$notes_file" "${prerelease[@]}"
+            gh release create "$tag" release/*.tgz release/SHA256SUMS --verify-tag --title "copilot-relay ${tag}" --notes "Documentation: https://github.com/${GITHUB_REPOSITORY}/wiki" "${prerelease[@]}"
           fi
           # A tag that moved during the last write fails the run, so a person checks the release.
           tag_unmoved || refuse_moved_tag

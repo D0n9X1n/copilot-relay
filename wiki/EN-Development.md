@@ -115,8 +115,6 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one 
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
 gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
-gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body   # read the notes first; this creates nothing
-git log --first-parent --oneline <previous-tag>.."$sha"   # every line must be a pull request in those notes
 gh issue list --state open && gh pr list --state open   # both must be empty
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
@@ -125,8 +123,6 @@ git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of 
 - Run the full gate on the tagged tree even when the PR passed: it is not the same tree.
 - Leave nothing open. Before you tag, no issue and no PR may be open.
 - Tag the SHA you checked, never `HEAD`, which another merge can move.
-- `<previous-tag>` is the previous stable tag for a stable release, and the previous tag of any kind
-  for a prerelease.
 
 Afterwards, check that every publish job passed, then run `npm view copilot-relay version` and
 `gh release view vX.Y.Z`, and close the milestone.
@@ -140,7 +136,7 @@ Afterwards, check that every publish job passed, then run `npm view copilot-rela
 | `candidates` | Installs and builds once, then packs the npm and GitHub Packages tarballs with `SHA256SUMS`. They differ only in the package name |
 | `test` | On all six legs: the full source checks, then `scripts/package-smoke.mjs` on both tarballs |
 | `publish-npm`, `publish-github` | Publish exactly the tested bytes, with scripts disabled |
-| `github-release` | Creates or updates the GitHub Release with the npm tarball and `SHA256SUMS` |
+| `github-release` | Creates or updates the GitHub Release with the npm tarball and `SHA256SUMS`. It has no notes, only a link to the wiki |
 
 `scripts/package-smoke.mjs` checks the checksums, then runs only the packed code in a private home
 against a local mock. It checks help, version, token counts, both model routes, that startup tests
@@ -149,25 +145,12 @@ relay.
 
 **A rerun never replaces what is published.** A registry version is skipped only when its
 `dist.integrity` matches the candidate; anything else stops the job. Release files that exist are
-compared byte by byte, and only missing ones are added. The notes are written again.
+compared byte by byte, and only missing ones are added.
 
 **The release job watches the tag.** It compares the local and the remote tag with the validated
-commit before the notes, before every write and after the last one. A tag that moved or cannot be
+commit first, before every write and after the last one. A tag that moved or cannot be
 read fails the job. It never deletes a release and cannot undo the registry publishes, so a failure
 after a write needs a person. A repository rule that forbids moving `v*` tags closes the last gap.
-
-### Release notes
-
-GitHub writes the list: one line per merged PR since the previous tag, with title, author and link.
-Write PR titles for release readers. A direct push to `main` and the resolved issues are not in the
-list. The job adds the npm install command and a link to `SHA256SUMS` above it.
-
-The previous tag is the nearest version tag in the history before the tagged commit, not the highest
-number. A stable release skips prerelease tags, so its notes cover everything they listed. If there
-is no such tag, or the API call fails, the job stops before it writes.
-
-For hand-written sections, such as breaking changes, commit `release-notes/<tag>.md` in the feature
-PR. The job adds it after the list. It must be a regular file, not a symlink.
 
 ### Publishing details
 
@@ -177,8 +160,7 @@ PR. The job adds it after the list. It must be a regular file, not a symlink.
   the trusted publisher must be exactly repository `D0n9X1n/copilot-relay` and workflow
   `publish.yml`.
 - GitHub Packages uses `GITHUB_TOKEN` and the name `@<owner>/copilot-relay`.
-- The publish jobs run side by side. Release notes do not hold back the packages, so check every
-  job.
+- The publish jobs run side by side, so check every one.
 
 ## Documentation
 

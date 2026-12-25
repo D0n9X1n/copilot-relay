@@ -34,15 +34,13 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one 
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
 gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
-gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body   # read the notes first; this creates nothing
-git log --first-parent --oneline <previous-tag>.."$sha"   # every line must be a pull request in those notes
 gh issue list --state open && gh pr list --state open   # both must be empty
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
 
-GitHub generates the release notes: one line per merged pull request, with its title, author and link, so the PR title is what readers see. Write it for them. The notes do not list a commit pushed directly to `main`; the `git log` step above finds one. `<previous-tag>` is the previous stable tag for a stable release, and the previous tag of any kind for a prerelease.
+**No release notes.** The repository keeps none, and the GitHub release only links to the wiki, which describes the current version. Pull requests hold the history.
 
-**Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you previewed and checked; never tag an implicit `HEAD` that another merge may have moved.
+**Leave nothing open at release.** Before tagging, no issue and no pull request may be open: fix every known issue first, and merge the release PR. Tag the same verified merge SHA you checked; never tag an implicit `HEAD` that another merge may have moved.
 
 Then verify it actually shipped — `npm view copilot-relay version` and `gh release view vX.Y.Z` — and close the milestone.
 
@@ -53,7 +51,6 @@ CI runs Node 22 and 26 on `ubuntu-latest`, `macos-latest`, **and `windows-latest
 - One per release tag, same title.
 - **Membership is decided by commit ancestry, not close dates.** Use `git tag --contains <merge-sha>` and take the earliest tag. Close timestamps are misleading: an issue closed minutes after a tag ships in the *next* release, and three issues were assigned wrongly this way before being corrected.
 - Items closed `wontfix` / `NOT_PLANNED` get **no milestone** — they shipped nothing, and attaching them misrepresents the release.
-- Description links to the release notes for that tag.
 - Close the milestone when its release ships.
 
 ## Documentation

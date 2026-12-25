@@ -102,8 +102,6 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # 下�
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # 在即将打 tag 的那棵树上
 gh run list --commit "$sha" --workflow CI   # main CI 必须在这个提交上通过
-gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body   # 先读发布说明；它不创建任何东西
-git log --first-parent --oneline <previous-tag>.."$sha"   # 每一行都必须是说明中列出的 PR
 gh issue list --state open && gh pr list --state open   # 两者都必须为空
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← 不可回头的点
 ```
@@ -112,7 +110,6 @@ git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← 不可回
 - 即使 PR 已通过，也要在打 tag 的树上跑完整关卡，因为它们不是同一棵树。
 - 不留未关闭项。打 tag 之前，不能有未关闭的 issue 或 PR。
 - 给你检查过的 SHA 打 tag，绝不用 `HEAD`，它可能被其他合并移动。
-- 稳定版本的 `<previous-tag>` 是上一个稳定 tag；预发布的则是上一个任意类型的 tag。
 
 之后，确认每个发布 job 都已通过，再运行 `npm view copilot-relay version` 和
 `gh release view vX.Y.Z`，然后关闭 milestone。
@@ -126,31 +123,18 @@ git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← 不可回
 | `candidates` | 只安装和构建一次，打出 npm 与 GitHub Packages 两个 tarball 及 `SHA256SUMS`。两者只有包名不同 |
 | `test` | 在六条腿上运行完整的源码检查，再对两个 tarball 运行 `scripts/package-smoke.mjs` |
 | `publish-npm`、`publish-github` | 原样发布测试过的字节，禁用脚本 |
-| `github-release` | 用 npm tarball 和 `SHA256SUMS` 创建或更新 GitHub Release |
+| `github-release` | 用 npm tarball 和 `SHA256SUMS` 创建或更新 GitHub Release。它没有发布说明，只有 wiki 链接 |
 
 `scripts/package-smoke.mjs` 先核对校验和，然后在私有主目录中只运行打包后的代码，对接本地模拟服务。
 它检查 help、版本、token 计数、两条模型路由，以及启动只测试第一个模型、客户端设置没有变化。
 它无法访问 Copilot 或已安装的中继。
 
 **重跑绝不替换已发布的内容。** 只有 `dist.integrity` 与候选一致的 registry 版本才会跳过；
-其他情况都会停止 job。已有的 release 文件会逐字节比较，只补充缺少的文件。发布说明会重新写入。
+其他情况都会停止 job。已有的 release 文件会逐字节比较，只补充缺少的文件。
 
-**Release job 会盯住 tag。** 在生成说明之前、每次写入之前和最后一次写入之后，它都把本地和远端的 tag
+**Release job 会盯住 tag。** 在开始时、每次写入之前和最后一次写入之后，它都把本地和远端的 tag
 与已校验的提交比较。tag 被移动或无法读取时，job 失败。它从不删除 release，也无法撤销 registry 发布，
 所以写入之后的失败需要人工处理。禁止移动 `v*` tag 的仓库规则可以堵上最后的空隙。
-
-### 发布说明
-
-列表由 GitHub 生成：自上一个 tag 以来，每个已合并的 PR 一行，含标题、作者和链接。
-请为发布说明的读者写 PR 标题。直接推送到 `main` 的提交和已解决的 issue 不在列表中。job
-会在列表上方加入 npm 安装命令和 `SHA256SUMS` 的链接。
-
-上一个 tag 是被打 tag 的提交之前的历史中最近的版本 tag，而不是版本号最大的。稳定版本会跳过预发布
-tag，所以它的说明包含那些预发布列出的全部内容。如果没有这样的 tag，或 API 调用失败，job
-会在写入之前停止。
-
-需要手写的章节时，例如不兼容变更，在功能 PR 中提交 `release-notes/<tag>.md`。job
-会把它加在列表之后。它必须是普通文件，不能是符号链接。
 
 ### 发布细节
 
@@ -158,7 +142,7 @@ tag，所以它的说明包含那些预发布列出的全部内容。如果没�
 - npm 使用 Trusted Publishing，所以 workflow 需要 `id-token: write`，不需要 `NPM_TOKEN`。在 npm 上，
   可信发布者必须正好是仓库 `D0n9X1n/copilot-relay` 和 workflow `publish.yml`。
 - GitHub Packages 使用 `GITHUB_TOKEN`，包名是 `@<owner>/copilot-relay`。
-- 各发布 job 并行运行。发布说明不会拦住包的发布，所以要检查每个 job。
+- 各发布 job 并行运行，所以要检查每一个。
 
 ## 文档
 
