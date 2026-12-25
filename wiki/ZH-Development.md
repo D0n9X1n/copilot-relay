@@ -37,21 +37,15 @@ npm run build
 
 `npm test` 会把单元和集成两个套件一起跑。测试通过 `tsx` 使用 Node 内置 runner，先
 预载 `scripts/test-bootstrap.mjs`，在**任何源码 import 之前**隔离 `HOME`、`USERPROFILE`、
-`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和临时路径。单独测试也须保留该预载，见[内部实现](ZH-Internals.md)。发布说明测试还需要 Git 和 Python 3.12 或更新版本（POSIX 使用 `python3`，Windows 使用
-`python`，也可通过 `PYTHON` 指定可执行文件）。测试使用临时 Git 仓库和模拟的 GitHub
-元数据，不调用真实 GitHub API。CI 的六条腿都安装 Python 3.12。Python 只是开发和发布
+`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和临时路径。单独测试也须保留该预载，见[内部实现](ZH-Internals.md)。wiki 发布脚本测试和代码风格测试还需要 Python 3.12 或更新版本（POSIX 使用 `python3`，Windows 使用
+`python`，也可通过 `PYTHON` 指定可执行文件）。CI 的六条腿都安装 Python 3.12。Python 只是开发
 依赖，运行中继本身不需要 Python。
 
-离线 release-pipeline 测试还要求 PATH 中有 Bash、`jq`、`mkdir`、`cp`、`mktemp`、`rm`、
+离线 release-pipeline 测试还要求 PATH 中有 Git、Bash、`jq`、`mkdir`、`cp`、`mktemp`、`rm`、
 `basename`、`cmp`、`grep`，以及支持从标准输入读取归档的 `tar`。Windows 的 Git Bash
 提供 shell 和 Unix 工具；如果缺少 `jq`，需要单独安装。Windows 的 BSD tar 和 Git 的
 GNU tar 均受支持：`package-smoke.mjs` 通过 stdin 列出并解压同一份已校验字节，
 把解压目录设为子进程工作目录，而不是传入带 Windows 盘符的归档路径参数。
-
-发布来源收集仍受输出大小和超时限制。在 Windows 上，子进程已退出且两个捕获管道
-都已读取完毕时，不再调用 `taskkill`；异常或未完成的捕获仍执行尽力而为的进程树清理。
-不保证清理已脱离且关闭捕获管道的后代进程。POSIX 仍清理进程组；通过 `setsid`
-创建新会话的后代进程可以脱离该进程组。
 
 纯逻辑优先写单元测试 —— 配置校验、模型路由、token 计数启发式、Claude/Copilot 协议
 边界情况。只有当 Hono 路由或 mock 上游行为本身属于契约的一部分时，才用集成测试。
@@ -159,7 +153,7 @@ tag，也不要在旁边再打第二个 tag。
 Workflow 先要求被打 tag 的提交位于 `main`，且 `main` 上该提交本身有一次成功的 CI。随后校验
 tag 对应提交里的 package/lockfile 版本，构建一份锁定候选产物，再让六条**源码测试及打包产物
 冒烟**腿为三个发布 job 把关。`validate` 拒绝在来源检查之后被移动的 tag。之后两个 registry 发布
-job 发布已校验提交的已测试字节，不再读取 tag。GitHub release 在渲染说明之前、每次 create、upload
+job 发布已校验提交的已测试字节，不再读取 tag。GitHub release 在生成说明之前、每次 create、upload
 和 edit 之前，以及最后一次写入之后，都把检出的 tag 和远端精确的 tag ref 与已校验的提交比较。tag
 被移动或无法读取时，job 停止并失败。它从不删除 release：无法读取 tag 不能证明 tag 被移动，而且该
 tag 上的 release 可能已不是这个 job 写入的那个。写入之后才失败，意味着需要人工检查 release；它不会
@@ -178,7 +172,8 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # 下�
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # 在即将打 tag 的那棵树上
 gh run list --commit "$sha" --workflow CI   # main CI 必须在这个提交上通过
-python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # 先读发布说明
+gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body   # 先读发布说明；它不创建任何东西
+git log --first-parent --oneline <previous-tag>.."$sha"   # 每一行都必须是说明中列出的 PR
 gh issue list --state open && gh pr list --state open   # 两者都必须为空
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← 不可回头的点
 ```
@@ -211,38 +206,39 @@ lockfile 一致。`candidates` 只运行一次 `npm ci` 和 build，禁用脚本
 
 ### 发布说明生成
 
-`scripts/release-notes.py` 沿用 SonicTerm 的确定性发布说明格式：Downloads、Resolved
-issues、可选的 Manually closed issues (unverified release linkage)、Changes since
-上一个 tag，以及 Verification。它复用 SonicTerm 的 `scripts/release-issues.py`
-归属验证器，上游 MIT 声明保留在 `scripts/LICENSE-SonicTerm`。
+变更列表由 GitHub 生成。`github-release` job 调用 `releases/generate-notes` API，它为每个
+已合并的 PR 返回一行，包含标题、作者和链接，并附上完整比较的链接。请为发布说明的读者写 PR
+标题。job 在列表上方加入 npm 安装命令和 `SHA256SUMS` 的链接。创建 release 和重跑时更新已有
+release，使用的是同一份文本。
 
-基准是从发布提交的父提交可达的上一个 tag，而不是版本号最大的 tag。候选 issue 来自
-精确的左开右闭提交范围中的关闭关键词和关联 PR，包括合并提交。只有关闭事件指向范围
-内仍有效的提交或已合并 PR，才会进入 Resolved issues；去重和规范的 revert 记录可防止
-把已发布或已撤销的修复算作本次交付。手工关闭的 issue 单独披露，不视为归属证明。
-展示的变更按新到旧排列，每个进入 `main` 的变更一行。生成器沿发布范围的 first-parent
-历史遍历：PR 的合并提交显示 PR 标题（合并提交正文的第一行）和 `#N`，直接推送到 `main`
-的提交显示其标题和短哈希。PR 内部的提交，包括其分支中的 "Merge main into …" 提交，
-不会列出。请为发布说明的读者写 PR 标题。
+job 把上一个 tag 传给 API。稳定版本从上一个稳定 tag 开始，所以它的说明包含其各个预发布列出的
+全部内容。预发布从上一个任意类型的 tag 开始。上一个 tag 是被打 tag 的提交之前的历史中最近的
+tag，而不是版本号最大的 tag；不像 `vX.Y.Z` 的 tag 会被跳过。如果 job 找不到上一个 tag，或 API 调用失败，它会在写入 GitHub
+Release 之前停止。
 
-生成需要完整 Git 历史、具有 issue/PR 读取权限的 GitHub CLI 认证、与该提交中包版本
-一致的 tag，以及 npm tarball 和匹配的 `SHA256SUMS`。历史或产物缺失、归属不明确、
-API 查询失败时，会在输出任何说明之前失败。`PREVIOUS_TAG` 可指定祖先基准；
-`RELEASE_FIRST=1` 显式允许首次发布，不能与 `PREVIOUS_TAG` 同时使用。
+GitHub 只列出 PR。直接推送到 `main` 的提交不在说明中，已解决的 issue 也不在；每个 PR 都链接
+自己的 issue。
 
-一个发布可以在 `release-notes/<tag>.md` 中加入手写的章节，例如不兼容变更或测量结果。生成器
-从打 tag 的提交读取该文件，从不读取工作区，并把它追加在 Verification 之后，所以 workflow 每次
-重跑都得到相同的内容。在功能 PR 中提交它，像其他文件一样接受评审。
+一个发布可以在 `release-notes/<tag>.md` 中加入手写的章节，例如不兼容变更或测量结果。job 从
+打 tag 的提交读取该文件，并把它加在生成的列表之后，所以重跑会加入相同的章节。它必须是
+普通文件，不能是符号链接或可执行文件；否则 job 会在写入 GitHub Release 之前停止。在功能 PR 中
+提交它，像其他文件一样接受评审。
 
-发布 workflow 会先生成说明，再创建或更新 GitHub Release。这不会阻止并行的 npm 和
-GitHub Packages job，因此必须验证所有发布 job，而不能只看包是否可用。单独运行生成器
-不会创建 tag 或发布包。它的离线测试包含在 `npm run test:unit` 中。
+发布说明不会阻止并行的 npm 和 GitHub Packages job，因此必须验证所有发布 job，而不能只看包
+是否可用。
 
-打 tag 之前，先预览该合并提交的发布说明：
-`python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>`。它输出
-Resolved issues 和 Changes since 该 tag，不需要 tag 或产物。
+打 tag 之前，先预览该合并提交的发布说明。这个命令不需要 tag，也不创建任何东西。`$sha` 必须是
+完整哈希：
 
-GitHub Release 的标题为 `copilot-relay vX.Y.Z`，与说明的标题一致。预发布 tag（带连字符，
+```sh
+gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body
+git log --first-parent --oneline <previous-tag>.."$sha"
+```
+
+第二个命令列出进入 `main` 的变更。每一行都必须是说明中列出的 PR。其他任何一行都是直接推送，
+说明不会列出它。
+
+GitHub Release 的标题为 `copilot-relay vX.Y.Z`。预发布 tag（带连字符，
 如 `v1.2.0-rc.1`）在两个 registry 上都发布到 npm 的 `next` dist-tag，并创建 GitHub
 预发布，因此绝不会成为 `latest`。
 
@@ -359,7 +355,7 @@ linter 依赖。
 | 使用 `===` 和 `!==`；只有要同时匹配 `null` 和 `undefined` 时才写 `== null` | `eqeqeq`，`null: "ignore"` |
 | 使用 `const` 或 `let`，每个声明只声明一个变量；循环头除外 | `no-var`、`one-var: "never"` |
 | Python：不写单行复合语句（包括 `case` 子句），不用 `;` 分隔语句 | PEP 8（pycodestyle E701–E704） |
-| 注释和字符串（包括测试名）不引用 issue 或 PR：不写 `#N`、`name#N` 或 `owner/repo#N`；`issue`、`PR`、`pull request` 或 `GH` 后不接编号（中间是空格、`#`、`:`、`-`、`no.` 或 `number` 都算）；不写指向 issue、pull request 或 merge request 页面的路径。注释和字符串之外的代码不检查。模板字面量和 f-string 整体检查，不读字段中的代码，所以链接可以跨过字段延续；字段里的字符串单独检查。Python 从 3.12 起检查 f-string；3.11 及更早的版本把 f-string 当作一个 token，不检查其中的文字。其他链接、HTML 实体，以及占满整个字符串或跟在 CSS 颜色属性后的 3、4、6、8 位颜色值，都不算引用。序号不加 `#`。发布脚本的测试 fixture 把真实引用当作数据，不受此限 | 无（项目规则） |
+| 注释和字符串（包括测试名）不引用 issue 或 PR：不写 `#N`、`name#N` 或 `owner/repo#N`；`issue`、`PR`、`pull request` 或 `GH` 后不接编号（中间是空格、`#`、`:`、`-`、`no.` 或 `number` 都算）；不写指向 issue、pull request 或 merge request 页面的路径。注释和字符串之外的代码不检查。模板字面量和 f-string 整体检查，不读字段中的代码，所以链接可以跨过字段延续；字段里的字符串单独检查。Python 从 3.12 起检查 f-string；3.11 及更早的版本把 f-string 当作一个 token，不检查其中的文字。其他链接、HTML 实体，以及占满整个字符串或跟在 CSS 颜色属性后的 3、4、6、8 位颜色值，都不算引用。序号不加 `#` | 无（项目规则） |
 
 这条花括号规则有意比 Google、Airbnb 和 Microsoft 的指南更严格 —— 它们都允许某些不加
 花括号的单行主体。它与 ESLint `curly` 的默认值以及

@@ -619,7 +619,7 @@ test("the scan covers source, test, script and root config files", () => {
     assert.ok(scanned.includes(expected), `${expected} was not scanned`)
   }
 
-  assert.ok(pythonFiles.map(displayPath).includes("scripts/release-issues.py"))
+  assert.ok(pythonFiles.map(displayPath).includes("scripts/publish-wiki.py"))
 })
 
 test("the checker reports each mechanical rule at the offending line", () => {
@@ -779,14 +779,9 @@ test("declarations use const or let with one variable each", () => {
   assertNoViolations("declarations")
 })
 
-// The release scripts read issue references as data, so their tests hold real ones as fixtures.
-const issueReferenceFixtures = new Set(["scripts/release-issues_tests.py", "scripts/release-notes_tests.py"])
-
 test("no source, test or script cites an issue or PR number", () => {
   assertNoViolations("issueNumbers")
-
-  const pythonSources = pythonFiles.map(displayPath).filter((file) => !issueReferenceFixtures.has(file))
-  assert.deepEqual(pythonCitations(pythonSources), [])
+  assert.deepEqual(pythonCitations(pythonFiles.map(displayPath)), [])
 })
 
 test("the issue-number check reports citations and leaves other uses of # alone", () => {

@@ -224,6 +224,8 @@ test("release graph validates tags then gates immutable publishers on every plat
     assert.match(workflow, /node-version: \[22, 26\]/)
     assert.match(workflow, /os: \[ubuntu-latest, macos-latest, windows-latest\]/)
     assert.match(workflow, /npm ci/)
+    // The wiki publisher and code-style tests run Python.
+    assert.match(workflow, /actions\/setup-python@v5\r?\n +with:\r?\n +python-version: "3\.12"/)
     for (const gate of ["typecheck", "test:unit", "test:integration", "build"]) {
       assert.ok(workflow.includes(`npm run ${gate}`), gate)
     }
@@ -301,7 +303,7 @@ test("a release is titled with the package name, and a prerelease never becomes 
   }
 })
 
-type OfflineOperation = { sentinel: string; program: string; args: string[]; bytes?: string }
+type OfflineOperation = { sentinel: string; program: string; args: string[]; bytes?: string; notes?: string }
 type OfflineScenario = {
   tag?: string; version?: string; packageName?: string; lockVersion?: string; lockRootVersion?: string
   head?: string; registry?: "matching" | "different" | "missing" | "unavailable"
@@ -313,6 +315,9 @@ type OfflineScenario = {
   remoteTagCommits?: Array<string>; suffixDecoy?: boolean
   // github-release: the remote tag names this commit from the first asset download on.
   remoteTagAfterDownload?: string
+  // github-release: no release tag precedes this one; GitHub cannot generate the notes; or the
+  // tagged commit holds hand-written sections, as Git lists their file and prints its blob.
+  noPreviousTag?: boolean; notesUnavailable?: boolean; handWrittenNotes?: { entry: string; blob: string }
   release?: "matching" | "different" | "missing-tarball" | "missing-checksum" | "partial-different" | "missing" | "unavailable"
 }
 
@@ -441,6 +446,8 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       remoteTagCommits: scenario.remoteTagCommits ?? [fixtureCommit], remoteTagReads: 0,
       suffixDecoy: scenario.suffixDecoy ?? false, remoteTagAfterDownload: scenario.remoteTagAfterDownload ?? null,
       downloaded: false,
+      noPreviousTag: scenario.noPreviousTag ?? false, notesUnavailable: scenario.notesUnavailable ?? false,
+      handWrittenNotes: scenario.handWrittenNotes ?? null,
       integrity: `sha512-${createHash("sha512").update(fixtureBytes).digest("base64")}`,
     }
 
@@ -450,6 +457,12 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
     await fs.writeFile(path.join(work, "package-lock.json"), JSON.stringify({
       version: scenario.lockVersion ?? version, packages: { "": { version: scenario.lockRootVersion ?? version } },
     }))
+    if (scenario.handWrittenNotes) {
+      // The checkout's copy differs from the commit's, so notes that hold it were read from the wrong place.
+      await fs.mkdir(path.join(work, "release-notes"))
+      await fs.writeFile(path.join(work, "release-notes", `${tag}.md`), "Read from the working tree.\n")
+    }
+
     // Candidates carry the scenario's own version, as the candidates job names them.
     const candidate = `copilot-relay-${version}.tgz`
     for (const [directory, filename] of [["npm", candidate], ["github", `owner-${candidate}`]]) {
@@ -467,6 +480,7 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       const file = program === "npm" && args[0] === "publish" ? args[1]
         : program === "gh" && args[1] === "upload" ? args[3] : undefined;
       if (file) operation.bytes = fs.readFileSync(file).toString("base64");
+      if (args.includes("--notes-file")) operation.notes = fs.readFileSync(args[args.indexOf("--notes-file") + 1], "utf8");
       fs.appendFileSync(process.env.FIXTURE_LOG, JSON.stringify(operation) + "\\n");
       const save = () => fs.writeFileSync(process.env.FIXTURE_STATE, JSON.stringify(state));
       if (program === "npm") {
@@ -497,17 +511,28 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
           console.log(peeled + "\trefs/tags/" + state.tag + "^{}");
           // ls-remote matches by suffix: a ref such as refs/tags/year/refs/tags/<tag> is listed too.
           if (state.suffixDecoy) console.log("d".repeat(40) + "\trefs/tags/year/refs/tags/" + state.tag + "^{}");
+        } else if (args[0] === "describe") {
+          if (state.noPreviousTag) { console.error("fatal: No names found, cannot describe anything."); process.exit(128); }
+          console.log("v1.2.2");
+        } else if (args[0] === "ls-tree") {
+          assert.deepEqual(args, ["ls-tree", state.commit, "--", "release-notes/" + state.tag + ".md"]);
+          if (state.handWrittenNotes) console.log(state.handWrittenNotes.entry);
+        } else if (args[0] === "cat-file") {
+          assert.deepEqual(args, ["cat-file", "blob", state.commit + ":release-notes/" + state.tag + ".md"]);
+          console.log(state.handWrittenNotes.blob);
         } else {
           assert.deepEqual(args, ["rev-parse", "--verify", "--end-of-options", "refs/tags/" + state.tag + "^{commit}"]);
           console.log(state.commit);
         }
-      } else if (program === "python3") {
-        assert.deepEqual(args, ["scripts/release-notes.py", state.tag, "release"]);
-        console.log("Offline release notes fixture.");
       } else if (program === "gh") {
         if (args[0] === "api" && args[1].includes("/actions/workflows/ci.yml/runs?")) {
           assert.deepEqual(args, ["api", "repos/owner/copilot-relay/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=" + state.commit + "&per_page=100", "--jq", ".total_count"]);
           console.log(String(state.mainRuns));
+        } else if (args[0] === "api" && args[1].endsWith("/releases/generate-notes")) {
+          assert.deepEqual(args, ["api", "repos/owner/copilot-relay/releases/generate-notes", "-X", "POST",
+            "-f", "tag_name=" + state.tag, "-f", "previous_tag_name=v1.2.2", "--jq", ".body"]);
+          if (state.notesUnavailable) { console.error("gh: fixture (HTTP 503)"); process.exit(1); }
+          console.log("Offline generated notes.");
         } else if (args[0] === "api") {
           assert.deepEqual(args, ["api", "repos/owner/copilot-relay/releases/tags/" + state.tag]);
           if (state.release === "missing" || state.release === "unavailable") {
@@ -554,7 +579,7 @@ const offlineWorkflow = async (job: string, scenario: OfflineScenario = {}, muta
       RELEASE_TAG: tag, VERSION: version, OWNER: "owner", CHECKED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
       VALIDATED_COMMIT: scenario.checkedCommit ?? fixtureCommit,
     })
-    for (const program of ["npm", "gh", "git", "python3", "node"]) {
+    for (const program of ["npm", "gh", "git", "node"]) {
       const command = program === "node" ? 'exec "$FIXTURE_NODE" "$@"'
         : `exec "$FIXTURE_NODE" "$FIXTURE_CLI" ${program} "$@"`
       await fs.writeFile(path.join(bin, program), `#!/bin/bash\n${command}\n`, { mode: 0o700 })
@@ -776,7 +801,11 @@ for (const [job, directory, registry] of [
   })
 }
 
-const githubOperations = (result: Awaited<ReturnType<typeof offlineWorkflow>>) => result.operations.filter(op => op.program === "gh")
+const generatesNotes = (op: OfflineOperation) => op.program === "gh" && op.args[1].endsWith("/releases/generate-notes")
+
+// The calls that read or write the release itself; generating the notes text does neither.
+const githubOperations = (result: Awaited<ReturnType<typeof offlineWorkflow>>) =>
+  result.operations.filter(op => op.program === "gh" && !generatesNotes(op))
 const expectedReleaseAssets = { [fixtureTarball]: fixtureBytes.toString("base64"), SHA256SUMS: Buffer.from(fixtureChecksum).toString("base64") }
 
 test("offline GitHub release rerun compares existing assets without replacing them", async () => {
@@ -912,6 +941,124 @@ test("offline GitHub release reads only the exact remote tag, not a ref whose na
 
   assert.equal(result.code, 0, result.stderr)
   assert.ok(result.operations.some(op => op.program === "gh" && op.args[1] === "create"))
+})
+
+for (const [label, release, command] of [
+  ["creates a release", "missing", "create"],
+  ["edits an existing release", "matching", "edit"],
+] as const) {
+  test(`offline GitHub release ${label} with GitHub's generated notes under the install and checksum lines`, async () => {
+    const result = await offlineWorkflow("github-release", { release })
+
+    assert.equal(result.code, 0, result.stderr)
+    const call = githubOperations(result).find(op => op.args[1] === command)
+    assert.equal(call?.notes, [
+      `Install from npm: \`npm install -g copilot-relay@${fixtureVersion}\``,
+      "",
+      `Checksum of the attached npm tarball: [\`SHA256SUMS\`](https://github.com/owner/copilot-relay/releases/download/v${fixtureVersion}/SHA256SUMS)`,
+      "",
+      "Offline generated notes.",
+      "",
+    ].join("\n"))
+  })
+}
+
+type Git = (...args: string[]) => Promise<string>
+
+// Real Git in a temporary repository, without the developer's own settings, such as signing or hooks.
+const withGitRepository = async (use: (git: Git, repository: string) => Promise<void>) => {
+  const repository = await fs.mkdtemp(path.join(os.tmpdir(), "relay-release-git-"))
+
+  try {
+    const git: Git = async (...args) => (await execute("git", args, {
+      cwd: repository,
+      env: {
+        ...process.env, GIT_CONFIG_GLOBAL: path.join(repository, "no-config"), GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    })).stdout.trim()
+    await git("init", "--quiet")
+    await use(git, repository)
+  } finally {
+    await fs.rm(repository, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  }
+}
+
+test("offline GitHub release appends hand-written sections from the commit, and refuses a symlink in their place", async () => {
+  await withGitRepository(async (git, repository) => {
+    const file = `release-notes/v${fixtureVersion}.md`
+    await fs.mkdir(path.join(repository, "release-notes"))
+    // Set the mode in the index, so Windows needs no permission to create a symlink.
+    const commitNotes = async (mode: string, text: string) => {
+      await fs.writeFile(path.join(repository, file), text)
+      await git("add", file)
+      await git("update-index", "--cacheinfo", `${mode},${await git("rev-parse", `:${file}`)},${file}`)
+      await git("commit", "--quiet", "-m", mode)
+      return { entry: await git("ls-tree", "HEAD", "--", file), blob: await git("cat-file", "blob", `HEAD:${file}`) }
+    }
+
+    const regular = await commitNotes("100644", "## Breaking changes\n")
+    const appended = await offlineWorkflow("github-release", { release: "missing", handWrittenNotes: regular })
+    assert.equal(appended.code, 0, appended.stderr)
+    const call = githubOperations(appended).find(op => op.args[1] === "create")
+    assert.match(call?.notes ?? "", /Offline generated notes\.\n\n## Breaking changes\n$/)
+
+    const symlink = await commitNotes("120000", "/etc/passwd")
+    for (const release of ["missing", "missing-checksum"] as const) {
+      const refused = await offlineWorkflow("github-release", { release, handWrittenNotes: symlink })
+      assert.notEqual(refused.code, 0)
+      assert.match(refused.stderr, /release-notes\/v1\.2\.3\.md is not a regular file; refusing/)
+      assert.deepEqual(githubOperations(refused), [], "no lookup, upload, create or edit")
+    }
+  })
+})
+
+for (const [label, scenario, refusal] of [
+  ["no release tag precedes this one", { noPreviousTag: true }, /No release tag before v1\.2\.3; refusing/],
+  ["GitHub cannot generate the notes", { notesUnavailable: true }, /HTTP 503/],
+] as const) {
+  test(`offline GitHub release writes nothing when ${label}`, async () => {
+    for (const release of ["missing", "missing-checksum"] as const) {
+      const result = await offlineWorkflow("github-release", { release, ...scenario })
+
+      assert.notEqual(result.code, 0)
+      assert.match(result.stderr, refusal)
+      assert.deepEqual(githubOperations(result), [], "no lookup, upload, create or edit without notes")
+    }
+  })
+}
+
+test("release notes start at the previous stable tag, and a prerelease's at the previous tag of any kind", async () => {
+  await withGitRepository(async (git) => {
+    // One commit per tag, oldest first. The tag just before v1.3.0 is not a version.
+    for (const tag of ["v1.2.2", "v1.2.3-rc.1", "v1.2.3-rc.2", "v1.2.3", "v1.3.0-rc.1", "v2draft", "v1.3.0"]) {
+      await git("commit", "--quiet", "--allow-empty", "-m", tag)
+      await git("tag", "-a", tag, "-m", tag)
+    }
+
+    for (const [version, previous] of [
+      ["1.2.3-rc.1", "v1.2.2"],
+      ["1.2.3-rc.2", "v1.2.3-rc.1"],
+      ["1.2.3", "v1.2.2"],
+      ["1.3.0-rc.1", "v1.2.3"],
+      ["1.3.0", "v1.2.3"],
+    ]) {
+      // Run the lookup the workflow made, from the commit this tag names.
+      const result = await offlineWorkflow("github-release", { release: "missing", version })
+      const lookup = result.operations.find(op => op.program === "git" && op.args[0] === "describe")
+      assert.ok(lookup, result.stderr)
+      assert.equal(lookup.args.at(-1), `${fixtureCommit}^`)
+      const commit = await git("rev-parse", `v${version}^{commit}`)
+      assert.equal(await git(...lookup.args.slice(0, -1), `${commit}^`), previous, version)
+    }
+  })
+})
+
+test("the GitHub release job checks out every tag, which the previous-tag lookup reads", async () => {
+  const jobs = workflowJobs(await fs.readFile(publishWorkflow, "utf8"))
+
+  assert.match(jobs["github-release"], /fetch-depth: 0/)
 })
 
 test("offline GitHub release non-404 lookup fails without uploads, creates or edits", async () => {

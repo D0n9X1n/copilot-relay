@@ -41,26 +41,18 @@ unlocked dependency resolution. Keep root package and lockfile versions aligned.
 built-in runner via `tsx`, with `scripts/test-bootstrap.mjs` preloaded first to
 isolate `HOME`, `USERPROFILE`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and temporary paths **before any source import**.
 Focused tests must retain that preload; see [Internals](EN-Internals.md).
-Release-note tests also require Git and Python
+The wiki publisher and code-style tests also require Python
 3.12 or newer (`python3` on POSIX, `python` on Windows, or the executable named by
-`PYTHON`). They use temporary Git repositories and mocked GitHub metadata, never
-live GitHub API calls. CI provisions Python 3.12 on all six legs. Python is a
-development/release dependency only, not a requirement for running the relay.
+`PYTHON`). CI provisions Python 3.12 on all six legs. Python is a
+development dependency only, not a requirement for running the relay.
 
-Offline release-pipeline tests also need Bash, `jq`, `mkdir`, `cp`, `mktemp`, `rm`,
+Offline release-pipeline tests also need Git, Bash, `jq`, `mkdir`, `cp`, `mktemp`, `rm`,
 `basename`, `cmp`, `grep`, and a `tar` that reads archives from standard input on
 PATH. Git Bash supplies the shell and Unix utilities on Windows; install `jq`
 separately if absent. Both Windows' BSD tar and Git's GNU tar are supported:
 `package-smoke.mjs` lists and extracts the same checksummed bytes through stdin,
 with the extraction directory set as the child working directory rather than a
 Windows drive-qualified archive argument.
-
-Release provenance capture retains output caps and timeouts. On Windows, a child
-that has exited with both captured pipes fully drained does not invoke `taskkill`;
-exceptions and unfinished captures still perform best-effort tree cleanup.
-Detached descendants that close the captured pipes are not guaranteed to be
-reaped. POSIX still cleans up the process group; descendants that create a new
-session with `setsid` can escape that group.
 
 Prefer unit tests for pure logic — config validation, model routing, token-count
 heuristics, Claude/Copilot protocol edge cases. Use integration tests only when
@@ -185,7 +177,7 @@ three publishing jobs on six source-test **and packed-artifact smoke** legs.
 `validate` refuses a tag that moved after the provenance check. The two registry
 publishers then publish the validated commit's tested bytes and do not read the
 tag again. The GitHub release compares both the checked-out tag and the exact
-tag ref on the remote with the validated commit: before it renders the notes,
+tag ref on the remote with the validated commit: before it generates the notes,
 just before each create, upload and edit, and after the last write. A tag that
 moved, or could not be read, stops the job and fails it. It never deletes a
 release: an unreadable tag is not proof of a move, and the release at the tag
@@ -206,7 +198,8 @@ sha=$(gh pr view <release-PR> --json mergeCommit --jq .mergeCommit.oid)   # one 
 git fetch origin && git checkout --detach "$sha"
 npm ci && npm run typecheck && npm test && npm run build   # on the exact tree to be tagged
 gh run list --commit "$sha" --workflow CI   # main CI must have passed on this exact commit
-python3 scripts/release-notes.py --preview "$sha" <previous-tag>   # read the notes first
+gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body   # read the notes first; this creates nothing
+git log --first-parent --oneline <previous-tag>.."$sha"   # every line must be a pull request in those notes
 gh issue list --state open && gh pr list --state open   # both must be empty
 git tag -a vX.Y.Z -m "vX.Y.Z" "$sha" && git push origin vX.Y.Z   # ← point of no return
 ```
@@ -248,48 +241,45 @@ replace immutable artifacts. Release notes may still be updated separately.
 
 ### Release-note generation
 
-`scripts/release-notes.py` follows SonicTerm's deterministic release-message
-format: Downloads, Resolved issues, optional Manually closed issues (unverified
-release linkage), Changes since the previous tag, and Verification. It reuses
-SonicTerm's `scripts/release-issues.py` provenance collector; the upstream MIT
-notice is preserved in `scripts/LICENSE-SonicTerm`.
+GitHub writes the list of changes. The `github-release` job calls the
+`releases/generate-notes` API, which returns one line per merged pull request, with
+its title, author and link, and a link to the full comparison. Write PR titles for
+release readers. The job puts the npm install command and a link to `SHA256SUMS`
+above the list. It uses the same text to create a release and to update an existing
+one on a rerun.
 
-The base is the previous reachable tag from the release commit's parent, not the
-highest version number. Issue candidates come from closing keywords and associated
-PRs across the exact base-exclusive/head-inclusive range, including merge commits.
-Only closure events tied to active, in-range commits or merged PRs enter Resolved
-issues; deduplication and canonical reverts prevent claiming previously shipped or
-reverted fixes. Manual closures are disclosed separately, not treated as proof.
-Displayed changes are one line per change that landed on `main`, newest first.
-The generator walks the first-parent history of the release range: a pull-request
-merge commit shows the PR title (the first line of the merge body) and `#N`, and a
-commit pushed directly to `main` shows its subject and short hash. Commits inside a
-pull request, including "Merge main into …" commits in its branch, are not listed.
-Write PR titles for release readers.
+The job passes the previous tag to the API. A stable release starts at the previous
+stable tag, so its notes include everything its prereleases listed. A prerelease
+starts at the previous tag of any kind. The previous tag is the nearest one in the
+history before the tagged commit, not the highest version number, and tags that do
+not look like `vX.Y.Z` are skipped. If the job finds no
+previous tag, or the API call fails, it stops before it writes to the GitHub Release.
 
-Generation requires complete Git history, GitHub CLI authentication with issue/PR
-read access, a tag matching that commit's package version, and the npm tarball plus
-matching `SHA256SUMS`. Missing history/assets, ambiguous provenance, or failed API
-lookups fail before any notes are emitted. `PREVIOUS_TAG` may select an explicit
-ancestor base; `RELEASE_FIRST=1` is the explicit first-release opt-in and cannot be
-combined with `PREVIOUS_TAG`.
+GitHub lists only pull requests. A commit pushed directly to `main` is not in the
+notes, and neither are the resolved issues; each pull request links its own issue.
 
 A release can add hand-written sections, such as breaking changes or measurements,
-in `release-notes/<tag>.md`. The generator reads that file from the tagged commit,
-never the checkout, and appends it after Verification, so every rerun of the
-workflow reproduces the same body. Commit it in the feature PR, where it is
-reviewed like any other file.
+in `release-notes/<tag>.md`. The job reads that file from the tagged commit and adds
+it after the generated list, so a rerun adds the same sections. The file must be a
+regular file, not a symlink or an executable; otherwise the job stops before it
+writes to the GitHub Release. Commit it in the feature PR, where it is reviewed like
+any other file.
 
-The publish workflow generates notes before creating or updating the GitHub
-Release. This does not gate the parallel npm/GitHub Packages jobs: verify all
-publish jobs, not just package availability. Running the generator alone never
-creates a tag or publishes a package. Its offline tests run under `npm run test:unit`.
+Notes do not gate the parallel npm and GitHub Packages jobs: verify all publish
+jobs, not just package availability.
 
-Before tagging, preview the notes for the exact merge commit:
-`python3 scripts/release-notes.py --preview <merge-sha> <previous-tag>`. It prints
-Resolved issues and Changes since that tag, without a tag or assets.
+Before tagging, preview the notes for the exact merge commit. The command needs no
+tag and creates nothing. `$sha` must be the full hash:
 
-The GitHub Release is titled `copilot-relay vX.Y.Z`, matching the notes heading. A
+```sh
+gh api 'repos/{owner}/{repo}/releases/generate-notes' -X POST -f tag_name=vX.Y.Z -f target_commitish="$sha" -f previous_tag_name=<previous-tag> --jq .body
+git log --first-parent --oneline <previous-tag>.."$sha"
+```
+
+The second command lists what landed on `main`. Each line must be a pull request in
+the notes. Any other line is a direct push, which the notes leave out.
+
+The GitHub Release is titled `copilot-relay vX.Y.Z`. A
 prerelease tag (one with a hyphen, such as `v1.2.0-rc.1`) publishes to npm's `next`
 dist-tag on both registries and creates a GitHub prerelease, so it never becomes
 `latest`.
@@ -424,7 +414,7 @@ project already uses, so it adds no linter dependency.
 | `===` and `!==`; `== null` only to match both `null` and `undefined` | `eqeqeq` with `null: "ignore"` |
 | `const` or `let` with one variable per declaration; loop headers excepted | `no-var`, `one-var: "never"` |
 | Python: no compound one-line statements, `case` clauses included, and no `;` separators | PEP 8 (pycodestyle E701–E704) |
-| Comments and strings, test names included, cite no issue or PR: no `#N`, `name#N` or `owner/repo#N`; no `issue`, `PR`, `pull request` or `GH` followed by a number (after a space, `#`, `:`, `-`, `no.` or `number`); no path to an issue, pull request or merge request page. Code outside comments and strings is not read. A template literal or f-string is read whole, without the code in its fields, so a link continues across a field; a string inside a field is read on its own. Python reads f-strings from 3.12; up to 3.11 an f-string is one token, so its text is not checked. Other links, HTML entities, and a 3-, 4-, 6- or 8-digit color that fills a string or follows a CSS color property are not citations. Ordinals take no hash. The release scripts' test fixtures, which hold real references as data, are exempt | none (project rule) |
+| Comments and strings, test names included, cite no issue or PR: no `#N`, `name#N` or `owner/repo#N`; no `issue`, `PR`, `pull request` or `GH` followed by a number (after a space, `#`, `:`, `-`, `no.` or `number`); no path to an issue, pull request or merge request page. Code outside comments and strings is not read. A template literal or f-string is read whole, without the code in its fields, so a link continues across a field; a string inside a field is read on its own. Python reads f-strings from 3.12; up to 3.11 an f-string is one token, so its text is not checked. Other links, HTML entities, and a 3-, 4-, 6- or 8-digit color that fills a string or follows a CSS color property are not citations. Ordinals take no hash | none (project rule) |
 
 This brace rule is deliberately stricter than the Google, Airbnb and Microsoft
 guides, which each allow some brace-less one-line bodies. It matches ESLint's
