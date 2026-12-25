@@ -20,7 +20,7 @@
   "author": "D0n9X1n",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "bin": {
     "copilot-relay": "dist/main.js"
@@ -52,7 +52,7 @@
     "undici": "^7.30.0"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "gpt-tokenizer": "^3.4.0",
     "tsdown": "^0.15.6",
     "tsx": "^4.20.6",
