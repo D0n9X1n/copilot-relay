@@ -190,7 +190,7 @@ test("every startup line fits 80 columns with the console's prefix", () => {
     { kind: "relaunch", nodeOptions: "" },
   ] as const
 
-  // consola's widest console prefix is "[error] ".
+  // The widest console prefix is "[error] ".
   for (const outcome of outcomes) {
     const line = `[error] ${describeYoungGeneration(outcome, 64)}`
     assert.ok(line.length <= 80, `${line.length}: ${line}`)

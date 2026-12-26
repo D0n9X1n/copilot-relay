@@ -66,8 +66,7 @@ test("a word longer than the line stays whole", () => {
 
 const commands = ["auth", "cache", "completion", "launch", "logs", "models", "replay", "restart", "setup", "start", "status", "stop", "usage"]
 
-// CI makes consola choose its basic reporter, which prints backticks and a "[log]" prefix; help must
-// read the same with or without it.
+// In CI log entries carry a plain prefix instead of an icon; help must read the same there.
 test("every command's --help fits 80 columns, in CI or not, with no backticks or reporter prefix", () => {
   for (const ci of ["", "true"]) {
     for (const args of [["--help"], ["models", "select", "--help"], ...commands.map((command) => [command, "--help"])]) {

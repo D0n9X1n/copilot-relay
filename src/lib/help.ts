@@ -8,8 +8,8 @@ import { boldText, colorEnabled, displayWidth, italicText } from "./terminal"
 
 const helpWidth = 80
 
-// citty wraps names in backticks, which consola prints as color or drops, and colors a few itself,
-// so width is measured without either.
+// citty wraps names in backticks and colors a few itself. Neither is printed as it is, so width is
+// measured without them.
 const visibleWidth = (text: string): number =>
   displayWidth(stripVTControlCharacters(text).replaceAll("`", ""))
 
@@ -84,15 +84,15 @@ const wrapLine = (line: string, width: number): string[] => {
 }
 
 // Spaces at the end of a line, including those before a closing color span or backtick, as citty
-// leaves after a usage line's last argument; consola prints a backtick span as plain or cyan text.
+// leaves after a usage line's last argument.
 const trailingSpaces = /\s+((?:\u001b\[[0-9;]*m|`)*)$/
 
 /** Help text with trailing spaces removed and every line wrapped to width columns. */
 export const wrapHelp = (text: string, width = helpWidth): string =>
   text.split("\n").flatMap((line) => wrapLine(line.replace(trailingSpaces, "$1"), width)).join("\n")
 
-// citty's backtick spans, which consola's fancy reporter turns into color and its basic reporter
-// prints as is. Help is written without them, so it reads the same in a terminal, a pipe and CI.
+// citty's backtick spans. Help is written without them, so it reads the same in a terminal, a pipe
+// and CI.
 const backtickSpan = /`([^`\n]*)`/g
 
 // citty marks the command, option or argument with backticks. Use that metadata rather than
@@ -122,8 +122,8 @@ const helpLine = (source: string, color: boolean): string[] => {
 }
 
 /**
- * citty's showUsage, wrapped and written straight to stdout rather than through consola, whose basic
- * reporter, used in CI and some pipes, would add a "[log]" prefix to the first line.
+ * citty's showUsage, wrapped and written straight to stdout. Help is not a log entry, so it carries no
+ * prefix in CI or a pipe.
  */
 const showHelp = async <T extends ArgsDef = ArgsDef>(command: CommandDef<T>, parent?: CommandDef<T>): Promise<void> => {
   try {

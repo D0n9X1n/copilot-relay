@@ -6,7 +6,7 @@ import * as ts from "typescript"
 
 // Why: the integration suite runs the real server, which logs, and
 // node --test frames its child-to-runner messages over that same stdout, so an
-// application write can abort the run mid-file. consola latches its level when
+// application write can abort the run mid-file. The console level is read when
 // src/ first loads, so CONSOLA_LEVEL must be set first. A static import hoists
 // above every statement, so src/ must be reached only by dynamic import.
 const integrationSuiteUrl = new URL(
@@ -132,7 +132,7 @@ const assertSilencedBeforeDynamicSrcImports = (code: string): void => {
 
   const [assignment] = assignments
 
-  // Position is not enough: of the levels consola accepts, only "0" turns
+  // Position is not enough: of the console levels, only "0" turns
   // stdout off, so the one assignment that survives has to be that one.
   assert.equal(
     assignment.value,
@@ -318,7 +318,7 @@ test("rejects duplicate top-level logger configuration", () => {
 // A second assignment below the first is not a duplicate of it -- it is an
 // overwrite, and it is the case a finder keyed to the value "0" cannot see. The
 // pair below satisfies every other check on the first statement alone: one
-// assignment, spelled exactly right, sitting above the import. consola reads
+// assignment, spelled exactly right, sitting above the import. src/ reads
 // the value that survives, so src/ loads at level 3 with stdout on, and the run
 // can still be aborted mid-file -- the exact failure the guard exists to stop.
 test("rejects a logger level overwritten after being silenced", () => {
@@ -335,8 +335,8 @@ test("rejects a logger level overwritten after being silenced", () => {
 })
 
 // Ordering is not the only thing that matters. An assignment can be top-level,
-// unconditional and above every import and still leave stdout on: of the levels
-// consola accepts, only "0" silences it. A guard that checks position but not
+// unconditional and above every import and still leave stdout on: of the
+// console levels, only "0" silences it. A guard that checks position but not
 // value passes this file.
 test("rejects a sole logger configuration set to the wrong level", () => {
   const fixture = [
