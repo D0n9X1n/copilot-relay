@@ -105,7 +105,8 @@ const openTunnel = (
 // zlib is loaded only for a compressed answer. A flush after each read passes on what a stream has
 // sent so far, and accepts an answer that ends without its trailer.
 const decoderFor = (encoding: string | undefined): Duplex | undefined => {
-  const name = encoding?.trim().toLowerCase()
+  // x-gzip is gzip's older name, which some gateways still use.
+  const name = encoding?.trim().toLowerCase().replace("x-gzip", "gzip")
   if (name !== "br" && name !== "gzip") {
     return undefined
   }

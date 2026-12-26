@@ -112,12 +112,12 @@ test("a status that Response refuses fails the request only", async (t) => {
 test("a compressed body is decoded", async (t) => {
   const origin = await serve(t, (request, response) => {
     const encoding = request.url!.slice(1)
-    const encode = { gzip: gzipSync, br: brotliCompressSync, unknown: Buffer.from }[encoding]!
+    const encode = { gzip: gzipSync, "x-gzip": gzipSync, br: brotliCompressSync, unknown: Buffer.from }[encoding]!
     response.writeHead(200, { "content-encoding": encoding }).end(encode("plain text"))
   })
   const client = new HttpClient()
 
-  for (const encoding of ["gzip", "br", "unknown"]) {
+  for (const encoding of ["gzip", "x-gzip", "br", "unknown"]) {
     assert.equal(await (await client.fetch(`${origin}/${encoding}`)).text(), "plain text", encoding)
   }
 })
