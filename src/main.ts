@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 // CLI entrypoint: wires top-level commands without owning runtime behavior.
+import "./lib/release-memory"
+
 import { defineCommand } from "citty"
 
 import { runMain } from "./lib/help"

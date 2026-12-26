@@ -31,6 +31,9 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
 - **No relaunch on Windows, below Node 26.1, or with an IPC channel.** Windows has no `execve`, a
   failed one aborts older Node versions, and `execve` closes the channel.
 
+`src/lib/release-memory.ts` has V8 return a burst's memory a few seconds after it ends, instead of
+after up to half a minute. `src/main.ts` imports it first, because V8 starts its first wait early.
+
 ## Lifecycle: status and stop ask different questions
 
 `src/lib/lifecycle.ts` finds a relay in two ways. They must stay different.

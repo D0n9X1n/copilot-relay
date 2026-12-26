@@ -32,6 +32,9 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 - **在 Windows、Node 26.1 以下或带 IPC 通道时不重新启动。** Windows 没有 `execve`；在旧版 Node 上它
   失败会中止进程；它还会关闭该通道。
 
+`src/lib/release-memory.ts` 让 V8 在一阵请求结束几秒后归还内存，而不是最多等半分钟。`src/main.ts` 最先
+导入它，因为 V8 很早就开始第一次等待。
+
 ## 生命周期：status 和 stop 问的是不同的问题
 
 `src/lib/lifecycle.ts` 用两种方式查找中继，它们必须保持不同。
