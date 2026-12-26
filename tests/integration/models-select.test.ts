@@ -175,13 +175,11 @@ async function fixture(t: TestContext, options: { catalogFails?: boolean; signIn
       redirectGitHubTo(${JSON.stringify(github.origin)});
       refuseExternalConnections();
       ${options.fresh ? `
-        const { Agent } = await import("undici");
-        const dispatch = Agent.prototype.dispatch;
-        Agent.prototype.dispatch = function (options, handler) {
-          if (String(options.origin) === "https://api.githubcopilot.com") {
-            options = { ...options, origin: ${JSON.stringify(catalog.origin)}, path: "/fixture/models" };
-          }
-          return dispatch.call(this, options, handler);
+        const { HttpClient } = await import("./src/lib/http-client.ts");
+        const send = HttpClient.prototype.send;
+        HttpClient.prototype.send = function (url, init) {
+          const catalog = new URL("/fixture/models", ${JSON.stringify(catalog.origin)});
+          return send.call(this, url.origin === "https://api.githubcopilot.com" ? catalog : url, init);
         };
       ` : ""}
       process.argv = [process.execPath, "src/main.ts", ...${JSON.stringify(args)}];

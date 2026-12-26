@@ -82,7 +82,7 @@ const startMockUpstream = async (
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()))
-        // close() alone waits for existing connections, and the undici client
+        // close() alone waits for existing connections, and the HTTP client
         // under test keeps its socket alive between requests - the same trap
         // the relay's own shutdown path avoids. Without this the suite
         // hangs instead of finishing.

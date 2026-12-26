@@ -6,9 +6,9 @@
  */
 export type ConnectionFailureDelivery = "undelivered" | "unknown"
 
-// Socket errors that mean a connection to Copilot broke or could not be opened. undici's fetch
-// rejects with a TypeError whose cause carries one of these codes. A local error, such as a
-// blocked port, carries no code and is not a connection failure.
+// Socket errors that mean a connection to Copilot broke or could not be opened. A failed fetch
+// rejects with a TypeError whose cause carries one of these codes. An error with any other code, or
+// none, is not a connection failure.
 const connectionFailureCodes = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
@@ -16,8 +16,6 @@ const connectionFailureCodes = new Set([
   "ENETUNREACH",
   "EPIPE",
   "ETIMEDOUT",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_SOCKET",
   // A TLS record that failed its integrity check, reported by Copilot or seen locally. The
   // network path damaged the bytes; like a reset, the next send right after often fails too.
   "ERR_SSL_TLS_ALERT_BAD_RECORD_MAC",
@@ -28,7 +26,6 @@ type SocketError = Partial<NodeJS.ErrnoException> & { cause?: unknown; errors?: 
 
 const failedToConnect = (failure: SocketError): boolean =>
   failure.syscall === "connect"
-  || failure.code === "UND_ERR_CONNECT_TIMEOUT"
   // One error per address tried, when a host has several.
   || (failure instanceof AggregateError && failure.errors.every((error: SocketError) => failedToConnect(error)))
 

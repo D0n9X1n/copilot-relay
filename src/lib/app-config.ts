@@ -333,10 +333,9 @@ const canDecodeURIComponent = (value: string): boolean => {
 /**
  * Validates upstreamProxy: empty, the literal "env", or an absolute http(s) proxy URL.
  *
- * Each rule stops a value that undici's ProxyAgent would turn into a confusing failure. A path,
- * query or fragment makes it throw "invalid url" when the relay builds its dispatcher. A username
- * without a password, or the reverse, makes it send no Proxy-Authorization at all. A malformed
- * percent-escape in the credentials makes its decodeURIComponent throw. The explicit "http://" or
+ * Each rule stops a value that would fail later and less clearly. A path, query or fragment means
+ * nothing to a proxy. A username without a password, or the reverse, sends no Proxy-Authorization
+ * at all. A malformed percent-escape in the credentials cannot be decoded. The explicit "http://" or
  * "https://" prefix is required for the reason copilotBaseUrl requires it: the shorthand forms
  * WHATWG also accepts are not URLs anyone would recognize in a log line.
  *

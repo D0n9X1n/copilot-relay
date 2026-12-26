@@ -138,7 +138,7 @@ process.stdout.write(`${JSON.stringify({
 })}\n`)
 
 stalledExchange.end()
-await getUpstreamDispatcher().close().catch(() => {})
+getUpstreamDispatcher().close()
 copilot.close()
 await github.close()
 restoreConnections()

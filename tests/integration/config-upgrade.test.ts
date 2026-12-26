@@ -48,27 +48,29 @@ const fixture = async (t: TestContext) => {
       };
       process.kill = () => { throw new Error("UNEXPECTED_SIGNAL"); };
       syncBuiltinESMExports();
-      import { Agent, MockAgent } from "undici";
+      import { HttpClient } from "./src/lib/http-client.ts";
       const blocked = () => { console.error("UNEXPECTED_SOCKET"); throw new Error("offline"); };
       net.Socket.prototype.connect = blocked;
       net.Server.prototype.listen = blocked;
       globalThis.fetch = blocked;
-      const mock = new MockAgent();
-      mock.disableNetConnect();
-      const github = mock.get("https://api.github.com");
-      github.intercept({ path: "/user" }).reply(200, { login: "fixture" });
-      github.intercept({ path: "/copilot_internal/v2/token" }).reply(200, { token: "cached-test-token", refresh_in: 3600 });
       const data = [...${JSON.stringify(freshModels)}, "gpt-manual"].map((id) => ({
         id, name: id, supported_endpoints: ["/responses", "/chat/completions", "/v1/messages"], capabilities: { type: "chat" }
       }));
-      mock.get("https://api.githubcopilot.com").intercept({ path: "/models" }).reply(200, { data });
-      Agent.prototype.dispatch = (options, handler) => {
-        console.error("FIXTURE_DISPATCH", options.path);
-        return mock.get(String(options.origin)).dispatch(options, handler);
+      const answers = {
+        "https://api.github.com/user": { login: "fixture" },
+        "https://api.github.com/copilot_internal/v2/token": { token: "cached-test-token", refresh_in: 3600 },
+        "https://api.githubcopilot.com/models": { data },
+      };
+      HttpClient.prototype.send = async (url) => {
+        console.error("FIXTURE_DISPATCH", url.pathname);
+        const answer = answers[url.href];
+        // Each is answered once; any other request fails.
+        delete answers[url.href];
+        if (answer === undefined) throw new Error("UNEXPECTED_REQUEST " + url.href);
+        return Response.json(answer);
       };
       process.argv = [process.execPath, "src/main.ts", ...${JSON.stringify(args)}];
       await import("./src/main.ts");
-      await mock.close();
     `
     return new Promise<{ code: number; output: string }>((resolve, reject) => {
       const command = [process.execPath, "--import", "tsx", "--input-type=module", "--eval", script]

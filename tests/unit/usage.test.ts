@@ -46,7 +46,7 @@ const toRequest = (url: URL, incoming: IncomingMessage): Request => {
   return new Request(url, { headers, method: incoming.method })
 }
 
-// Stands in for GitHub. GitHub calls go through undici's fetch with the upstream dispatcher,
+// Stands in for GitHub. GitHub calls go through the upstream dispatcher's own fetch,
 // so they are redirected to this local server rather than stubbed on the global fetch. The current
 // test answers through `answer`, or makes a call fail before it is sent through `dispatchFailure`.
 // A connection off this machine throws, so nothing reaches the network.
@@ -429,7 +429,7 @@ test("the usage request goes through the upstream dispatcher", async (t) => {
 
   const calls = redirect.calls.slice(sentBefore)
   assert.deepEqual(calls.map((call) => `${call.method} ${call.url}`), [`GET ${usageUrl}`])
-  assert.equal(calls[0].dispatcher, getUpstreamDispatcher())
+  assert.equal(calls[0].client, getUpstreamDispatcher())
 })
 
 test("the usage request sends the headers the Copilot token exchange sends", async (t) => {

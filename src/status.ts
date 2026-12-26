@@ -1,7 +1,6 @@
 // `copilot-relay status`: report whether a relay is running, and whether it works.
 
 import { defineCommand } from "citty"
-import type { Agent, RequestInit } from "undici"
 
 import type { AppConfig } from "~/lib/app-config"
 import { findMissingProgram, readBackgroundJob, type JobState } from "~/lib/background-job"
@@ -24,7 +23,7 @@ import {
   scrubSensitiveUrls,
 } from "~/lib/redact"
 import { readRecentRequests, type FailureCause, type RecentRequests } from "~/lib/recent-requests"
-import { loadUndici } from "~/lib/undici"
+import { HttpClient, type HttpRequestInit } from "~/lib/http-client"
 import { formatUsd } from "~/lib/usage-report"
 import { readCostToday } from "~/lib/usage-totals"
 import { findNewerVersion, npmRegistry } from "~/lib/update-check"
@@ -543,28 +542,23 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
   return lines
 }
 
-let relayAgent: Agent | undefined
+const relayClient = new HttpClient()
 
 /**
- * How the probes reach the relay's own listener: undici's fetch with a direct Agent of their own,
- * never the global dispatcher and never the upstream one. With NODE_USE_ENV_PROXY=1, Node's fetch
- * sends even a request to localhost through HTTP_PROXY unless NO_PROXY exempts it, so through a
- * proxy that refuses, status would report a healthy relay as unusable. upstreamProxy is for
- * Copilot and GitHub, not for this machine.
+ * How the probes reach the relay's own listener: directly, never through the upstream client, since
+ * upstreamProxy is for Copilot and GitHub. Node's fetch would not do: with NODE_USE_ENV_PROXY=1 it
+ * sends even a request to localhost through HTTP_PROXY unless NO_PROXY exempts it, so through a proxy
+ * that refuses, status would report a healthy relay as unusable.
  *
  * An object, so a test can replace fetch.
  */
 export const relayListener = {
-  fetch: (url: string, init: RequestInit) => {
-    const undici = loadUndici()
-    relayAgent ??= new undici.Agent()
-    return undici.fetch(url, { ...init, dispatcher: relayAgent })
-  },
+  fetch: (url: string, init: HttpRequestInit) => relayClient.fetch(url, init),
 }
 
 const probe = async (
   url: string,
-  init: RequestInit,
+  init: HttpRequestInit,
   timeoutMs: number,
 ): Promise<{ body: unknown; ms: number; ok: boolean; status: number }> => {
   const started = performance.now()

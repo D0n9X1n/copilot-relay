@@ -207,19 +207,19 @@ try {
       import fs from "node:fs/promises";
       import net from "node:net";
       import { syncBuiltinESMExports } from "node:module";
-      import { Agent } from "undici";
-      // The relay sends Copilot and GitHub calls through its own undici dispatcher, not the
+      import http from "node:http";
+      import https from "node:https";
+      // The relay sends Copilot and GitHub calls through node:http and node:https, not the
       // global fetch. Its GitHub user lookup goes to the mock upstream; any other
       // request off this machine is left to the socket guard below, which blocks it.
-      const dispatch = Agent.prototype.dispatch;
-      Agent.prototype.dispatch = function (options, handler) {
-        const github = new URL(String(options.origin)).origin === "https://api.github.com";
-        if (github && options.method === "GET" && options.path === "/user") {
-          options = { ...options, origin: "http://127.0.0.1:" + process.env.SMOKE_UPSTREAM_PORT, path: "/github/user" };
+      const request = https.request;
+      https.request = (url, options, ...rest) => {
+        if (String(url) === "https://api.github.com/user" && options.method === "GET") {
+          return http.request("http://127.0.0.1:" + process.env.SMOKE_UPSTREAM_PORT + "/github/user", { headers: options.headers }, ...rest);
         }
-        return dispatch.call(this, options, handler);
+        return request(url, options, ...rest);
       };
-      // Guard the socket layer too: the relay uses its own undici dispatcher.
+      // Guard the socket layer too: the relay never calls the global fetch.
       const connect = net.Socket.prototype.connect;
       net.Socket.prototype.connect = function (...args) {
         const options = Array.isArray(args[0]) ? args[0][0] : args[0];
@@ -533,8 +533,8 @@ try {
       "/responses gpt-6.2-astra", // Exact selected GPT ID.
       "/v1/messages claude-opus-5.5", // Exact selected ID.
     ])
-    // The guard answers the GitHub user lookup only at the undici dispatcher, so this request
-    // shows that the packed relay sends GitHub calls through it.
+    // The guard answers the GitHub user lookup only at https.request, so this request shows that the
+    // packed relay sends GitHub calls through it.
     assert.ok(requests.includes("GET /github/user"))
 
     // logLevel: info in the config above makes the startup lines print. The GitHub user line comes

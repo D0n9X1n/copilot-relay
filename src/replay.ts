@@ -741,7 +741,7 @@ const recordedError = (name = "Error"): Error => Object.assign(new Error("Record
 const recordedConnectionError = ({ error, delivery }: CapturedExchange): Error => {
   const failure = recordedError(error)
   if (delivery !== undefined) {
-    failure.cause = { code: delivery === "undelivered" ? "UND_ERR_CONNECT_TIMEOUT" : "UND_ERR_SOCKET" }
+    failure.cause = { code: "ECONNRESET", ...(delivery === "undelivered" && { syscall: "connect" }) }
   }
 
   return failure

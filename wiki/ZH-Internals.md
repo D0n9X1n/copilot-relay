@@ -17,8 +17,6 @@
 - **`start` 从不写客户端设置。** 只有 `setup` 和确认后的应用步骤会写。
 - **`start` 先询问该端口上是否已有中继应答。** 有就立即拒绝，不必先联系 GitHub 或 Copilot。
 - **每次启动失败都写入日志。** 后台任务没有终端可以显示原因。
-- **undici 在第一次 HTTP 调用时才加载**，经由 `src/lib/undici.ts` 的 `loadUndici`。它占 CLI 启动时间
-  的很大一部分，而 shell 补全在每次按 TAB 时都会运行。
 
 ### 新生代重新启动
 
@@ -418,15 +416,21 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 
 ### 连接与代理
 
-`src/lib/upstream-dispatcher.ts` 持有 Copilot 和 GitHub 共用的唯一 dispatcher。
+`src/lib/http-client.ts` 的 `HttpClient` 基于 `node:http` 和 `node:https` 发送每个请求。它返回 `fetch`
+的 Response，失败方式也与 `fetch` 相同，但空闲连接保留更久，支持代理，占用的内存和时间更少。
+`src/lib/upstream-dispatcher.ts` 持有 Copilot 和 GitHub 共用的唯一客户端。
 
-- **空闲连接保留 50 秒。** undici 默认为 4 秒，稍作停顿后的请求就要重新做 TLS 握手。Copilot 复用了空
+- **空闲连接保留 50 秒。** 如果只保留通常的几秒，稍作停顿后的请求就要重新做 TLS 握手。Copilot 复用了空
   闲 60 秒的连接，而空闲 120 秒的已被关闭。代价是：NAT 悄悄丢弃空闲连接时，会使一个请求失败，然后重试。
-- **`configureUpstreamDispatcher` 只运行一次，早于第一次调用。** 它从不设置 undici 的全局
-  dispatcher，否则其他请求也会经过它。
+- **请求在空的异步上下文中发送**（`outsideRequests`）。socket 会保留最近一次使用它的上下文，而请求的
+  上下文持有其正文，否则每个空闲连接都会让一个已结束的请求留在内存中。
+- **正文最多比客户端多读 64 KiB。** 这样慢客户端会让 Copilot 放慢，而无人读取的简短错误仍会释放连接。
+- **时间限制：** 打开连接（包括 TLS）10 秒，服务器无数据 300 秒。客户端慢不算无数据。
+- **代理总是收到 `CONNECT` 隧道请求**，上游是 `http` 时也一样，所以代理不会缓冲流。
+- **`configureUpstreamDispatcher` 只运行一次，早于第一次调用。**
 - **空的 `upstreamProxy` 保持为默认值。** 该键会写入每份配置，所以 `env` 会让为其他工具设置了
   `HTTPS_PROXY` 的安装改走代理。请求失败时记录一次提示。
-- **`sanitizeTransportError` 在任何代码记录错误之前清理它。** undici 保存对端的原始字节，而代理可能
+- **`sanitizeTransportError` 在任何代码记录错误之前清理它。** Node 会保存无法解析的回复的原始字节，而代理可能
   回显 `Proxy-Authorization`。
 - **`status` 的更新检查是独立的**（`src/lib/update-check.ts` 的 `findNewerVersion`）。它在询问 npm
   之前保存时间，所以失败的检查同样要等一天。Node 无法取消连接尝试，所以检查被切断时，`status` 会结束

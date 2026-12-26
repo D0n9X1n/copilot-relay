@@ -16,8 +16,6 @@ source symbol that holds each one. [Architecture](EN-Architecture.md) maps modul
 - **`start` asks first whether a relay already answers on the port.** It then refuses at once,
   before it contacts GitHub or Copilot.
 - **Every start failure is logged.** A background job has no terminal to print it on.
-- **undici loads on the first HTTP call**, through `loadUndici` in `src/lib/undici.ts`. It is a
-  large share of CLI startup, and shell completion runs on every TAB.
 
 ### Young generation relaunch
 
@@ -462,18 +460,29 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 
 ### Connections and proxy
 
-`src/lib/upstream-dispatcher.ts` owns the one dispatcher for Copilot and GitHub.
+`HttpClient` in `src/lib/http-client.ts` sends every request, on `node:http` and `node:https`. It
+answers with a `fetch` Response and fails as `fetch` does, but adds a longer keep-alive and proxies,
+and takes less memory and time. `src/lib/upstream-dispatcher.ts` owns the one client for Copilot and
+GitHub.
 
-- **Idle connections stay open for 50 seconds.** With undici's 4 seconds, a request after a short
+- **Idle connections stay open for 50 seconds.** With the usual few seconds, a request after a short
   pause pays for a new TLS handshake. Copilot reused one after 60 seconds and had closed one after
   120. The cost: a NAT that silently drops an idle connection can break a request, which is then
   retried.
-- **`configureUpstreamDispatcher` runs once, before the first call.** It never sets undici's global
-  dispatcher, which would also carry other requests.
+- **Requests are sent from an empty async context** (`outsideRequests`). A socket keeps the context it
+  was last used in, and a request's context holds its bodies, so each idle connection would otherwise
+  keep one finished request in memory.
+- **The body reads at most 64 KiB ahead of the client.** A slow client then slows Copilot down, and a
+  short error that nobody reads still frees its connection.
+- **Time limits:** 10 seconds to open a connection, TLS included, and 300 seconds without data from
+  the server. A slow client does not count as silence.
+- **A proxy always gets a `CONNECT` tunnel**, also for an `http` upstream, so it never buffers a
+  stream.
+- **`configureUpstreamDispatcher` runs once, before the first call.**
 - **An empty `upstreamProxy` stays the default.** The key is written into every config, so `env`
   would reroute installs that set `HTTPS_PROXY` for other tools. A failed request logs one hint.
-- **`sanitizeTransportError` cleans an error before anyone can log it.** undici keeps the peer's raw
-  bytes, and a proxy can echo `Proxy-Authorization`.
+- **`sanitizeTransportError` cleans an error before anyone can log it.** Node keeps the raw bytes
+  of a reply it cannot parse, and a proxy can echo `Proxy-Authorization`.
 - **The update check in `status` stands apart** (`findNewerVersion` in `src/lib/update-check.ts`).
   It saves the time before it asks npm, so a failed check also waits a day. Node cannot cancel a
   connection attempt, so `status` ends its own process when the check was cut off.

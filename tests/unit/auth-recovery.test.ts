@@ -360,8 +360,8 @@ test("proactive timer and concurrent rejected requests share one refresh and ren
 
   // Capture refresh timers instead of running them, so the test fires the
   // proactive refresh itself and can read the renewal delay. A refresh is at
-  // least a minute away; undici's own connection timers are shorter and run
-  // as usual. clearTimeout stays real because undici clears those timers too.
+  // least a minute away; the HTTP client's own connection timers are shorter
+  // and run as usual. clearTimeout stays real because the client clears those timers too.
   const timers: Array<{ callback: () => Promise<void>; delay: number }> = []
   const realSetTimeout = globalThis.setTimeout
   t.mock.method(

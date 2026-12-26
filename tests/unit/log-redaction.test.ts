@@ -457,7 +457,7 @@ const startWithProxy = async (upstreamProxy: string): Promise<void> => {
 
 // Why: a proxy URL's user name and password become a Proxy-Authorization header, so
 // they are credentials like a token. Building the dispatcher registers user:password, as written
-// in the URL and decoded, and the Basic value undici sends, so an echo of any of them is redacted.
+// in the URL and decoded, and the Basic value the proxy receives, so an echo of any of them is redacted.
 // A user name or password alone is not registered: redaction replaces a value in every log line.
 test("building the dispatcher registers the proxy's user:password and Basic value, not either part alone", async (t) => {
   t.after(() => configureUpstreamDispatcher(undefined))
@@ -495,9 +495,9 @@ test("a short or common proxy user name leaves ordinary log lines and completion
   assert.ok(lines.some((line) => line.endsWith(" info copilot-relay applied a config change")), lines.join("\n"))
 })
 
-// Why: with upstreamProxy: env the proxy URLs come from the environment. Each one undici
+// Why: with upstreamProxy: env the proxy URLs come from the environment. Each one the relay
 // reads, HTTPS_PROXY or HTTP_PROXY in either case, has its credentials registered the same way.
-test("upstreamProxy: env registers the credentials of each proxy variable undici reads", async (t) => {
+test("upstreamProxy: env registers the credentials of each proxy variable the relay reads", async (t) => {
   t.after(() => configureUpstreamDispatcher(undefined))
   await withProxyEnvironment({
     HTTPS_PROXY: "http://env-user-sentinel:ENV%40PASS_SENTINEL@proxy.invalid:3128",

@@ -50,8 +50,7 @@
     "consola": "^3.4.2",
     "fetch-event-stream": "^0.1.6",
     "hono": "^4.9.9",
-    "smol-toml": "^1.9.1",
-    "undici": "^7.30.0"
+    "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
