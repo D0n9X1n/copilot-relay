@@ -286,8 +286,9 @@ do not allow sharing a login. Sharing your relay may break them and get your acc
   work.
 - For a login, write both parts: `http://user:password@proxy.example:3128`. Percent-encode special
   characters, such as `%40` for `@` and `%23` for `#`.
-- With `env`, a bad variable stops the start with an error that names the variables, not their
-  values. A user name without a password is accepted there, and no login is sent.
+- With `env`, only `http://` and `https://` proxies work too. Any other value, such as
+  `HTTPS_PROXY=socks5://…`, stops the start with an error that names the variable, not its value.
+- With `env`, a user name without a password is accepted, and no login is sent.
 - `status` and the start log show only the proxy's origin. The log replaces `user:password` with
   `[redacted]`, but not a user name or password alone, nor a pair shorter than 8 characters.
 

@@ -329,7 +329,7 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
   旦被垃圾回收，它的中止信号就不再传递。
 - **中继发送对话之后就放开它**，因为回复可能流式输出几分钟：`src/routes/claude.ts` 的 `deliverReply`
   和 `src/copilot/native.ts` 的 `answerNativeRequest`。只有提供 WebSearch 的轮次才保留对话，因为搜索之
-  后的请求要再次发送它。undici 仍保留它发送的正文。
+  后的请求要再次发送它。HTTP 客户端仍保留它发送的正文。
 - **中继为上游正文拼出的文本都经过 `src/lib/flat-text.ts` 的 `flatText`。** 只要有一个拼接或切片得到的
   字符串，或一个删除过键的对象，V8 写出整个正文就要慢约一倍。发出的字节相同。
 

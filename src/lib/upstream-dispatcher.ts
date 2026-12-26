@@ -6,13 +6,12 @@ import { isLoggingSuppressed, log, registerLogSecret } from "~/lib/log"
 import { paths } from "~/lib/paths"
 
 /**
- * A malformed HTTPS_PROXY or HTTP_PROXY with upstreamProxy: env. The message is fixed: the proxy
- * URL comes from the environment and can carry a password. This message reaches the terminal and
- * the log.
+ * A proxy variable the relay cannot use, with upstreamProxy: env. The message names the variable and
+ * never its value, which can carry a password: it reaches the terminal and the log.
  */
 export class InvalidProxyEnvironmentError extends Error {
-  constructor() {
-    super("Invalid HTTPS_PROXY or HTTP_PROXY: with upstreamProxy: env, each one that is set must be an absolute http(s) proxy URL")
+  constructor(variable: string) {
+    super(`Invalid ${variable}: with upstreamProxy: env, only http:// and https:// proxies work, and the value must be a full URL`)
     this.name = "InvalidProxyEnvironmentError"
   }
 }
@@ -53,24 +52,36 @@ const bypassesProxy = (url: URL, noProxy: string): boolean => {
   })
 }
 
-// The proxy variables, the lower-case spelling first. HTTP_PROXY also serves https URLs when
-// HTTPS_PROXY is not set.
-const proxyEnvironment = (): { http?: string; https?: string } => {
-  const { env } = process
-  const plain = (env.http_proxy ?? env.HTTP_PROXY) || undefined
-  return { http: plain, https: (env.https_proxy ?? env.HTTPS_PROXY) || plain }
+interface ProxyVariable {
+  name: string
+  url: string
+}
+
+// One proxy variable, the lower-case spelling first. An empty one counts as not set.
+const proxyVariable = (lowerName: string): ProxyVariable | undefined => {
+  const name = process.env[lowerName] === undefined ? lowerName.toUpperCase() : lowerName
+  const url = process.env[name]
+  return url ? { name, url } : undefined
+}
+
+// HTTP_PROXY also serves https URLs when HTTPS_PROXY is not set.
+const proxyEnvironment = (): { http?: ProxyVariable; https?: ProxyVariable } => {
+  const http = proxyVariable("http_proxy")
+  return { http, https: proxyVariable("https_proxy") ?? http }
+}
+
+const parseVariable = (variable: ProxyVariable | undefined): HttpProxy | undefined => {
+  try {
+    return variable && parseProxy(variable.url)
+  } catch {
+    throw new InvalidProxyEnvironmentError(variable!.name)
+  }
 }
 
 const environmentProxies = (): ((url: URL) => HttpProxy | undefined) => {
   const variables = proxyEnvironment()
-  let http: HttpProxy | undefined
-  let https: HttpProxy | undefined
-  try {
-    http = variables.http === undefined ? undefined : parseProxy(variables.http)
-    https = variables.https === undefined ? undefined : parseProxy(variables.https)
-  } catch {
-    throw new InvalidProxyEnvironmentError()
-  }
+  const http = parseVariable(variables.http)
+  const https = parseVariable(variables.https)
 
   return (url) => {
     if (bypassesProxy(url, process.env.no_proxy ?? process.env.NO_PROXY ?? "")) {
@@ -116,7 +127,7 @@ const proxyUrlsFor = (upstreamProxy: string | undefined): Array<string> => {
     return [upstreamProxy]
   }
 
-  return Object.values(proxyEnvironment()).filter((value) => value !== undefined)
+  return Object.values(proxyEnvironment()).flatMap((variable: ProxyVariable | undefined) => variable?.url ?? [])
 }
 
 const decodeOrKeep = (value: string): string => {

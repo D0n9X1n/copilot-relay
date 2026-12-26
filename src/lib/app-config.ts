@@ -250,7 +250,7 @@ const copilotBaseUrlDelimiterMessage =
  * Four rules:
  *
  * The value is concatenated as `${base}${path}` for every upstream call, so it
- * must be something Undici will accept. A relative or non-HTTP value fails at
+ * must be something the HTTP client accepts. A relative or non-HTTP value fails at
  * request time as an unrelated-looking fetch error; failing here names the key.
  *
  * It must be written with an explicit `http://` or `https://` authority. See
@@ -265,8 +265,8 @@ const copilotBaseUrlDelimiterMessage =
  * matched whole afterwards. Their percent-encoded forms are accepted.
  *
  * URL userinfo (`https://user:pass@host`) is rejected rather than passed
- * through. Undici refuses it at request time anyway, so accepting it buys only
- * a confusing failure plus a credential written to the log on every start.
+ * through. It would become an Authorization header the relay replaces, so accepting it
+ * buys only a credential written to the log on every start.
  *
  * The accepted value is returned as the trimmed original, never URL-normalized.
  * Round-tripping through URL would add a trailing slash, lowercase the host and

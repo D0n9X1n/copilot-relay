@@ -286,7 +286,7 @@ for (const [route, model] of routes) {
     await readUntil(await answer, "first ")
 
     const heldMiB = await readHeapMiB() - before
-    // undici keeps the body it sent until the reply ends. Anything more is the relay's own.
+    // The HTTP client keeps the body it sent until the reply ends. Anything more is the relay's own.
     assert.ok(heldMiB < conversationMiB * 1.5, `${heldMiB.toFixed(1)} MiB held after sending ${conversationMiB} MiB`)
 
     request.destroy()

@@ -320,7 +320,7 @@ A failure prints one line and exits `1`:
 | Message | Do this |
 | --- | --- |
 | `No GitHub token at …`, or `GitHub rejected the stored token` | Run `copilot-relay auth` |
-| `Could not read the config at …`, or `Invalid HTTPS_PROXY or HTTP_PROXY` | Fix it; see [Configuration](EN-Configuration.md) |
+| `Could not read the config at …`, or `Invalid HTTPS_PROXY` or another proxy variable | Fix it; see [Configuration](EN-Configuration.md) |
 | `Could not reach GitHub`, or `did not answer within 30 seconds` | Check the network and `upstreamProxy` |
 | Another HTTP status, or `not a JSON object` | GitHub's answer was not usable. Try later |
 | `contains the stored token, so none of it is printed` | Something between you and GitHub returns your token. Check the proxy |

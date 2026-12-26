@@ -104,11 +104,12 @@ test("HTTP_PROXY serves an https upstream when HTTPS_PROXY is not set", async (t
 // This error reaches the terminal and the log.
 test("a malformed proxy variable is reported by rule, never by value", async () => {
   for (const value of ["http://user:SECRET_SENTINEL@[bad", "http://user:SECRET_SENTINEL%ZZ@proxy.example", "socks5://user:SECRET_SENTINEL@proxy.example"]) {
-    await withProxyEnvironment({ HTTPS_PROXY: value }, () => assert.throws(
+    // Windows has one variable for both spellings and may report either.
+    await withProxyEnvironment({ HTTP_PROXY: "http://proxy.example", HTTPS_PROXY: value }, () => assert.throws(
       () => buildUpstreamDispatcher("env"),
       (error: unknown) => {
         assert.ok(error instanceof Error)
-        assert.match(error.message, /Invalid HTTPS_PROXY or HTTP_PROXY/)
+        assert.match(error.message, /^Invalid https_proxy: .*only http:\/\/ and https:\/\/ proxies work/i)
         assert.doesNotMatch(inspect(error), /SECRET_SENTINEL/)
         return true
       },

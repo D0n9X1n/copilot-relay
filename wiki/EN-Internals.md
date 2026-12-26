@@ -361,8 +361,8 @@ For a Claude model, `src/codex/messages.ts` translates both ways:
   the connection closes. Once that object is collected as garbage, its abort signal goes silent.
 - **The relay lets go of the conversation once it was sent**, since the reply can stream for minutes:
   `deliverReply` in `src/routes/claude.ts` and `answerNativeRequest` in `src/copilot/native.ts`. Only
-  a turn that offers WebSearch keeps it, because the pass after a search sends it again. undici
-  still holds the body it sent.
+  a turn that offers WebSearch keeps it, because the pass after a search sends it again. The
+  HTTP client still holds the body it sent.
 - **Text the relay builds for an upstream body goes through `flatText`** in `src/lib/flat-text.ts`. One
   joined or sliced string, or one object with a deleted key, makes V8 write the whole body about
   twice as slowly. The bytes are the same.
