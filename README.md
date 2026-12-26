@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/assets/logo.svg" alt="copilot-relay logo: a white R drawn as a path that ends at a yellow signal, on teal" width="112">
+
 # copilot-relay
 
 **Use Claude Code and Codex with the models in your GitHub Copilot subscription.**
