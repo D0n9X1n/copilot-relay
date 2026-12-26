@@ -1,11 +1,16 @@
 // Writes the token tables src/lib/bpe.ts reads to tokens/, from the gpt-tokenizer dev dependency.
 // npm runs it after every install in this repository; the package ships the result.
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 
 const output = new URL("../tokens/", import.meta.url)
 const library = new URL("../node_modules/gpt-tokenizer/", import.meta.url)
 
-await fs.rm(output, { recursive: true, force: true })
+// An install without dev dependencies runs a finished build, so the tables that came with it stay.
+if (!existsSync(library)) {
+  process.exit()
+}
+
 await fs.mkdir(output, { recursive: true })
 
 for (const encoding of ["o200k_base", "cl100k_base", "p50k_base", "r50k_base"]) {
