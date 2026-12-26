@@ -16,12 +16,14 @@ const sink = new URL("../../src/lib/console-log.ts", import.meta.url).href
 const printed = (env: Record<string, string>, columns: number, script: string) => {
   const inherited = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !["CI", "NO_COLOR", "FORCE_COLOR", "TERM", "DEBUG", "TEST", "NODE_ENV", "NODE_TEST_CONTEXT", "CONSOLA_LEVEL"].includes(name)))
+  // On Windows the console colors even a pipe, unless it is told not to.
+  const uncolored = process.platform === "win32" && env.FORCE_COLOR === undefined ? { NO_COLOR: "1" } : {}
   const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", `
     Object.defineProperty(process.stdout, "columns", { value: ${columns} })
     Date.prototype.toLocaleTimeString = () => "7:03:12 PM"
     const { consoleTarget, defaultConsoleLevel, printToConsole } = await import(${JSON.stringify(sink)})
     ${script}
-  `], { cwd: root, encoding: "utf8", env: { ...inherited, TERM: "xterm-256color", WT_SESSION: "1", ...env } })
+  `], { cwd: root, encoding: "utf8", env: { ...inherited, ...uncolored, TERM: "xterm-256color", WT_SESSION: "1", ...env } })
   assert.equal(result.status, 0, result.stderr)
   return { stdout: result.stdout, stderr: result.stderr }
 }

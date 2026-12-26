@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { getEventListeners, once } from "node:events"
-import http, { type IncomingHttpHeaders, type RequestListener, type ServerResponse } from "node:http"
+import http, { type IncomingHttpHeaders, type RequestListener } from "node:http"
 import https from "node:https"
 import net from "node:net"
 import test, { type TestContext } from "node:test"
@@ -241,15 +241,24 @@ test("a slow reader is not taken for a silent server", { timeout: 20_000 }, asyn
 
 // Why: reading ahead without a limit would hold a whole answer in memory for a client that stopped.
 test("a body that nobody reads stops the server from sending", async (t) => {
-  let answer: ServerResponse | undefined
+  // One piece at a time: Windows takes a single write of any size whole, read or not.
+  const piece = Buffer.alloc(1024 * 1024)
+  const pieces = 64
+  let sent = 0
   const origin = await serve(t, (_request, response) => {
-    answer = response
-    response.write(Buffer.alloc(64 * 1024 * 1024))
+    const sendNext = () => {
+      if (sent < pieces) {
+        sent++
+        response.write(piece, sendNext)
+      }
+    }
+
+    sendNext()
   })
   const response = await new HttpClient().fetch(origin)
 
-  await sleep(300)
-  assert.ok(answer!.writableNeedDrain)
+  await sleep(500)
+  assert.ok(sent < pieces / 2, `${sent} of ${pieces} MiB sent`)
   await response.body!.cancel()
 })
 
