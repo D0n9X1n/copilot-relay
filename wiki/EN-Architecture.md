@@ -145,7 +145,8 @@ translated history.
 | `src/lib/app-config.ts`, `src/lib/config.ts`, `src/lib/state.ts` | Config file, hot reload, request snapshots |
 | `src/lib/auth.ts` | GitHub sign-in and Copilot token refresh |
 | `src/lib/upstream-dispatcher.ts` | The one connection pool for Copilot and GitHub, with `upstreamProxy` |
-| `src/lib/preflight.ts`, `src/lib/tokenizer.ts` | Startup checks; token counting |
+| `src/lib/preflight.ts` | Startup checks |
+| `src/lib/tokenizer.ts`, `src/lib/bpe.ts` | Token counting: the chat format's overhead; the encodings |
 | `src/lib/lifecycle.ts` | Finds and stops relay processes; the pid file |
 | `src/lib/log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
 | `src/lib/atomic-file.ts`, `src/lib/stable-read.ts`, `src/lib/file-identity.ts` | Safe reads and replacement of user files |
@@ -161,9 +162,8 @@ translated history.
 3. `setupProxyAuth` loads or refreshes the GitHub and Copilot tokens.
 4. `validateUpstream` checks every selected ID and its route against the catalog, and sends one
    short request to the default model only.
-5. `preloadTokenizers` loads the tokenizers those models use.
-6. `startServer` binds the socket, and `writeRelayPidFile` records the process.
-7. `watchAppConfig` watches the config for hot reload.
+5. `startServer` binds the socket, and `writeRelayPidFile` records the process.
+6. `watchAppConfig` watches the config for hot reload.
 
 A failed check stops startup before the socket is bound. The other selected models are not tried.
 The GitHub user lookup runs beside these steps and nothing waits for it. `start` never writes client

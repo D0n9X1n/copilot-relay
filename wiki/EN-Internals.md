@@ -440,8 +440,12 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
   and the schema turn included.
 - **A tokenizer the catalog names replaces the padding for Claude models.** The extra 15% would make
   Claude Code compact too early.
-- **`gpt-tokenizer` is a dev dependency.** The build bundles the encodings the relay uses, and
-  `tsdown.config.ts` must keep copying its license.
+- **Nothing is loaded before the first count.** `src/lib/bpe.ts` then reads the encoding's table and
+  keeps it as one buffer with a hash index, about 5 MB. The same table as JavaScript strings takes
+  over 50 MB.
+- **The tables are generated, not checked in.** `npm ci` runs `scripts/token-tables.mjs`, which writes
+  `tokens/` from the `gpt-tokenizer` dev dependency. The package ships `tokens/` with that library's
+  license.
 
 ## Upstream connections, retries and deadlines
 

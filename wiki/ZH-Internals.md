@@ -398,8 +398,10 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 
 - **它从不联系 Copilot，并按路由实际发送的内容计数**，包括折叠进来的工具、提醒和 schema 回合。
 - **目录给出 tokenizer 时，就不再使用 Claude 模型的余量。** 额外的 15% 会让 Claude Code 过早压缩。
-- **`gpt-tokenizer` 是开发依赖。** 构建把中继使用的编码打包进来，`tsdown.config.ts` 必须继续复制它的
-  许可证。
+- **第一次计数之前不加载任何东西。** 之后 `src/lib/bpe.ts` 才读取该编码的表，并保存为一个 buffer 加一个
+  哈希索引，约 5 MB。同一张表用 JavaScript 字符串保存要超过 50 MB。
+- **表是生成的，不提交到仓库。** `npm ci` 会运行 `scripts/token-tables.mjs`，它用开发依赖
+  `gpt-tokenizer` 写出 `tokens/`。npm 包带上 `tokens/` 和该库的许可证。
 
 ## 上游连接、重试与截止时间
 
