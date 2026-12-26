@@ -10,7 +10,7 @@ const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-lifecycl
 Object.assign(process.env, testHomeEnv(tempHome))
 
 const { isRelayStartProcess, relayProcessTitle, writeRelayPidFile } = await import("../../src/lib/lifecycle")
-const { ensurePaths, paths } = await import("../../src/lib/paths")
+const { backgroundProgramPath, ensurePaths, paths } = await import("../../src/lib/paths")
 
 for (const [name, create] of [["credential setup", ensurePaths], ["pid file setup", () => writeRelayPidFile({ host: "127.0.0.1", port: 4142 })]] as const) {
   test(`${name} creates an owner-only relay folder even with a group-sharing umask`, { skip: process.platform === "win32" }, async () => {
@@ -39,7 +39,11 @@ test("recognizes installed copilot-relay start processes", () => {
   assert.equal(isRelayStartProcess("copilot-relay start"), true)
   // The title a relay gives itself, and the job's link before that and on Windows.
   assert.equal(isRelayStartProcess(relayProcessTitle), true)
-  assert.equal(relayProcessTitle.slice(0, 15).trim(), "copilot-relay", "the name Linux shows")
+  assert.equal(relayProcessTitle.slice(0, 15).trim(), "Copilot Relay", "the name Linux shows")
+  assert.equal(isRelayStartProcess(`${backgroundProgramPath()} /usr/local/bin/copilot-relay start`), true)
+  assert.equal(isRelayStartProcess('"C:\\Users\\a b\\.copilot-relay\\background\\Copilot Relay.exe" "C:\\npm\\node_modules\\copilot-relay\\dist\\main.js" start'), true)
+  // Version 1.0.1 used the command's name, and an upgraded stop must still find such a relay.
+  assert.equal(isRelayStartProcess("copilot-relay  start"), true)
   assert.equal(isRelayStartProcess("/home/u/.copilot-relay/background/copilot-relay /usr/local/bin/copilot-relay start"), true)
   assert.equal(isRelayStartProcess('"C:\\Users\\a b\\.copilot-relay\\background\\copilot-relay.exe" "C:\\npm\\node_modules\\copilot-relay\\dist\\main.js" start'), true)
 })
@@ -50,6 +54,12 @@ test("no other command of the relay, and no other program, counts as a running r
     "copilot-relay",
     "copilot-relay logs",
     "copilot-relay-helper",
+    "Copilot Relay",
+    "vim Copilot Relay  start",
+    "vim /tmp/Copilot Relay start",
+    "/opt/Copilot Relay/bin/tool start",
+    `${backgroundProgramPath()} /usr/local/bin/copilot-relay launch private-relay`,
+    `${backgroundProgramPath()} /srv/other/app.js start`,
     "/home/u/.copilot-relay/background/copilot-relay /usr/local/bin/copilot-relay launch private-relay",
     "/home/u/.copilot-relay/background/copilot-relay /srv/other/app.js start",
   ]) {

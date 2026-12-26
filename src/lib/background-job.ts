@@ -12,7 +12,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
-import { homeRelative, paths } from "~/lib/paths"
+import { backgroundProgramPath, homeRelative } from "~/lib/paths"
 
 export const jobName = "copilot-relay-background"
 // Marks a file as this command's own. One without it was written by the user and is never touched.
@@ -94,20 +94,16 @@ export const readJobCommand = (script = process.argv[1] ?? ""): JobCommand => {
   return command
 }
 
-// The job runs Node under this name. Task Manager and the Login Items of macOS show a program's file
-// name, which would otherwise be node like that of any other Node program.
-const programPath = (): string =>
-  path.join(paths.appDir, "background", process.platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
-
+// Removes the whole folder, which holds nothing but the job's program: an earlier version of the
+// relay may have written it there under another name.
 const removeProgram = async (): Promise<void> => {
   // Windows keeps the file of a process that is just ending for a moment longer.
-  await fs.rm(programPath(), { force: true, maxRetries: 10, retryDelay: 200 })
-  await fs.rmdir(path.dirname(programPath())).catch(() => {})
+  await fs.rm(path.dirname(backgroundProgramPath()), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }
 
 /** The program for the job: Node under the relay's name, or Node itself where that cannot run. */
 const linkProgram = async (node: string): Promise<string> => {
-  const program = programPath()
+  const program = backgroundProgramPath()
   try {
     await removeProgram()
     await fs.mkdir(path.dirname(program), { recursive: true })
