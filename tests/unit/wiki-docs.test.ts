@@ -156,26 +156,14 @@ const commandDefinition = (file: string): ts.ObjectLiteralExpression => {
   return found[0]
 }
 
-// Each named import from a relative module, by local name, resolved to its .ts file.
-const relativeImports = (file: string): Map<string, string> => {
-  const imports = new Map<string, string>()
-  for (const statement of sourceFile(file).statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
-      continue
-    }
-
-    const specifier = statement.moduleSpecifier.text
-    const bindings = statement.importClause?.namedBindings
-    if (!specifier.startsWith("./") || bindings === undefined || !ts.isNamedImports(bindings)) {
-      continue
-    }
-
-    for (const element of bindings.elements) {
-      imports.set(element.name.text, path.join(path.dirname(file), `${specifier}.ts`))
-    }
+// The module a command's loader imports: the ./name in async () => (await import("./name")).name.
+const importedModule = (loader: ts.Node): string | undefined => {
+  if (ts.isCallExpression(loader) && loader.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    const [specifier] = loader.arguments
+    return specifier !== undefined && ts.isStringLiteral(specifier) ? specifier.text : undefined
   }
 
-  return imports
+  return ts.forEachChild(loader, importedModule)
 }
 
 const isBooleanLiteral = (node: ts.Expression): boolean =>
@@ -225,7 +213,6 @@ const argumentLabels = (file: string): string[] => {
 // The commands src/main.ts registers, by name, each with its argument labels.
 const registeredCommands = (): Map<string, string[]> => {
   const mainFile = path.join(repoRoot, "src", "main.ts")
-  const imports = relativeImports(mainFile)
   const subCommands = findProperty(commandDefinition(mainFile), "subCommands")
   if (subCommands === undefined || !ts.isPropertyAssignment(subCommands) || !ts.isObjectLiteralExpression(subCommands.initializer)) {
     throw new Error("src/main.ts: subCommands must be an object literal")
@@ -233,17 +220,13 @@ const registeredCommands = (): Map<string, string[]> => {
 
   const commands = new Map<string, string[]>()
   for (const property of subCommands.initializer.properties) {
-    if (!ts.isShorthandPropertyAssignment(property)) {
-      throw new Error("src/main.ts: each command must be registered as a shorthand property")
+    const name = propertyKey(property)
+    const module = importedModule(property)
+    if (name === undefined || module === undefined) {
+      throw new Error("src/main.ts: each command must be a named property that imports its module")
     }
 
-    const name = property.name.text
-    const file = imports.get(name)
-    if (file === undefined) {
-      throw new Error(`src/main.ts: ${name} is not imported from a relative module`)
-    }
-
-    commands.set(name, argumentLabels(file))
+    commands.set(name, argumentLabels(path.join(repoRoot, "src", `${module}.ts`)))
   }
 
   return commands

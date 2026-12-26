@@ -755,7 +755,8 @@ test("status reports an initial unknown port candidate instead of claiming no re
 })
 
 test("deep status probes the daemon's first ID or falls back to the configured default", async (t) => {
-  const { collectStatus, relayListener, resolveExitCode } = await import("../../src/status")
+  const { collectStatus, resolveExitCode } = await import("../../src/status")
+  const { relayListener } = await import("../../src/lib/relay-probe")
   const p = relay()
   await savePid(p)
   inventory(t, [p])

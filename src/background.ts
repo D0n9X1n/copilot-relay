@@ -12,10 +12,10 @@ import { readProxyConfig, type ProxyConfig } from "~/lib/config"
 import { findRelayOnPort, stopExistingRelay } from "~/lib/lifecycle"
 import { log } from "~/lib/log"
 import { getLogPath, homeRelative } from "~/lib/paths"
+import { checkHealth } from "~/lib/relay-probe"
 import { printableCell } from "~/lib/terminal"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { readStartupConfig } from "./start"
-import { checkHealth } from "./status"
 
 // A start checks Copilot before it listens, and can retry a bad network for this long.
 const startTimeoutMs = 90_000

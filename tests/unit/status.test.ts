@@ -41,7 +41,8 @@ process.kill = (...args) => {
 
 syncBuiltinESMExports()
 
-const { checkDeep, hasVersionMismatch, readModels, relayListener, renderStatus, resolveExitCode, toStatusConfig } =
+const { relayListener } = await import("../../src/lib/relay-probe")
+const { checkDeep, hasVersionMismatch, readModels, renderStatus, resolveExitCode, toStatusConfig } =
   await import("../../src/status")
 const { findRelayOnPort, readRelayPidFileEntry, writeRelayPidFile } =
   await import("../../src/lib/lifecycle")

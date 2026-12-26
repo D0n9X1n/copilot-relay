@@ -16,6 +16,8 @@ source symbol that holds each one. [Architecture](EN-Architecture.md) maps modul
 - **`start` asks first whether a relay already answers on the port.** It then refuses at once,
   before it contacts GitHub or Copilot.
 - **Every start failure is logged.** A background job has no terminal to print it on.
+- **Each command loads its own modules** (`src/main.ts`). A module stays in memory for as long as the
+  relay runs, so `start` loads no setup, status or help code. `tests/unit/cli-startup.test.ts` holds it.
 
 ### Young generation relaunch
 

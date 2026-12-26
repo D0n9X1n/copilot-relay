@@ -16,6 +16,7 @@ import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
 import { defaultReasoningEffort, getSelectedModelIds } from "~/lib/models"
 import { validateUpstream } from "~/lib/preflight"
+import { checkHealth } from "~/lib/relay-probe"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
 import { runtimeState } from "~/lib/state"
 import { printableCell, terminalText } from "~/lib/terminal"
@@ -23,8 +24,6 @@ import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { setDailyBudget, startUsageTotals, stopUsageTotals } from "~/lib/usage-totals"
 import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
-import { startInBackground } from "./background"
-import { checkHealth } from "./status"
 
 /**
  * Narrows the server to one that can close connections directly.
@@ -347,6 +346,7 @@ export const start = defineCommand({
   },
   async run({ args }) {
     if (args.background) {
+      const { startInBackground } = await import("./background")
       await startInBackground()
       return
     }

@@ -1,6 +1,6 @@
 // The one HTTP client every upstream call goes through: the Copilot API and GitHub.
 // Calls to the relay's own listener, such as the status probes, use a direct client of their own,
-// relayListener in src/status.ts.
+// relayListener in src/lib/relay-probe.ts.
 import { HttpClient, type HttpProxy, type HttpRequestInit } from "~/lib/http-client"
 import { isLoggingSuppressed, log, registerLogSecret } from "~/lib/log"
 import { paths } from "~/lib/paths"
