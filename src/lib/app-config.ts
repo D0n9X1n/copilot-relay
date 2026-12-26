@@ -693,7 +693,7 @@ const serializeConfig = (config: AppConfig): string =>
     `logLevel: ${config.logLevel}`,
     "",
     "# Keep raw failure/indeterminate bodies privately in ~/.copilot-relay/failures.",
-    "# Success bodies are temporarily written then deleted, without secure erasure.",
+    "# Success bodies stay in memory; a large one is written, then deleted, not erased.",
     "# Bodies may contain secrets; false disables this, not debug captures.",
     `captureFailures: ${config.captureFailures}`,
     "",

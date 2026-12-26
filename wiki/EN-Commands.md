@@ -66,8 +66,8 @@ Ctrl+C or `SIGTERM` closes idle connections at once and all others after two sec
 
 - **Reads:** `config.yaml`, `github_token`, `copilot_token.json`.
 - **Writes:** the same three files, `copilot-relay.pid`, `logs/`, and request recordings in
-  `failures/` or `captures/`. **Recordings hold whole prompts and answers**, and every request is
-  written before a clean one is deleted. `captureFailures` and `logLevel` control this; see
+  `failures/` or `captures/`. **Recordings hold whole prompts and answers.** A request that
+  ends well normally leaves none; a large one can be written while it runs. `captureFailures` and `logLevel` control this; see
   [Logs and troubleshooting](EN-Logging-Troubleshooting.md). `logRetentionDays` limits their age.
 - **Contacts:** GitHub, Copilot.
 - **Exits:** `0` after Ctrl+C or `SIGTERM`. `1` when it could not start or shut down, for example

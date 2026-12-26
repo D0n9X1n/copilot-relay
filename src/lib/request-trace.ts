@@ -862,11 +862,14 @@ export class RequestTrace {
       return
     }
 
+    // Taken now, so that only what arrives from here on counts as waiting behind this write.
     this.writing = true
+    const chunks = this.takeUnwritten()
     this.queue = this.queue.then(async () => {
-      do {
-        await this.writeUnwritten()
-      } while (this.mustWrite())
+      await this.writeChunks(chunks)
+      while (this.mustWrite()) {
+        await this.writeChunks(this.takeUnwritten())
+      }
 
       this.writing = false
     })
@@ -1329,14 +1332,13 @@ export class RequestTrace {
     }
   }
 
-  // Writes what waits in memory, each file's chunks in order and at once. Rechecks the directory
-  // chain and each open file first. A failure marks the capture incomplete, never the request.
-  private async writeUnwritten(): Promise<void> {
+  // Writes each file's chunks in order and at once. Rechecks the directory chain and each open file
+  // first. A failure marks the capture incomplete, never the request.
+  private async writeChunks(chunks: UnwrittenChunk[]): Promise<void> {
     if (this.recording === "held") {
       await this.openCapture()
     }
 
-    const chunks = this.takeUnwritten()
     if (this.recording !== "disk" || chunks.length === 0) {
       return
     }
@@ -1549,8 +1551,7 @@ export class RequestTrace {
           return
         }
 
-        await this.writeUnwritten()
-
+        await this.writeChunks(this.takeUnwritten())
         this.manifest.captureState = this.settledState()
         if (this.captureDirectory) {
           // Body files reach the disk before the manifest that describes them is published.

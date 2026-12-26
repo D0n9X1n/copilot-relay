@@ -495,8 +495,8 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 
 - **One operation owns one deadline** (`src/lib/deadline.ts`): upload, discovery, searches and
   inference share it. A caller's own deadline, such as a probe's, is never reset.
-- **It starts after the capture folder is ready** (`RequestTrace.create`). A slow disk must not use
-  the upstream time.
+- **It starts after a full capture's folder is ready** (`RequestTrace.create`). A slow disk must not
+  use the upstream time.
 - **It is released when the client response settles.** A timer would keep the finished request in
   memory.
 
@@ -514,8 +514,13 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 `RequestTrace` in `src/lib/request-trace.ts` records a request.
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md) has the folders, limits and verdicts.
 
-- **Recording never changes a request.** It copies the chunks the consumer reads and reads no more.
-  A slow disk or a full queue marks the capture incomplete.
+- **Recording never changes a request.** It keeps the chunks the consumer reads, by reference, and
+  reads no more. A slow disk or a full queue marks the capture incomplete.
+- **A failure capture stays in memory until the request needs it.** It goes to disk when
+  `keepFailureCapture` says so, when it holds too much (`maxHeldResponseBytes`, `maxHeldBytes`), or
+  at shutdown (`flushCaptures`). A crash loses what is held. A full capture is written as it arrives.
+- **Only a capture that is kept is synced**, its bodies before the final manifest. After a power loss
+  the manifest must not call missing bodies complete.
 - **Incomplete is never called complete.** The pending manifest stays until the last step, also
   while a clean capture is deleted.
 - **`keepFailureCapture` keeps a capture when in doubt.** A failure seen once counts, whatever comes
@@ -560,6 +565,11 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 - **The file is closed after one idle second.** Windows cannot move a folder with an open file.
 - **A failed write never fails a request, and a log line never keeps one in memory.** The writer and
   the console run outside the request's async context (`outsideRequests`).
+- **The console line is made in `src/lib/console-log.ts`**: a plain prefix in CI, otherwise an icon,
+  with color and the time in a terminal. Errors go to stderr. A repeated entry is counted instead of
+  printed again.
+- **citty is a dev dependency that the build includes**, with `src/lib/citty-colors.ts` in place of
+  consola, which it imports. An install loads neither package.
 - **`status` counts requests from log text** (`src/lib/recent-requests.ts`). A changed wording
   breaks the count; `tests/integration/recent-requests.test.ts` checks it against real entries.
 

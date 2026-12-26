@@ -681,6 +681,28 @@ test("a long response moves a held capture to disk, and success still deletes it
   await assert.rejects(fs.stat(failureDirectory(trace)), { code: "ENOENT" })
 })
 
+test("what a request held before its first write does not count as falling behind the disk", async () => {
+  // Together more than the 8 MiB that may wait behind a write, each less.
+  const body = "x".repeat(5 * 1024 * 1024)
+  const trace = await failureTrace("/v1/messages", body)
+  let part = 0
+  const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture", body }, async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (part++ < 40) {
+        controller.enqueue(new TextEncoder().encode(`: ${"x".repeat(16 * 1024)}\n\n`))
+      } else {
+        controller.enqueue(new TextEncoder().encode('data: {"status":"completed"}\n\n'))
+        controller.close()
+      }
+    },
+  }), { headers: { "content-type": "text/event-stream" } }))
+  await response.text()
+  await settle(trace, Response.json({ stop_reason: "end_turn" }))
+
+  assert.equal(trace.manifest.captureError, undefined)
+  await assert.rejects(fs.stat(failureDirectory(trace)), { code: "ENOENT" })
+})
+
 test("a long response of small chunks reaches the disk in order, in few writes", async (t) => {
   const trace = await failureTrace()
   const lines = Array.from({ length: 6000 }, (_, index) => `data: {"type":"response.output_text.delta","delta":"${index}"}\n\n`)
