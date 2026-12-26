@@ -107,7 +107,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/start.ts`、`src/stop.ts`、`src/restart.ts` | 运行和结束中继 |
 | `src/launch.ts`、`src/lib/windows-command.ts` | `launch`：一次 Claude Code 会话，需要时自带中继 |
 | `src/background.ts`、`src/lib/background-job.ts` | `start --background`：各系统上的登录任务 |
-| `src/status.ts`、`src/lib/recent-requests.ts` | 中继状态、健康检查和最近一小时的请求 |
+| `src/status.ts`、`src/lib/relay-probe.ts`、`src/lib/recent-requests.ts` | 中继状态、健康检查和最近一小时的请求 |
 | `src/setup.ts`、`src/lib/client-setup.ts` | 规划并应用客户端设置，每个客户端一个适配器 |
 | `src/models.ts`、`src/models-select.ts` | 列出、探测和选择模型 |
 | `src/logs.ts`、`src/replay.ts` | 读取日志；离线重放捕获的请求 |
@@ -136,7 +136,8 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | **共用** | |
 | `src/lib/app-config.ts`、`src/lib/config.ts`、`src/lib/state.ts` | 配置文件、热重载、请求快照 |
 | `src/lib/auth.ts` | GitHub 登录与 Copilot token 刷新 |
-| `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 共用的唯一连接池，支持 `upstreamProxy` |
+| `src/lib/http-client.ts` | 基于 `node:http` 的 HTTP 客户端：长连接、时间限制、重定向和代理隧道 |
+| `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 共用的唯一客户端，支持 `upstreamProxy` |
 | `src/lib/preflight.ts` | 启动检查 |
 | `src/lib/tokenizer.ts`、`src/lib/bpe.ts` | token 计数：聊天格式的开销；各种编码 |
 | `src/lib/lifecycle.ts` | 查找和停止中继进程；pid 文件 |

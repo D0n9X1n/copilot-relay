@@ -116,7 +116,7 @@ translated history.
 | `src/start.ts`, `src/stop.ts`, `src/restart.ts` | Run and end the relay |
 | `src/launch.ts`, `src/lib/windows-command.ts` | `launch`: one Claude Code session, with its own relay if needed |
 | `src/background.ts`, `src/lib/background-job.ts` | `start --background`: the login job on each system |
-| `src/status.ts`, `src/lib/recent-requests.ts` | Relay state, health, and the last hour's requests |
+| `src/status.ts`, `src/lib/relay-probe.ts`, `src/lib/recent-requests.ts` | Relay state, health, and the last hour's requests |
 | `src/setup.ts`, `src/lib/client-setup.ts` | Plan and apply client settings, one adapter per client |
 | `src/models.ts`, `src/models-select.ts` | List, probe and choose models |
 | `src/logs.ts`, `src/replay.ts` | Read the log; rerun a captured request offline |
@@ -145,7 +145,8 @@ translated history.
 | **Shared** | |
 | `src/lib/app-config.ts`, `src/lib/config.ts`, `src/lib/state.ts` | Config file, hot reload, request snapshots |
 | `src/lib/auth.ts` | GitHub sign-in and Copilot token refresh |
-| `src/lib/upstream-dispatcher.ts` | The one connection pool for Copilot and GitHub, with `upstreamProxy` |
+| `src/lib/http-client.ts` | The HTTP client on `node:http`: keep-alive, time limits, redirects, proxy tunnels |
+| `src/lib/upstream-dispatcher.ts` | The one client for Copilot and GitHub, with `upstreamProxy` |
 | `src/lib/preflight.ts` | Startup checks |
 | `src/lib/tokenizer.ts`, `src/lib/bpe.ts` | Token counting: the chat format's overhead; the encodings |
 | `src/lib/lifecycle.ts` | Finds and stops relay processes; the pid file |

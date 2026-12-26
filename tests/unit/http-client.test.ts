@@ -12,7 +12,7 @@ import { brotliCompressSync, createGzip, gzipSync } from "node:zlib"
 
 import { connectionFailureDelivery } from "../../src/lib/connection-failure"
 import { HttpClient } from "../../src/lib/http-client"
-import { startRecordingProxy } from "../fixtures/network"
+import { startRecordingProxy, waitForNoConnections } from "../fixtures/network"
 
 // A self-signed certificate for localhost and 127.0.0.1, made for these tests and used nowhere else.
 const testKey = `-----BEGIN PRIVATE KEY-----
@@ -331,7 +331,8 @@ test("TLS is verified, directly and through a proxy, and its connection is reuse
   t.after(() => tls.setDefaultCACertificates(trusted))
   proxy.records.length = 0
   connections = 0
-  for (const client of [new HttpClient(), new HttpClient(proxied)]) {
+  const clients = [new HttpClient(), new HttpClient(proxied)]
+  for (const client of clients) {
     for (let count = 0; count < 2; count++) {
       assert.equal(await (await client.fetch(`https://localhost:${port}`)).text(), "secure")
       await sleep(20)
@@ -340,6 +341,10 @@ test("TLS is verified, directly and through a proxy, and its connection is reuse
 
   assert.equal(connections, 2)
   assert.deepEqual(proxy.records.map(({ method, target }) => [method, target]), [["CONNECT", `localhost:${port}`]])
+
+  // Closing a client ends its idle connections, the one inside the tunnel included.
+  clients.forEach((client) => client.close())
+  await waitForNoConnections(server)
 })
 
 test("a proxy that refuses the tunnel fails the request with its status", async (t) => {
