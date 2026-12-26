@@ -1,4 +1,8 @@
+import { fileURLToPath } from "node:url"
+
 import { defineConfig } from "tsdown"
+
+const cittyColors = fileURLToPath(new URL("src/lib/citty-colors.ts", import.meta.url))
 
 export default defineConfig({
   entry: ["src/main.ts"],
@@ -7,10 +11,14 @@ export default defineConfig({
   platform: "node",
   clean: true,
   removeNodeProtocol: false,
-  // tsdown bundles an imported package that is not in `dependencies`. gpt-tokenizer is a dev
-  // dependency so that dist/ holds only the encodings src/lib/tokenizer.ts imports, in files
-  // loaded on demand. Its MIT license must ship with the copied code.
-  copy: [{ from: "node_modules/gpt-tokenizer/LICENSE", to: "dist/gpt-tokenizer-LICENSE" }],
+  // citty goes into the build, so that an install does not load consola, which citty imports to print
+  // with. src/lib/help.ts prints instead; the stand-in has only what citty's help text needs.
+  noExternal: ["citty"],
+  alias: {
+    "consola/utils": cittyColors,
+    consola: cittyColors,
+  },
+  copy: [{ from: "node_modules/citty/LICENSE", to: "dist/citty.LICENSE" }],
   env: {
     NODE_ENV: "production",
   },

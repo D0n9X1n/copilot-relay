@@ -9,8 +9,6 @@ import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { stripVTControlCharacters } from "node:util"
 
-import { fetch as undiciFetch, type Dispatcher } from "undici"
-
 import {
   closedPort,
   refuseExternalConnections,
@@ -175,21 +173,21 @@ test("upstreamProxy env uses the proxy variables and honours NO_PROXY", async (t
   assert.equal(exempt.requests.length, 1)
 })
 
-// Why: Copilot sends no Keep-Alive hint, so undici's 4 s default would close a connection
-// idle for longer, and the next request would pay for a new handshake. Through a proxy that also
-// means a new tunnel, so both proxy kinds must keep the relay's 50 s keep-alive.
-test("a proxied connection idle for longer than undici's 4 s default is reused", async (t) => {
+// Why: Copilot sends no Keep-Alive hint, so the client alone decides how long an idle connection
+// stays open. Through a proxy a closed one also costs a new tunnel, so both proxy kinds must keep
+// the relay's 50 s keep-alive.
+test("a proxied connection idle for five seconds is reused", async (t) => {
   const copilot = await startJsonServer({ data: [] })
   const proxy = await startRecordingProxy()
-  const dispatchers: Array<Dispatcher> = []
+  const dispatchers: Array<ReturnType<typeof buildUpstreamDispatcher>> = []
   t.after(async () => {
-    await Promise.all(dispatchers.map((dispatcher) => dispatcher.close()))
+    dispatchers.forEach((dispatcher) => dispatcher.close())
     await proxy.close()
     await copilot.close()
   })
 
-  const fetchThrough = async (dispatcher: Dispatcher) => {
-    const response = await undiciFetch(`${copilot.origin}/models`, { dispatcher })
+  const fetchThrough = async (dispatcher: (typeof dispatchers)[number]) => {
+    const response = await dispatcher.fetch(`${copilot.origin}/models`)
     await response.text()
   }
 
@@ -444,7 +442,7 @@ const readLogs = async (childHome: string): Promise<string> => {
   return contents.join("\n")
 }
 
-// Why: a proxy that answers CONNECT with a reply undici cannot parse leaves the unparsed rest
+// Why: a proxy that answers CONNECT with a reply that does not parse leaves the raw reply
 // in the error, and start logs that error for the GitHub user lookup and for the startup
 // preflight. A reply that echoes Proxy-Authorization must not carry the password, raw or in Basic
 // form, to the terminal or the log, whether the proxy comes from config.yaml or HTTPS_PROXY.
@@ -466,7 +464,7 @@ test("start never prints or logs the proxy password a malformed CONNECT reply ec
     assert.equal(result.code, 1, result.output)
     assert.match(result.output, /Startup preflight failed/)
     // The failure itself is still reported.
-    assert.match(result.output + logs, /does not match the HTTP\/1\.1 protocol/)
+    assert.match(result.output + logs, /Parse Error: Invalid header token/)
     for (const secret of ["relay-echo-secret", basic]) {
       assert.ok(!result.output.includes(secret), `${label}: the terminal shows the proxy password`)
       assert.ok(!logs.includes(secret), `${label}: the log holds the proxy password`)

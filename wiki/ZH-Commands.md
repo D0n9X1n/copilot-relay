@@ -58,7 +58,7 @@
 
 - **读取：** `config.yaml`、`github_token`、`copilot_token.json`。
 - **写入：** 上述三个文件、`copilot-relay.pid`、`logs/`，以及 `failures/` 或 `captures/`
-  中的请求录制。**录制包含完整的 prompt 和回答**，而且每个请求都会先写入磁盘，正常的请求随后才删除。
+  中的请求录制。**录制包含完整的 prompt 和回答。** 正常结束的请求通常不留下录制；较大的请求可能在运行期间写入磁盘。
   这由 `captureFailures` 和 `logLevel` 控制，见[日志与问题排查](ZH-Logging-Troubleshooting.md)。
   `logRetentionDays` 限制它们保留多久。
 - **联系：** GitHub、Copilot。

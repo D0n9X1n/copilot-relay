@@ -250,7 +250,7 @@ const copilotBaseUrlDelimiterMessage =
  * Four rules:
  *
  * The value is concatenated as `${base}${path}` for every upstream call, so it
- * must be something Undici will accept. A relative or non-HTTP value fails at
+ * must be something the HTTP client accepts. A relative or non-HTTP value fails at
  * request time as an unrelated-looking fetch error; failing here names the key.
  *
  * It must be written with an explicit `http://` or `https://` authority. See
@@ -265,8 +265,8 @@ const copilotBaseUrlDelimiterMessage =
  * matched whole afterwards. Their percent-encoded forms are accepted.
  *
  * URL userinfo (`https://user:pass@host`) is rejected rather than passed
- * through. Undici refuses it at request time anyway, so accepting it buys only
- * a confusing failure plus a credential written to the log on every start.
+ * through. It would become an Authorization header the relay replaces, so accepting it
+ * buys only a credential written to the log on every start.
  *
  * The accepted value is returned as the trimmed original, never URL-normalized.
  * Round-tripping through URL would add a trailing slash, lowercase the host and
@@ -333,10 +333,9 @@ const canDecodeURIComponent = (value: string): boolean => {
 /**
  * Validates upstreamProxy: empty, the literal "env", or an absolute http(s) proxy URL.
  *
- * Each rule stops a value that undici's ProxyAgent would turn into a confusing failure. A path,
- * query or fragment makes it throw "invalid url" when the relay builds its dispatcher. A username
- * without a password, or the reverse, makes it send no Proxy-Authorization at all. A malformed
- * percent-escape in the credentials makes its decodeURIComponent throw. The explicit "http://" or
+ * Each rule stops a value that would fail later and less clearly. A path, query or fragment means
+ * nothing to a proxy. A username without a password, or the reverse, sends no Proxy-Authorization
+ * at all. A malformed percent-escape in the credentials cannot be decoded. The explicit "http://" or
  * "https://" prefix is required for the reason copilotBaseUrl requires it: the shorthand forms
  * WHATWG also accepts are not URLs anyone would recognize in a log line.
  *
@@ -693,7 +692,7 @@ const serializeConfig = (config: AppConfig): string =>
     `logLevel: ${config.logLevel}`,
     "",
     "# Keep raw failure/indeterminate bodies privately in ~/.copilot-relay/failures.",
-    "# Success bodies are temporarily written then deleted, without secure erasure.",
+    "# Success bodies stay in memory; a large one is written, then deleted, not erased.",
     "# Bodies may contain secrets; false disables this, not debug captures.",
     `captureFailures: ${config.captureFailures}`,
     "",

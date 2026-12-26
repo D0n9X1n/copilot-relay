@@ -301,7 +301,7 @@ copilot-relay status --deep
 | 消息 | 处理 |
 | --- | --- |
 | `No GitHub token at …` 或 `GitHub rejected the stored token` | 运行 `copilot-relay auth` |
-| `Could not read the config at …` 或 `Invalid HTTPS_PROXY or HTTP_PROXY` | 修正它，见[配置说明](ZH-Configuration.md) |
+| `Could not read the config at …` 或 `Invalid HTTPS_PROXY` 等代理变量名 | 修正它，见[配置说明](ZH-Configuration.md) |
 | `Could not reach GitHub` 或 `did not answer within 30 seconds` | 检查网络和 `upstreamProxy` |
 | 其他 HTTP 状态，或 `not a JSON object` | GitHub 的回答无法使用。稍后再试 |
 | `contains the stored token, so none of it is printed` | 你和 GitHub 之间有东西返回了你的 token。检查代理 |
@@ -355,8 +355,10 @@ copilot-relay status --deep
 | `logLevel: debug` | 通过地址、密钥和类型检查的每个 `POST /v1/*` | `captures/<local-date>/<request-id>/` |
 | `captureFailures: false` 加 `info` 或 `error` | 无 | |
 
-- **默认设置会先把每个这样的请求写入磁盘**，请求正常结束后再删除。这不是安全擦除。
-  如果不想保存任何正文，请使用最后一行的设置。
+- **默认情况下，正常请求的正文通常不会写入磁盘。** 中继把正文留在内存中，只有请求需要保留时才写入。
+  两种情况会在请求运行期间写入，正常结束后再删除：回答超过 256 KiB，以及所有请求合计占用超过
+  16 MiB。这不是安全擦除。如果不想保存任何正文，请使用最后一行的设置。
+- **中继崩溃时，可能丢失仍在运行的请求的捕获。** 正常停止会写入它。
 - 只短时间使用 `debug`。它保存所有请求，不只是你要找的那个，也无法找回更早的请求。
 - 在 macOS 和 Linux 上，文件夹只有你能读取。登录 header、token 和携带 `apiKey` 的 header 不会保存。
 - 会保留：HTTP 错误、中途停止的请求、拒答、失败的搜索、中断的流和失败的尝试。不保留：正常的回答、

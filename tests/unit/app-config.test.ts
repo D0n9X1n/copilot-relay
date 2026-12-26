@@ -138,7 +138,7 @@ test("accepts http localhost copilot base urls", () => {
   )
 })
 
-// Why: Undici accepts only absolute HTTP(S) URLs. Failing at config load names
+// Why: a request needs an absolute HTTP(S) URL. Failing at config load names
 // the bad key; failing at request time surfaces as an unrelated fetch error.
 test("rejects malformed, relative and non-http copilot base urls", () => {
   for (const value of [
@@ -153,8 +153,7 @@ test("rejects malformed, relative and non-http copilot base urls", () => {
   }
 })
 
-// Why: URL userinfo is a credential. Undici rejects it at request time anyway,
-// so accepting it only buys a confusing failure plus a disclosure.
+// Why: URL userinfo is a credential the relay never uses, so accepting it only buys a disclosure.
 test("rejects copilot base urls carrying userinfo credentials", () => {
   for (const value of [
     "https://user:pass@gateway.example",
@@ -493,10 +492,10 @@ test("accepts an empty, env or URL upstream proxy", () => {
 })
 
 // Why: each rejected form would otherwise fail later and less clearly. A bare host or a
-// scheme other than http(s) is not a proxy undici's ProxyAgent can use. A path, query or fragment
-// makes it throw "invalid url" when the relay starts. A user name without a password sends no
-// credentials at all. A malformed percent-escape makes it throw "URI malformed".
-test("rejects proxy URLs undici cannot use as written", () => {
+// scheme other than http(s) is not a proxy the relay can use. A path, query or fragment means nothing
+// to a proxy. A user name without a password sends no credentials at all. A malformed
+// percent-escape cannot be decoded.
+test("rejects proxy URLs the relay cannot use as written", () => {
   const cases: Array<[string, RegExp]> = [
     ["ENV", /expected empty, env, or an absolute http\(s\) proxy URL/],
     ["socks5://proxy.example:1080", /expected empty, env, or an absolute http\(s\) proxy URL/],

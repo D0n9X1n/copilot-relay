@@ -2,7 +2,6 @@
 import { statSync } from "node:fs"
 import type { AddressInfo } from "node:net"
 
-import { type ServerType } from "@hono/node-server"
 import { defineCommand } from "citty"
 
 import { getRelayBaseUrl, isLoopbackHost } from "~/lib/address"
@@ -14,40 +13,16 @@ import { clearRelayPidFile, writeRelayPidFile, relayProcessTitle } from "~/lib/l
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
-import { defaultReasoningEffort, getSelectedModelIds, getUpstreamModelIds } from "~/lib/models"
-import { getCachedCopilotModel } from "~/copilot/models"
+import { defaultReasoningEffort, getSelectedModelIds } from "~/lib/models"
 import { validateUpstream } from "~/lib/preflight"
+import { checkHealth } from "~/lib/relay-probe"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
 import { runtimeState } from "~/lib/state"
 import { printableCell, terminalText } from "~/lib/terminal"
-import { loadedTokenizers, preloadTokenizers } from "~/lib/tokenizer"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { setDailyBudget, startUsageTotals, stopUsageTotals } from "~/lib/usage-totals"
 import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
-import { startInBackground } from "./background"
-import { checkHealth } from "./status"
-
-/**
- * Narrows the server to one that can close connections directly.
- *
- * `ServerType` from @hono/node-server is a union that includes `Http2Server`,
- * which has neither method, so this cannot be a plain property access. The relay
- * runs over HTTP/1.1 in practice; the guard keeps the HTTP/2 case correct rather
- * than assumed.
- */
-interface ConnectionClosable {
-  closeAllConnections: () => void
-  closeIdleConnections: () => void
-}
-
-const canCloseConnections = (
-  server: ServerType,
-): server is ServerType & ConnectionClosable =>
-  typeof (server as Partial<ConnectionClosable>).closeIdleConnections
-    === "function"
-  && typeof (server as Partial<ConnectionClosable>).closeAllConnections
-    === "function"
 
 /**
  * The startup warning for a listener that other machines may reach without a key.
@@ -242,16 +217,6 @@ export async function startRelay(
 
   log.info(`Models: ${getSelectedModelIds().join(", ")}`)
 
-  // Preflight has read each model's tokenizer from the catalog. Loading them before listening keeps
-  // the first count_tokens request from waiting for one.
-  try {
-    await preloadTokenizers(getUpstreamModelIds().map((id) => getCachedCopilotModel(config, id)?.tokenizer))
-    log.info(`Tokenizers loaded: ${loadedTokenizers().join(", ")}`)
-  } catch (error) {
-    // Counting is advisory: a tokenizer that fails here is loaded on first use instead.
-    log.error("Tokenizer preload failed; count_tokens loads tokenizers on first use:", error)
-  }
-
   startUsageTotals()
   const server = await startServer(config)
   if (onPrivatePort) {
@@ -308,18 +273,16 @@ export async function startRelay(
     //
     // Releasing idle sockets immediately and active ones after a grace period
     // means a request in flight still gets time to drain.
-    if (canCloseConnections(server)) {
-      server.closeIdleConnections()
+    server.closeIdleConnections()
 
-      const forceClose = setTimeout(() => {
-        log.info("Grace period elapsed; closing remaining connections")
-        server.closeAllConnections()
-      }, shutdownGraceMs)
+    const forceClose = setTimeout(() => {
+      log.info("Grace period elapsed; closing remaining connections")
+      server.closeAllConnections()
+    }, shutdownGraceMs)
 
-      // Must not itself hold the event loop open, or it would delay the exit
-      // it exists to accelerate.
-      forceClose.unref()
-    }
+    // Must not itself hold the event loop open, or it would delay the exit
+    // it exists to accelerate.
+    forceClose.unref()
   }
 
   process.once("SIGINT", shutdown)
@@ -359,6 +322,7 @@ export const start = defineCommand({
   },
   async run({ args }) {
     if (args.background) {
+      const { startInBackground } = await import("./background")
       await startInBackground()
       return
     }

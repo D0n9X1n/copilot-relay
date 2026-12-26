@@ -755,7 +755,8 @@ test("status reports an initial unknown port candidate instead of claiming no re
 })
 
 test("deep status probes the daemon's first ID or falls back to the configured default", async (t) => {
-  const { collectStatus, relayListener, resolveExitCode } = await import("../../src/status")
+  const { collectStatus, resolveExitCode } = await import("../../src/status")
+  const { relayListener } = await import("../../src/lib/relay-probe")
   const p = relay()
   await savePid(p)
   inventory(t, [p])
@@ -910,15 +911,14 @@ for (const command of ["status", "restart", "stop"] as const) {
     await fs.mkdir(appDir)
     await fs.writeFile(configPath, original)
 
-    // The real CLI runs in a child process where execFile, kill, fetch and undici's
-    // dispatch fail loudly, except the answers stop needs to find and signal one
-    // fake relay. The status probes and every upstream call go through undici's
-    // dispatch, not the global fetch.
+    // The real CLI runs in a child process where execFile, kill, fetch and the relay's HTTP client
+    // fail loudly, except the answers stop needs to find and signal one fake relay. The status
+    // probes and every upstream call go through that client, not the global fetch.
     const script = `
       import childProcess from "node:child_process";
       import { syncBuiltinESMExports } from "node:module";
       import { promisify } from "node:util";
-      import { Agent } from "undici";
+      import { HttpClient } from ${JSON.stringify(new URL("../../src/lib/http-client.ts", import.meta.url).href)};
       const signals = [];
       let alive = true;
       const forbidden = () => { console.error("UNSAFE_ACCESS_FORBIDDEN"); throw new Error("UNSAFE_ACCESS_FORBIDDEN"); };
@@ -946,7 +946,7 @@ for (const command of ["status", "restart", "stop"] as const) {
         return true;
       };
       globalThis.fetch = forbidden;
-      Agent.prototype.dispatch = forbidden;
+      HttpClient.prototype.send = forbidden;
       process.on("exit", () => console.log("SIGNALS=" + JSON.stringify(signals)));
       process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(mainEntryUrl))}, ${JSON.stringify(command)}];
       await import(${JSON.stringify(mainEntryUrl.href)});

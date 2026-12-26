@@ -5,7 +5,6 @@ import path from "node:path"
 import type { AppConfig } from "~/lib/app-config"
 import { readFileSnapshot, writeFileSnapshot, type FileSnapshot } from "~/lib/atomic-file"
 import { paths } from "~/lib/paths"
-import { loadUndici } from "~/lib/undici"
 import { buildUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { appVersion } from "~/lib/version"
 
@@ -24,20 +23,11 @@ export const npmRegistry = {
   /** True when a check was cut off at the time limit. */
   gaveUp: (): boolean => gaveUp,
   fetchLatest: async (upstreamProxy: string | undefined, signal: AbortSignal): Promise<unknown> => {
-    // Its own dispatcher rather than fetchUpstream's, which logs a hint when a request fails.
-    const dispatcher = buildUpstreamDispatcher(upstreamProxy)
-    try {
-      const response = await loadUndici().fetch("https://registry.npmjs.org/copilot-relay/latest", {
-        dispatcher,
-        // No version, account or machine data; without this, undici names itself.
-        headers: { "user-agent": "node" },
-        redirect: "error",
-        signal,
-      })
-      return response.ok ? await response.json() : undefined
-    } finally {
-      void dispatcher.destroy()
-    }
+    // Its own client rather than fetchUpstream's, which logs a hint when a request fails. It sends
+    // no version, account or machine data.
+    const response = await buildUpstreamDispatcher(upstreamProxy)
+      .fetch("https://registry.npmjs.org/copilot-relay/latest", { redirect: "error", signal })
+    return response.ok ? await response.json() : undefined
   },
 }
 

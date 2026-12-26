@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import path from "node:path"
 import test from "node:test"
 
-import { Agent, type Dispatcher } from "undici"
+import { HttpClient } from "../../src/lib/http-client"
 
 import { paths } from "../../src/lib/paths"
 import { findNewerVersion, npmRegistry } from "../../src/lib/update-check"
@@ -159,15 +159,15 @@ test("the request is a plain GET that says nothing about this install, and a sil
   assert.ok(address && typeof address !== "string")
 
   // Every connection goes to this server, whatever host the relay asked for.
-  const dispatch = Agent.prototype.dispatch
+  const send = HttpClient.prototype.send
   const origins: string[] = []
-  Agent.prototype.dispatch = function (this: Agent, options: Agent.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean {
-    origins.push(String(options.origin))
-    return dispatch.call(this, { ...options, origin: `http://127.0.0.1:${address.port}` }, handler)
+  HttpClient.prototype.send = function (this: HttpClient, url, init) {
+    origins.push(url.origin)
+    return send.call(this, new URL(url.pathname, `http://127.0.0.1:${address.port}`), init)
   }
 
   t.after(async () => {
-    Agent.prototype.dispatch = dispatch
+    HttpClient.prototype.send = send
     registry.closeAllConnections()
     await new Promise<void>((resolve) => registry.close(() => resolve()))
   })

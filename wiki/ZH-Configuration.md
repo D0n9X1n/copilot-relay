@@ -266,8 +266,9 @@ GitHub 不允许共享登录，见
 - URL 以 `http://` 或 `https://` 开头，不带路径、查询参数或 fragment。不支持 `socks5://`。
 - 需要登录时两部分都要写：`http://user:password@proxy.example:3128`。特殊字符要用百分号编码，例如
   `@` 写成 `%40`，`#` 写成 `%23`。
-- 使用 `env` 时，变量有错会让启动失败，错误信息只写变量名，不写值。这里允许只有用户名而没有密码，
-  此时不发送登录信息。
+- 使用 `env` 时同样只支持 `http://` 和 `https://` 代理。其他值，例如 `HTTPS_PROXY=socks5://…`，会让启动
+  失败，错误信息只写变量名，不写值。
+- 使用 `env` 时允许只有用户名而没有密码，此时不发送登录信息。
 - `status` 和启动日志只显示代理的 origin。日志把 `user:password` 替换为 `[redacted]`，
   但不会替换单独的用户名或密码，也不会替换短于 8 个字符的组合。
 
@@ -289,7 +290,7 @@ copilot base url: https://gateway.example (path/query/fragment hidden)
 
 `youngGenerationMiB` 限制 V8 为新对象保留的内存，单位是 MiB，对它的两个半区分别生效。Node
 自己最多会用到 64。设为 `4` 时，十二个 4 MB 请求的峰值约为 275 MB，而不是 317 MB；稳定后为 230 MB，
-而不是 317 MB。代价是每个请求多几毫秒。空闲的中继都约为 144 MB。
+而不是 317 MB。代价是每个请求多几毫秒。空闲的中继都约为 70 MB。
 
 `start` 和 `restart` 应用它的方式是把进程重新启动一次，pid 不变，并在 `NODE_OPTIONS` 中加上
 `--max-semi-space-size`。日志会写明正在使用的设置：

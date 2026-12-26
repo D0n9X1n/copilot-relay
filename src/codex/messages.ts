@@ -5,6 +5,7 @@ import type { ClaudeMessagesPayload } from "~/claude/types"
 import type { NativeEvent } from "~/copilot/native"
 import { clampReasoningEffort, type CopilotModel } from "~/copilot/models"
 import { PromptTooLongError } from "~/lib/error"
+import { flatText } from "~/lib/flat-text"
 import type { CodexPayload } from "./request"
 import { decodeThinking, encodeSearches, encodeThinking, isRelaySearchItem, isSearchBlock, relaySearchId, type CarriedSearches } from "./thinking"
 
@@ -70,6 +71,7 @@ export class CodexToolNames {
       suffix++
     }
 
+    name = flatText(name)
     this.byKey.set(key, name)
     this.byClaudeName.set(name, target)
     return name
@@ -94,7 +96,7 @@ const customDescription = (tool: JsonRecord): string => {
     return description
   }
 
-  return `${description}\n\nPut the raw input in the input field. It must match this ${String(format.syntax ?? "")} grammar:\n${format.definition}`.trim()
+  return flatText(`${description}\n\nPut the raw input in the input field. It must match this ${String(format.syntax ?? "")} grammar:\n${format.definition}`.trim())
 }
 
 const functionTool = (tool: JsonRecord, name: string): JsonRecord => ({
@@ -190,7 +192,7 @@ const convertTools = (
 const imageBlock = (url: string): ClaudeBlock | undefined => {
   const data = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(url)
   if (data) {
-    return { type: "image", source: { type: "base64", media_type: data[1], data: data[2] } }
+    return { type: "image", source: { type: "base64", media_type: data[1], data: flatText(data[2]!) } }
   }
 
   if (/^https?:\/\//i.test(url)) {
@@ -270,7 +272,7 @@ const pushSearches = (turns: Array<ClaudeTurn>, { blocks, after }: CarriedSearch
 
 // Claude tool ids accept letters, digits, underscores and hyphens.
 const toolId = (id: unknown): string =>
-  typeof id === "string" && id ? id.replaceAll(/[^A-Za-z0-9_-]/g, "_") : "call_missing"
+  typeof id === "string" && id ? flatText(id.replaceAll(/[^A-Za-z0-9_-]/g, "_")) : "call_missing"
 
 const parseArguments = (value: unknown): JsonRecord => {
   if (typeof value !== "string") {
@@ -340,7 +342,7 @@ const jsonSchemaFormat = (text: unknown): string | undefined => {
     return undefined
   }
 
-  return `Your final answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${JSON.stringify(format.schema)}`
+  return flatText(`Your final answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${JSON.stringify(format.schema)}`)
 }
 
 /**
@@ -924,12 +926,4 @@ export const collectCodexResponse = async (events: AsyncIterable<JsonRecord>): P
   }
 
   return final
-}
-
-/** Responses events as SSE bytes. */
-export async function* encodeSse(events: AsyncIterable<JsonRecord>): AsyncGenerator<Uint8Array> {
-  const encoder = new TextEncoder()
-  for await (const event of events) {
-    yield encoder.encode(`event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
-  }
 }

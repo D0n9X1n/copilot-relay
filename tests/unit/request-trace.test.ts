@@ -3,7 +3,7 @@ import type { PathLike } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import test from "node:test"
+import test, { type TestContext } from "node:test"
 import { testHomeEnv } from "../fixtures/test-home.mjs"
 
 import { readLogs } from "../fixtures/logs"
@@ -576,6 +576,281 @@ const failureTrace = async (route = "/v1/messages", body: string | null = '{"pro
   return trace
 }
 
+// Where a failure capture goes when it is written.
+const failureDirectory = (trace: { requestId: string }): string =>
+  path.join(paths.appDir, "failures", formatLogDate(new Date()), trace.requestId)
+
+// Makes a held capture go to disk before its request ends, as a shutdown does.
+const writeEarly = async (trace: Awaited<ReturnType<typeof RequestTrace.create>>): Promise<string> => {
+  void flushCaptures()
+  await (trace as unknown as { queue: Promise<void> }).queue
+  assert.equal(trace.captureDirectory, failureDirectory(trace))
+  return trace.captureDirectory
+}
+
+// Counts the calls that create a file or directory, or open one.
+const countDiskCalls = (t: TestContext): () => number => {
+  const mocks = (["mkdir", "open", "lstat"] as const).map((name) => t.mock.method(fs, name))
+  return () => mocks.reduce((sum, mock) => sum + mock.mock.callCount(), 0)
+}
+
+test("failure-only capture leaves the disk alone while a request runs and after it succeeds", async (t) => {
+  setLogLevel("error")
+  t.after(() => setLogLevel("info"))
+  await flushLogs()
+  const diskCalls = countDiskCalls(t)
+  const copied = t.mock.method(Buffer, "from")
+  const trace = await failureTrace()
+  const chunk = new TextEncoder().encode('{"status":"completed"}')
+  const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture", body: "OUTBOUND" }, async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(chunk)
+      controller.close()
+    },
+  })))
+  await response.text()
+  assert.equal(trace.diagnosticSnapshot().capture.state, "pending")
+
+  trace.handlerSettled()
+  await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
+  await trace.finished
+
+  assert.equal(diskCalls(), 0)
+  assert.equal(copied.mock.calls.some((call) => call.arguments[0] as unknown === chunk || call.arguments[0] as unknown === "OUTBOUND"), false)
+  assert.equal(trace.captureDirectory, undefined)
+  assert.equal(trace.diagnosticSnapshot().capture.state, "off")
+})
+
+test("a failure capture written at the end equals one written as the request ran", async () => {
+  const written: Array<{ meta: Record<string, unknown>; files: Record<string, string> }> = []
+  for (const early of [true, false]) {
+    const trace = await failureTrace()
+    if (early) {
+      await writeEarly(trace)
+    }
+
+    const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture", body: "OUTBOUND \u8a3a\u65ad" }, async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"status":'))
+        controller.enqueue(new TextEncoder().encode('"failed"}'))
+        controller.close()
+      },
+    })))
+    await response.text()
+    const meta = await finishTrace(trace, Response.json({ error: "PRIVATE" }, { status: 502 }))
+    const files: Record<string, string> = {}
+    for (const name of (await fs.readdir(trace.captureDirectory!)).sort()) {
+      const file = path.join(trace.captureDirectory!, name)
+      if (process.platform !== "win32") {
+        assert.equal((await fs.stat(file)).mode & 0o777, 0o600)
+      }
+
+      files[name] = name === "meta.json" ? "" : await fs.readFile(file, "utf8")
+    }
+
+    const { requestId: _id, startedAt: _started, ...rest } = meta
+    written.push({ meta: rest, files })
+  }
+
+  assert.deepEqual(written[1], written[0])
+  assert.equal(written[1].meta.captureState, "complete")
+  assert.deepEqual(Object.keys(written[1].files), [
+    "client-request.bin", "client-response.bin", "meta.json", "upstream-1-request.bin", "upstream-1-response.bin",
+  ])
+  assert.equal(written[1].files["upstream-1-response.bin"], '{"status":"failed"}')
+})
+
+test("a long response moves a held capture to disk, and success still deletes it", async () => {
+  const trace = await failureTrace()
+  const part = "x".repeat(700 * 1024)
+  const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture" }, async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`{"status":"completed","output":"${part}`))
+      controller.enqueue(new TextEncoder().encode(`${part}"}`))
+      controller.close()
+    },
+  })))
+  await response.text()
+  await (trace as unknown as { queue: Promise<void> }).queue
+
+  assert.equal(trace.captureDirectory, failureDirectory(trace))
+  assert.equal(JSON.parse(await fs.readFile(path.join(trace.captureDirectory, "meta.json"), "utf8")).captureState, "pending")
+  assert.equal((await fs.stat(path.join(trace.captureDirectory, "upstream-1-response.bin"))).size, trace.manifest.exchanges[0].response!.bytes)
+
+  await settle(trace, Response.json({ stop_reason: "end_turn" }))
+  await assert.rejects(fs.stat(failureDirectory(trace)), { code: "ENOENT" })
+})
+
+test("what a request held before its first write does not count as falling behind the disk", async () => {
+  // Together more than the 8 MiB that may wait behind a write, each less.
+  const body = "x".repeat(5 * 1024 * 1024)
+  const trace = await failureTrace("/v1/messages", body)
+  let part = 0
+  const response = await trace.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture", body }, async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (part++ < 40) {
+        controller.enqueue(new TextEncoder().encode(`: ${"x".repeat(16 * 1024)}\n\n`))
+      } else {
+        controller.enqueue(new TextEncoder().encode('data: {"status":"completed"}\n\n'))
+        controller.close()
+      }
+    },
+  }), { headers: { "content-type": "text/event-stream" } }))
+  await response.text()
+  await settle(trace, Response.json({ stop_reason: "end_turn" }))
+
+  assert.equal(trace.manifest.captureError, undefined)
+  await assert.rejects(fs.stat(failureDirectory(trace)), { code: "ENOENT" })
+})
+
+test("a long response of small chunks reaches the disk in order, in few writes", async (t) => {
+  const trace = await failureTrace()
+  const lines = Array.from({ length: 6000 }, (_, index) => `data: {"type":"response.output_text.delta","delta":"${index}"}\n\n`)
+  lines.push('data: {"type":"response.failed"}\n\n')
+  let index = 0
+  const lstat = t.mock.method(fs, "lstat")
+  const meta = await finishTrace(trace, new Response(new ReadableStream({
+    pull(controller) {
+      const line = lines[index++]
+      if (line === undefined) {
+        controller.close()
+      } else {
+        controller.enqueue(new TextEncoder().encode(line))
+      }
+    },
+  }), { headers: { "content-type": "text/event-stream" } }))
+
+  assert.equal(meta.captureState, "complete")
+  assert.equal(meta.response.chunks.length, lines.length)
+  assert.equal(await fs.readFile(path.join(trace.captureDirectory!, "client-response.bin"), "utf8"), lines.join(""))
+  assert.ok(lstat.mock.callCount() < 100, `${lstat.mock.callCount()} checks`)
+})
+
+test("held captures share one memory limit, which ended requests give back", async () => {
+  // Eight requests of 4 MiB pass the shared limit when they overlap, and never when they do not.
+  const body = "x".repeat(4 * 1024 * 1024)
+  const succeed = (trace: Awaited<ReturnType<typeof RequestTrace.create>>) =>
+    settle(trace, Response.json({ stop_reason: "end_turn" }))
+  for (let request = 0; request < 8; request++) {
+    const trace = await failureTrace("/v1/messages", body)
+    await succeed(trace)
+    assert.equal(trace.captureDirectory, undefined)
+  }
+
+  const traces: Array<Awaited<ReturnType<typeof RequestTrace.create>>> = []
+  for (let request = 0; request < 8; request++) {
+    traces.push(await failureTrace("/v1/messages", body))
+  }
+
+  await Promise.all(traces.map((trace) => (trace as unknown as { queue: Promise<void> }).queue))
+  const onDisk = traces.map((trace) => trace.captureDirectory !== undefined)
+  await Promise.all(traces.map(succeed))
+  assert.equal(onDisk[0], false)
+  assert.ok(onDisk.includes(true))
+  for (const trace of traces) {
+    await assert.rejects(fs.stat(failureDirectory(trace)), { code: "ENOENT" })
+  }
+})
+
+test("a capture's pending manifest is on the disk before its first body file exists", async (t) => {
+  const trace = await failureTrace()
+  const directory = failureDirectory(trace)
+  const steps: string[] = []
+  const open = fs.open
+  t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args)
+    const name = path.relative(directory, String(args[0]))
+    if (name.endsWith(".bin")) {
+      steps.push(`open ${name}`)
+    } else if (name === "" || name === "meta.json") {
+      const sync = handle.sync.bind(handle)
+      t.mock.method(handle, "sync", async () => {
+        await sync()
+        steps.push(`sync ${name || "directory"}`)
+      })
+    }
+
+    return handle
+  })
+  await writeEarly(trace)
+  await settle(trace, Response.json({ stop_reason: "end_turn" }))
+
+  // Windows cannot open a directory to sync it.
+  const synced = process.platform === "win32" ? ["sync meta.json"] : ["sync meta.json", "sync directory"]
+  assert.deepEqual(steps, [...synced, "open client-request.bin"])
+})
+
+test("bytes of a write that has not ended still count toward the shared limit, but not as waiting", async (t) => {
+  const body = "x".repeat(6 * 1024 * 1024)
+  const slow = await failureTrace("/v1/messages", body)
+  const send = () => slow.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture", body }, async () => Response.json({ status: "completed" }))
+  await (await send()).text()
+
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const open = fs.open
+  t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+    if (String(args[0]) === path.join(failureDirectory(slow), "client-request.bin")) {
+      await blocked
+    }
+
+    return open(...args)
+  })
+  void flushCaptures()
+
+  // 12 MiB are in that write, so 6 MiB more pass the limit of 16 MiB.
+  const other = await failureTrace("/v1/messages", body)
+  const deadline = Date.now() + 2000
+  while (other.captureDirectory === undefined && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+
+  const otherOnDisk = other.captureDirectory !== undefined
+  await (await send()).text()
+  const slowError = slow.manifest.captureError
+  release()
+  await Promise.all([slow, other].map((trace) => settle(trace, Response.json({ stop_reason: "end_turn" }))))
+  assert.equal(otherOnDisk, true)
+  assert.equal(slowError, undefined)
+
+  // Every byte was given back once: the next request may hold 12 MiB again, and a third 6 MiB not.
+  const next = [await failureTrace("/v1/messages", body), await failureTrace("/v1/messages", body), await failureTrace("/v1/messages", body)]
+  await Promise.all(next.map((trace) => (trace as unknown as { queue: Promise<void> }).queue))
+  const onDisk = next.map((trace) => trace.captureDirectory !== undefined)
+  await Promise.all(next.map((trace) => settle(trace, Response.json({ stop_reason: "end_turn" }))))
+  assert.deepEqual(onDisk, [false, false, true])
+})
+
+test("a shutdown writes a held capture of an unfinished request as pending", async () => {
+  const trace = await failureTrace()
+  const directory = await writeEarly(trace)
+  const meta = JSON.parse(await fs.readFile(path.join(directory, "meta.json"), "utf8"))
+  assert.equal(meta.captureState, "pending")
+  assert.equal(await fs.readFile(path.join(directory, "client-request.bin"), "utf8"), '{"prompt":"PRIVATE_BODY"}')
+
+  trace.controller.abort()
+  trace.handlerSettled()
+  await flushCaptures()
+  assert.equal(JSON.parse(await fs.readFile(path.join(directory, "meta.json"), "utf8")).captureState, "incomplete")
+})
+
+test("a held capture whose body cannot be written is not called complete", async (t) => {
+  const trace = await failureTrace()
+  const open = fs.open
+  t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+    if (String(args[0]).endsWith("client-request.bin")) {
+      throw Object.assign(new Error("fixture full disk"), { code: "ENOSPC" })
+    }
+
+    return open(...args)
+  })
+  const meta = await finishTrace(trace, Response.json({}, { status: 500 }))
+  assert.equal(meta.captureState, "incomplete")
+  assert.equal(meta.captureError, "capture_write_failed")
+})
+
 for (const [name, payload, retained, route] of [
   ["normal stop", { stop_reason: "end_turn" }, false],
   ["token stop", { stop_reason: "max_tokens" }, false],
@@ -593,15 +868,15 @@ for (const [name, payload, retained, route] of [
   ["unknown terminal", { stop_reason: "unknown" }, true],
   ["large JSON", { stop_reason: "end_turn", content: "x".repeat(2 * 1024 * 1024) }, true],
 ] as const) {
-  test(`failure-only capture ${retained ? "retains" : "deletes"} ${name}`, async () => {
+  test(`failure-only capture ${retained ? "retains" : "drops"} ${name}`, async () => {
     const trace = await failureTrace(route)
-    const directory = trace.captureDirectory!
+    const directory = failureDirectory(trace)
     trace.handlerSettled()
     const body = JSON.stringify(payload)
     assert.equal(await trace.captureResponse(Response.json(payload)).text(), body)
     await trace.finished
     if (retained) {
-      assert.equal(path.basename(path.dirname(path.dirname(directory))), "failures")
+      assert.equal(trace.captureDirectory, directory)
       const meta = JSON.parse(await fs.readFile(path.join(directory, "meta.json"), "utf8"))
       assert.equal(meta.captureState, "complete")
       assert.equal(await fs.readFile(path.join(directory, "client-response.bin"), "utf8"), body)
@@ -678,9 +953,9 @@ for (const [name, attempts, retained] of [
   ["a transport failure followed by success on another path", [["/responses", "fetch"], ["/chat/completions", 200]], true],
   ["a transport failure with no retry", [["/responses", "fetch"]], true],
 ] as const) {
-  test(`failure-only capture ${retained ? "keeps" : "deletes"} ${name}`, async () => {
+  test(`failure-only capture ${retained ? "keeps" : "drops"} ${name}`, async () => {
     const trace = await failureTrace()
-    const directory = trace.captureDirectory!
+    const directory = failureDirectory(trace)
     await withRequestTrace(trace, async () => {
       for (const [route, outcome] of attempts) {
         const pending = recordedFetch({ method: "POST", path: route, headers: {}, upstreamRequestId: "fixture" }, async () => {
@@ -702,7 +977,7 @@ for (const [name, attempts, retained] of [
     await trace.captureResponse(Response.json({ stop_reason: "end_turn" })).text()
     await trace.finished
     if (retained) {
-      assert.equal(path.basename(path.dirname(path.dirname(directory))), "failures")
+      assert.equal(trace.captureDirectory, directory)
       await fs.stat(path.join(directory, "meta.json"))
     } else {
       await assert.rejects(fs.stat(directory), { code: "ENOENT" })
@@ -748,7 +1023,7 @@ for (const change of ["unexpected", "replaced", "symlink", "directory"] as const
 
       await trace.finished
     })
-    const directory = trace.captureDirectory!
+    const directory = await writeEarly(trace)
     const metaFile = path.join(directory, "meta.json")
     const saved = `${directory}-saved`
     let protectedFile = path.join(directory, "notes.txt")
@@ -783,7 +1058,7 @@ for (const change of ["unexpected", "replaced", "symlink", "directory"] as const
 
 test("failure-only finalization stays active until safe deletion finishes", async (t) => {
   const trace = await failureTrace()
-  const directory = trace.captureDirectory!
+  const directory = await writeEarly(trace)
   let release!: () => void
   let entered!: () => void
   const blocked = new Promise<void>((resolve) => {
@@ -925,7 +1200,7 @@ test("failed capture initialization leaves the owned upstream deadline available
     return mkdir(...args)
   })
   const trace = await RequestTrace.create(
-    "50000000-0000-4000-8000-000000000004", new Request("http://localhost/v1/messages"), config, {}, "failures",
+    "50000000-0000-4000-8000-000000000004", new Request("http://localhost/v1/messages"), config, {}, true,
   )
   try {
     assert.equal(trace.manifest.captureError, "capture_initialization_failed")
@@ -952,7 +1227,7 @@ test("client cancellation during capture setup disposes the owned deadline", asy
     return mkdir(...args)
   })
   const trace = await RequestTrace.create(
-    "50000000-0000-4000-8000-000000000005", new Request("http://localhost/v1/messages", { signal: controller.signal }), config, {}, "failures",
+    "50000000-0000-4000-8000-000000000005", new Request("http://localhost/v1/messages", { signal: controller.signal }), config, {}, true,
   )
   try {
     assert.equal(trace.signal.aborted, true)
@@ -976,7 +1251,7 @@ test("capture initialization preserves caller-owned deadline expiration", async 
     return mkdir(...args)
   })
   const trace = await RequestTrace.create(
-    "50000000-0000-4000-8000-000000000003", new Request("http://localhost/v1/messages"), config, {}, "failures", deadline.signal,
+    "50000000-0000-4000-8000-000000000003", new Request("http://localhost/v1/messages"), config, {}, true, deadline.signal,
   )
   try {
     assert.equal(trace.upstreamDeadline, deadline.signal)
@@ -991,7 +1266,7 @@ test("capture initialization preserves caller-owned deadline expiration", async 
 
 test("an interrupted success deletion never publishes a complete partial recording", async (t) => {
   const trace = await failureTrace()
-  const directory = trace.captureDirectory!
+  const directory = await writeEarly(trace)
   const unlink = fs.unlink
   let removed = 0
   t.mock.method(fs, "unlink", async (file: PathLike) => {
@@ -1307,7 +1582,7 @@ test("a refused Responses pass reports no counts, because that protocol is not c
 
 test("a capture records whether Copilot can have received a request whose connection failed", async () => {
   const trace = await failureTrace()
-  const directory = trace.captureDirectory!
+  const directory = failureDirectory(trace)
   const failures = [
     new TypeError("fetch failed", { cause: Object.assign(new Error("connect 10.0.0.1"), { code: "ECONNREFUSED", syscall: "connect" }) }),
     new TypeError("fetch failed", { cause: Object.assign(new Error("read"), { code: "ECONNRESET", syscall: "read" }) }),

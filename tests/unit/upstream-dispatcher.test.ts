@@ -5,8 +5,6 @@ import path from "node:path"
 import test from "node:test"
 import { inspect } from "node:util"
 
-import { Agent, EnvHttpProxyAgent, ProxyAgent } from "undici"
-
 import {
   closedPort,
   redirectGitHubTo,
@@ -14,6 +12,7 @@ import {
   replyJson,
   startEchoingProxy,
   startFakeGitHub,
+  startRecordingProxy,
   withProxyEnvironment,
 } from "../fixtures/network"
 
@@ -42,43 +41,80 @@ test.after(async () => {
 
 // Why: until a command has read its config, every upstream call connects directly, whatever
 // proxy variables are set.
-test("upstream calls connect directly until a command configures the dispatcher", () => {
-  assert.equal(getUpstreamDispatcher().constructor, Agent)
+test("upstream calls connect directly until a command configures the dispatcher", async (t) => {
+  const proxy = await startRecordingProxy()
+  const github = await startFakeGitHub((_url, _request, response) => replyJson(response, {}))
+  t.after(async () => {
+    await proxy.close()
+    await github.close()
+  })
+
+  await withProxyEnvironment({ HTTP_PROXY: proxy.url }, async () => {
+    await (await getUpstreamDispatcher().fetch(`${github.origin}/api.github.com/user`)).text()
+  })
+
+  assert.deepEqual(proxy.records, [])
+  assert.equal(github.requests.length, 1)
 })
 
-// Why: each form of the key must build the dispatcher it names: direct, the proxy variables, or
-// one proxy URL.
-test("each upstreamProxy value builds its dispatcher kind", async () => {
-  const dispatchers = await withProxyEnvironment({}, () => [
-    buildUpstreamDispatcher(undefined),
-    buildUpstreamDispatcher("env"),
-    buildUpstreamDispatcher("http://proxy.example:3128"),
-    buildUpstreamDispatcher("https://proxy.example:3128"),
-    buildUpstreamDispatcher("http://user:p%40ss@proxy.example:3128"),
-  ])
+// Why: NO_PROXY keeps an internal host off the proxy. A host missed here would send its traffic to a
+// proxy that may not reach it, and a host matched by mistake would bypass a proxy that must see it.
+test("NO_PROXY exempts a host, its subdomains and one port, and nothing else", async (t) => {
+  const proxy = await startRecordingProxy({ refuseAll: true })
+  const restoreConnections = refuseExternalConnections()
+  t.after(async () => {
+    restoreConnections()
+    await proxy.close()
+  })
 
-  assert.deepEqual(
-    dispatchers.map((dispatcher) => dispatcher.constructor),
-    [Agent, EnvHttpProxyAgent, ProxyAgent, ProxyAgent, ProxyAgent],
-  )
+  const cases: Array<{ noProxy: string; url: string; proxied: boolean }> = [
+    { noProxy: "", url: "https://copilot.test/", proxied: true },
+    { noProxy: "*", url: "https://copilot.test/", proxied: false },
+    { noProxy: "copilot.test", url: "https://copilot.test/", proxied: false },
+    { noProxy: "Copilot.Test", url: "https://api.copilot.test/", proxied: false },
+    { noProxy: ".copilot.test", url: "https://copilot.test/", proxied: false },
+    { noProxy: "*.copilot.test", url: "https://api.copilot.test/", proxied: false },
+    { noProxy: "other.test copilot.test", url: "https://copilot.test/", proxied: false },
+    { noProxy: "other.test,copilot.test:443", url: "https://copilot.test/", proxied: false },
+    { noProxy: "copilot.test:8443", url: "https://copilot.test/", proxied: true },
+    { noProxy: "pilot.test", url: "https://copilot.test/", proxied: true },
+    { noProxy: "[::1]", url: "https://[::1]:1/", proxied: false },
+  ]
 
-  await Promise.all(dispatchers.map((dispatcher) => dispatcher.close()))
+  for (const { noProxy, url, proxied } of cases) {
+    const before = proxy.records.length
+    await withProxyEnvironment({ HTTPS_PROXY: proxy.url, NO_PROXY: noProxy }, () =>
+      assert.rejects(buildUpstreamDispatcher("env").fetch(url), { message: "fetch failed" }))
+    assert.equal(proxy.records.length - before, proxied ? 1 : 0, `NO_PROXY=${noProxy} ${url}`)
+  }
+})
+
+// Why: a proxy set for http alone has always served https upstreams too, and Copilot is one.
+test("HTTP_PROXY serves an https upstream when HTTPS_PROXY is not set", async (t) => {
+  const proxy = await startRecordingProxy({ refuseAll: true })
+  t.after(() => proxy.close())
+
+  await withProxyEnvironment({ HTTP_PROXY: proxy.url }, () =>
+    assert.rejects(buildUpstreamDispatcher("env").fetch("https://copilot.test/")))
+
+  assert.deepEqual(proxy.records.map(({ method, target }) => [method, target]), [["CONNECT", "copilot.test:443"]])
 })
 
 // Why: with upstreamProxy: env the proxy URL comes from the environment and can carry a password.
-// undici's own error repeats the value, and this error reaches the terminal and the log.
+// This error reaches the terminal and the log.
 test("a malformed proxy variable is reported by rule, never by value", async () => {
-  await withProxyEnvironment({ HTTPS_PROXY: "http://user:SECRET_SENTINEL@[bad" }, () => {
-    assert.throws(
+  for (const value of ["http://user:SECRET_SENTINEL@[bad", "http://user:SECRET_SENTINEL%ZZ@proxy.example", "socks5://user:SECRET_SENTINEL@proxy.example"]) {
+    // Windows has one variable for both spellings and may report either.
+    await withProxyEnvironment({ HTTP_PROXY: "http://proxy.example", HTTPS_PROXY: value }, () => assert.throws(
       () => buildUpstreamDispatcher("env"),
       (error: unknown) => {
         assert.ok(error instanceof Error)
-        assert.match(error.message, /Invalid HTTPS_PROXY or HTTP_PROXY/)
+        assert.match(error.message, /^Invalid https_proxy: .*only http:\/\/ and https:\/\/ proxies work/i)
         assert.doesNotMatch(inspect(error), /SECRET_SENTINEL/)
         return true
       },
-    )
-  })
+    ))
+  }
 })
 
 // Every upstreamProxy hint this process has written to its log files.
@@ -182,7 +218,7 @@ test("GitHub sign-in uses the shared upstream dispatcher", async (t) => {
     "GET https://api.github.com/user",
   ])
   for (const call of redirect.calls) {
-    assert.equal(call.dispatcher, getUpstreamDispatcher())
+    assert.equal(call.client, getUpstreamDispatcher())
   }
 
   assert.deepEqual(github.requests, sent)
@@ -251,8 +287,8 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<unknown> => {
   throw new Error("Expected a rejection")
 }
 
-// Why: a proxy that answers CONNECT with a reply undici cannot parse leaves the unparsed rest
-// in the error, and a reply that echoes Proxy-Authorization would carry the password, raw and in
+// Why: a proxy that answers CONNECT with a reply that does not parse leaves the raw reply in the
+// error, and a reply that echoes Proxy-Authorization would carry the password, raw and in
 // Basic form, into every log line that prints the error. Both proxy modes.
 test("a malformed CONNECT reply that echoes the proxy password leaves none of it in the error", async (t) => {
   const proxy = await startEchoingProxy()
@@ -276,9 +312,9 @@ test("a malformed CONNECT reply that echoes the proxy password leaves none of it
     })
 
     assert.ok(error instanceof TypeError, `${label}: ${String(error)}`)
-    const cause = error.cause as Error
-    assert.equal(cause.name, "HTTPParserError", label)
-    assert.ok(!Object.hasOwn(cause, "data"), `${label}: the unparsed reply was kept`)
+    const cause = error.cause as NodeJS.ErrnoException
+    assert.equal(cause.code, "HPE_INVALID_HEADER_TOKEN", label)
+    assert.ok(!Object.hasOwn(cause, "rawPacket"), `${label}: the raw reply was kept`)
     const text = inspect(error, { depth: 8 })
     assert.ok(!text.includes("echo-secret"), `${label}: ${text}`)
     assert.ok(!text.includes(basic), `${label}: ${text}`)
@@ -293,7 +329,7 @@ test("a malformed CONNECT reply that echoes the proxy password leaves none of it
 test("a transport error keeps its type, code and cause but loses every form of the proxy credentials", async (t) => {
   const failure = Object.assign(new Error("proxy said ab:cd, Basic YWI6Y2Q=, user ab, password cd"), {
     code: "ECONNRESET",
-    data: "raw reply ab:cd",
+    rawPacket: Buffer.from("raw reply ab:cd"),
   })
   const redirect = redirectGitHubTo(`http://127.0.0.1:${await closedPort()}`, () => failure)
   t.after(() => {
@@ -308,7 +344,7 @@ test("a transport error keeps its type, code and cause but loses every form of t
   assert.equal(error.message, "fetch failed")
   assert.equal(error.cause, failure)
   assert.equal(failure.code, "ECONNRESET")
-  assert.ok(!Object.hasOwn(failure, "data"), "the raw reply was kept")
+  assert.ok(!Object.hasOwn(failure, "rawPacket"), "the raw reply was kept")
   assert.equal(failure.message, "proxy said [redacted], Basic [redacted], user [redacted], password [redacted]")
   assert.doesNotMatch(String(failure.stack).split("\n")[0], /ab|cd|YWI6Y2Q=/)
 })

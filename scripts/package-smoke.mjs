@@ -108,12 +108,18 @@ try {
     // packages[""] is the root project; every other key is an installed path.
     assert.deepEqual(manifest.dependencies, lock.packages[""].dependencies)
 
-    // dist/ holds the gpt-tokenizer encodings the relay loads. An install must not download that
-    // package too, and its MIT license must travel with the copied code.
+    // tokens/ holds the tables made from gpt-tokenizer's data. An install must not download that
+    // package too, and its MIT license must travel with the data.
     assert.equal(manifest.dependencies["gpt-tokenizer"], undefined)
     assert.equal(
-      await fs.readFile(path.join(installed, "dist", "gpt-tokenizer-LICENSE"), "utf8"),
+      await fs.readFile(path.join(installed, "tokens", "LICENSE"), "utf8"),
       await fs.readFile(path.join(root, "node_modules", "gpt-tokenizer", "LICENSE"), "utf8"),
+    )
+
+    // citty is built into dist/, so its MIT license must travel with it.
+    assert.equal(
+      await fs.readFile(path.join(installed, "dist", "citty.LICENSE"), "utf8"),
+      await fs.readFile(path.join(root, "node_modules", "citty", "LICENSE"), "utf8"),
     )
 
     for (const [location, dependency] of Object.entries(lock.packages)) {
@@ -207,19 +213,19 @@ try {
       import fs from "node:fs/promises";
       import net from "node:net";
       import { syncBuiltinESMExports } from "node:module";
-      import { Agent } from "undici";
-      // The relay sends Copilot and GitHub calls through its own undici dispatcher, not the
+      import http from "node:http";
+      import https from "node:https";
+      // The relay sends Copilot and GitHub calls through node:http and node:https, not the
       // global fetch. Its GitHub user lookup goes to the mock upstream; any other
       // request off this machine is left to the socket guard below, which blocks it.
-      const dispatch = Agent.prototype.dispatch;
-      Agent.prototype.dispatch = function (options, handler) {
-        const github = new URL(String(options.origin)).origin === "https://api.github.com";
-        if (github && options.method === "GET" && options.path === "/user") {
-          options = { ...options, origin: "http://127.0.0.1:" + process.env.SMOKE_UPSTREAM_PORT, path: "/github/user" };
+      const request = https.request;
+      https.request = (url, options, ...rest) => {
+        if (String(url) === "https://api.github.com/user" && options.method === "GET") {
+          return http.request("http://127.0.0.1:" + process.env.SMOKE_UPSTREAM_PORT + "/github/user", { headers: options.headers }, ...rest);
         }
-        return dispatch.call(this, options, handler);
+        return request(url, options, ...rest);
       };
-      // Guard the socket layer too: the relay uses its own undici dispatcher.
+      // Guard the socket layer too: the relay never calls the global fetch.
       const connect = net.Socket.prototype.connect;
       net.Socket.prototype.connect = function (...args) {
         const options = Array.isArray(args[0]) ? args[0][0] : args[0];
@@ -348,7 +354,7 @@ try {
         response.end(JSON.stringify({
           // The live catalog's endpoint shapes: the default GPT model on Responses only, Opus on native
           // Messages and Chat Completions, so the packed relay picks each route from the catalog.
-          // Different tokenizers make the packed relay load two of its bundled encoding files.
+          // Different tokenizers make the packed relay load two of its token tables.
           data: [
             { id: "gpt-6.2-astra", tokenizer: "o200k_base", endpoints: ["/responses", "ws:/responses"] },
             { id: "claude-opus-5.5", tokenizer: "cl100k_base", endpoints: ["/v1/messages", "/chat/completions"] },
@@ -533,28 +539,21 @@ try {
       "/responses gpt-6.2-astra", // Exact selected GPT ID.
       "/v1/messages claude-opus-5.5", // Exact selected ID.
     ])
-    // The guard answers the GitHub user lookup only at the undici dispatcher, so this request
-    // shows that the packed relay sends GitHub calls through it.
+    // The guard answers the GitHub user lookup only at https.request, so this request shows that the
+    // packed relay sends GitHub calls through it.
     assert.ok(requests.includes("GET /github/user"))
 
-    // start loads the configured models' tokenizers before its server listens. The guard writes
-    // SMOKE_LISTENING to stdout when the server listens, after every line logged before that;
-    // logLevel: info in the config above makes the startup lines print. The GitHub user line
-    // comes after the server listens.
+    // logLevel: info in the config above makes the startup lines print. The GitHub user line comes
+    // after the server listens.
     const settle = Date.now() + 5000
     while (
-      !(output.includes("SMOKE_LISTENING") && output.includes("GitHub user:"))
+      !output.includes("GitHub user:")
       && Date.now() < settle
     ) {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
 
     const startup = stripVTControlCharacters(output)
-    const loaded = startup.indexOf("Tokenizers loaded: o200k_base, cl100k_base")
-    assert.ok(
-      loaded !== -1 && loaded < startup.indexOf("SMOKE_LISTENING"),
-      `tokenizers must load before the server listens:\n${startup}`,
-    )
     assert.match(startup, /GitHub user: offline-smoke/)
 
     assert.deepEqual(await clientSnapshot(), beforeStart, "start must leave all six client profiles untouched")

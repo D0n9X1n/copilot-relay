@@ -60,7 +60,7 @@ const addEvidence = (evidence: Evidence, message: string): void => {
     evidence.clientLeft = body === "cancelled"
     // terminal=unknown alone is no failure: a complete reply too large for the observer logs it too.
     evidence.broken ||= body === "error" || /\b(?:response_status=(?:failed|cancelled)|error=)/.test(fields)
-    // A Codex stream has no entry of its own for its error; undici's is a TypeError.
+    // A Codex stream has no entry of its own for its error; the HTTP client's is a TypeError.
     evidence.error ??= body === "error" && fields.includes("error=TypeError") ? "TypeError: terminated" : undefined
   }
 }

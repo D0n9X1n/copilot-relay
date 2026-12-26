@@ -286,8 +286,9 @@ do not allow sharing a login. Sharing your relay may break them and get your acc
   work.
 - For a login, write both parts: `http://user:password@proxy.example:3128`. Percent-encode special
   characters, such as `%40` for `@` and `%23` for `#`.
-- With `env`, a bad variable stops the start with an error that names the variables, not their
-  values. A user name without a password is accepted there, and no login is sent.
+- With `env`, only `http://` and `https://` proxies work too. Any other value, such as
+  `HTTPS_PROXY=socks5://…`, stops the start with an error that names the variable, not its value.
+- With `env`, a user name without a password is accepted, and no login is sent.
 - `status` and the start log show only the proxy's origin. The log replaces `user:password` with
   `[redacted]`, but not a user name or password alone, nor a pair shorter than 8 characters.
 
@@ -311,7 +312,7 @@ copilot base url: https://gateway.example (path/query/fragment hidden)
 `youngGenerationMiB` limits the memory V8 keeps for new objects, in MiB for each of its two halves.
 Node alone may take up to 64. With `4`, twelve 4 MB requests peaked at about 275 MB instead of 317
 MB and settled at 230 MB instead of 317 MB, for a few more milliseconds per request. An idle relay
-uses about 144 MB either way.
+uses about 70 MB either way.
 
 `start` and `restart` apply it by starting the process again once, with the same pid and with
 `--max-semi-space-size` in `NODE_OPTIONS`. The log says what is in use:

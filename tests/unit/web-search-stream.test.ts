@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import {
-  accumulateChunks,
-  resolveWebSearchStreamDecision,
-} from "../../src/claude/web-search-stream"
+import { setImmediate as nextTurn } from "node:timers/promises"
+import v8 from "node:v8"
+import vm from "node:vm"
+
+import { resolveWebSearchStreamDecision } from "../../src/claude/web-search-stream"
 import { createClaudeToolNameMapper } from "../../src/claude/tool-names"
+import { ChatReply } from "../../src/copilot/stream"
 import type { ChatCompletionChunk } from "../../src/copilot/types"
 
 const mapper = createClaudeToolNameMapper([
@@ -134,7 +136,8 @@ test("reports that content was streamed before a late web search", async () => {
 // Why: the bridge path takes a non-streaming response, so a search turn has to
 // be rebuilt from its chunks with tool call arguments reassembled in order.
 test("reassembles split tool call arguments when accumulating", () => {
-  const response = accumulateChunks([
+  const reply = new ChatReply()
+  for (const chunk of [
     textChunk("thinking") as unknown as ChatCompletionChunk,
     {
       id: "chunk",
@@ -175,7 +178,11 @@ test("reassembles split tool call arguments when accumulating", () => {
         },
       ],
     } as unknown as ChatCompletionChunk,
-  ])
+  ]) {
+    reply.add(chunk)
+  }
+
+  const response = reply.response()
 
   const toolCall = response.choices[0]?.message.tool_calls?.[0]
 
@@ -207,4 +214,36 @@ test("a client tool that shares a search name streams through instead of being t
 
   assert.equal(clientCall.decision.kind, "streamed")
   assert.equal(searchCall.decision.kind, "webSearch")
+})
+
+// Why: Claude Code offers WebSearch on every turn, so every long answer passes through here. Its chunks
+// are already on the wire; only the text a later search needs may stay in memory.
+test("lets go of each chunk once it was streamed", async () => {
+  v8.setFlagsFromString("--expose-gc")
+  const collectGarbage = vm.runInNewContext("gc") as () => void
+  const streamed: Array<WeakRef<ChatCompletionChunk>> = []
+  let held: number | undefined
+  const chunks = (async function* () {
+    for (let index = 0; index < 50; index++) {
+      yield { data: JSON.stringify(textChunk(`word ${index} `)) }
+    }
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await nextTurn()
+      collectGarbage()
+    }
+
+    held = streamed.filter((chunk) => chunk.deref() !== undefined).length
+    yield { data: JSON.stringify(toolChunk("WebSearch")) }
+  })()
+
+  const { decision, streamedText } = await resolveWebSearchStreamDecision(chunks, mapper, isWebSearchToolName, async (chunk) => {
+    streamed.push(new WeakRef(chunk))
+  })
+
+  assert.equal(streamed.length, 50)
+  // The last ones can still be on the stack of a loop that waits for the next chunk.
+  assert.ok(held !== undefined && held <= 3, `${held} chunks are still held`)
+  assert.equal(decision.kind === "webSearch" && decision.response.choices[0]?.message.content, streamedText)
+  assert.match(streamedText, /^word 0 .*word 49 $/)
 })

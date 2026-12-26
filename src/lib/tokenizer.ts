@@ -1,4 +1,5 @@
 // Token estimator for Claude Code's /v1/messages/count_tokens endpoint.
+import { isEncoding, loadTokenCounter, type Encoding, type TokenCounter } from "~/lib/bpe"
 import type {
   ChatCompletionsPayload,
   ContentPart,
@@ -14,34 +15,18 @@ export interface TokenizerModel {
   id: string
 }
 
-const encodingMap = {
-  o200k_base: () => import("gpt-tokenizer/encoding/o200k_base"),
-  cl100k_base: () => import("gpt-tokenizer/encoding/cl100k_base"),
-  p50k_base: () => import("gpt-tokenizer/encoding/p50k_base"),
-  p50k_edit: () => import("gpt-tokenizer/encoding/p50k_edit"),
-  r50k_base: () => import("gpt-tokenizer/encoding/r50k_base"),
-} as const
-
-type SupportedEncoding = keyof typeof encodingMap
-
-export const isSupportedTokenizer = (encoding: string): encoding is SupportedEncoding =>
-  Object.hasOwn(encodingMap, encoding)
-
-interface Encoder {
-  encode: (text: string) => Array<number>
-}
-
-const encodingCache = new Map<string, Encoder>()
+// A loaded encoding stays for the life of the process. Nothing is loaded before the first count.
+const counters = new Map<Encoding, Promise<TokenCounter>>()
 
 const calculateToolCallsTokens = (
   toolCalls: Array<ToolCall>,
-  encoder: Encoder,
+  countTokens: TokenCounter,
   constants: ReturnType<typeof getModelConstants>,
 ): number => {
   let tokens = 0
   for (const toolCall of toolCalls) {
     tokens += constants.funcInit
-    tokens += encoder.encode(JSON.stringify(toolCall)).length
+    tokens += countTokens(JSON.stringify(toolCall))
   }
 
   tokens += constants.funcEnd
@@ -50,7 +35,7 @@ const calculateToolCallsTokens = (
 
 const calculateContentPartsTokens = (
   contentParts: Array<ContentPart>,
-  encoder: Encoder,
+  countTokens: TokenCounter,
 ): number => {
   let tokens = 0
   for (const part of contentParts) {
@@ -59,7 +44,7 @@ const calculateContentPartsTokens = (
       // Never tokenize, fetch, or decode image data or URLs.
       tokens += 4096
     } else if (part.text) {
-      tokens += encoder.encode(part.text).length
+      tokens += countTokens(part.text)
     }
   }
 
@@ -68,7 +53,7 @@ const calculateContentPartsTokens = (
 
 const calculateMessageTokens = (
   message: Message,
-  encoder: Encoder,
+  countTokens: TokenCounter,
   constants: ReturnType<typeof getModelConstants>,
 ): number => {
   // Mirrors OpenAI chat formatting heuristics closely enough for UI budgeting;
@@ -79,7 +64,7 @@ const calculateMessageTokens = (
 
   for (const [key, value] of Object.entries(message)) {
     if (typeof value === "string") {
-      tokens += encoder.encode(value).length
+      tokens += countTokens(value)
     }
 
     if (key === "name") {
@@ -89,7 +74,7 @@ const calculateMessageTokens = (
     if (key === "tool_calls") {
       tokens += calculateToolCallsTokens(
         value as Array<ToolCall>,
-        encoder,
+        countTokens,
         constants,
       )
     }
@@ -97,7 +82,7 @@ const calculateMessageTokens = (
     if (key === "content" && Array.isArray(value)) {
       tokens += calculateContentPartsTokens(
         value as Array<ContentPart>,
-        encoder,
+        countTokens,
       )
     }
   }
@@ -107,7 +92,7 @@ const calculateMessageTokens = (
 
 const calculateTokens = (
   messages: Array<Message>,
-  encoder: Encoder,
+  countTokens: TokenCounter,
   constants: ReturnType<typeof getModelConstants>,
 ): number => {
   if (messages.length === 0) {
@@ -116,7 +101,7 @@ const calculateTokens = (
 
   let numTokens = 0
   for (const message of messages) {
-    numTokens += calculateMessageTokens(message, encoder, constants)
+    numTokens += calculateMessageTokens(message, countTokens, constants)
   }
 
   // Every reply is primed with <|start|>assistant<|message|>, which the chat format counts as 3.
@@ -124,42 +109,19 @@ const calculateTokens = (
   return numTokens
 }
 
-// Text that spells a special token, such as <|endoftext|>, is ordinary text in a message. The
-// encoder throws on it unless told so.
-const asPlainText = { disallowedSpecial: new Set<string>() }
-
-const getEncodeChatFunction = async (encoding: string): Promise<Encoder> => {
-  const cached = encodingCache.get(encoding)
-  if (cached) {
-    return cached
+// count_tokens is advisory, so an unknown tokenizer falls back to o200k_base instead of failing.
+const getTokenCounter = (tokenizer: string): Promise<TokenCounter> => {
+  const encoding = isEncoding(tokenizer) ? tokenizer : "o200k_base"
+  let counter = counters.get(encoding)
+  if (counter === undefined) {
+    counter = loadTokenCounter(encoding)
+    counters.set(encoding, counter)
+    // A table that could not be read is tried again by the next count.
+    counter.catch(() => counters.delete(encoding))
   }
 
-  // count_tokens is advisory, so an unknown tokenizer falls back to o200k_base instead of failing.
-  const { encode } = await encodingMap[isSupportedTokenizer(encoding) ? encoding : "o200k_base"]()
-  const encoder: Encoder = { encode: (text) => encode(text, asPlainText) }
-  encodingCache.set(encoding, encoder)
-  return encoder
+  return counter
 }
-
-// The first count with an encoding loads its module and builds the encoder. Startup loads
-// o200k_base, the fallback, and each supported tokenizer the configured models report, so no
-// count_tokens request waits for that.
-export const preloadTokenizers = async (reported: Iterable<string | undefined>): Promise<void> => {
-  const encodings = new Set<string>(["o200k_base"])
-  for (const tokenizer of reported) {
-    if (tokenizer !== undefined && isSupportedTokenizer(tokenizer)) {
-      encodings.add(tokenizer)
-    }
-  }
-
-  // One at a time: building an encoder is CPU work, so loading them together would save little.
-  for (const encoding of encodings) {
-    await getEncodeChatFunction(encoding)
-  }
-}
-
-// Tokenizer names with a loaded encoder, in the order they were loaded.
-export const loadedTokenizers = (): Array<string> => [...encodingCache.keys()]
 
 const getTokenizerFromModel = (model: TokenizerModel): string =>
   model.capabilities.tokenizer || "o200k_base"
@@ -189,11 +151,11 @@ const calculateParameterTokens = (
   key: string,
   prop: unknown,
   context: {
-    encoder: Encoder
+    countTokens: TokenCounter
     constants: ReturnType<typeof getModelConstants>
   },
 ): number => {
-  const { encoder, constants } = context
+  const { countTokens, constants } = context
   let tokens = constants.propKey
 
   if (typeof prop !== "object" || prop === null) {
@@ -215,7 +177,7 @@ const calculateParameterTokens = (
     tokens += constants.enumInit
     for (const item of param.enum) {
       tokens += constants.enumItem
-      tokens += encoder.encode(String(item)).length
+      tokens += countTokens(String(item))
     }
   }
 
@@ -224,7 +186,7 @@ const calculateParameterTokens = (
   }
 
   const line = `${paramName}:${paramType}:${paramDesc}`
-  tokens += encoder.encode(line).length
+  tokens += countTokens(line)
 
   const excludedKeys = new Set(["type", "description", "enum"])
   for (const propertyName of Object.keys(param)) {
@@ -235,7 +197,7 @@ const calculateParameterTokens = (
     const propertyValue = param[propertyName]
     const propertyText =
       typeof propertyValue === "string" ? propertyValue : JSON.stringify(propertyValue)
-    tokens += encoder.encode(`${propertyName}:${propertyText}`).length
+    tokens += countTokens(`${propertyName}:${propertyText}`)
   }
 
   return tokens
@@ -243,7 +205,7 @@ const calculateParameterTokens = (
 
 const calculateParametersTokens = (
   parameters: unknown,
-  encoder: Encoder,
+  countTokens: TokenCounter,
   constants: ReturnType<typeof getModelConstants>,
 ): number => {
   if (!parameters || typeof parameters !== "object") {
@@ -260,7 +222,7 @@ const calculateParametersTokens = (
         tokens += constants.propInit
         for (const propKey of Object.keys(properties)) {
           tokens += calculateParameterTokens(propKey, properties[propKey], {
-            encoder,
+            countTokens,
             constants,
           })
         }
@@ -268,7 +230,7 @@ const calculateParametersTokens = (
     } else {
       const paramText =
         typeof value === "string" ? value : JSON.stringify(value)
-      tokens += encoder.encode(`${key}:${paramText}`).length
+      tokens += countTokens(`${key}:${paramText}`)
     }
   }
 
@@ -277,7 +239,7 @@ const calculateParametersTokens = (
 
 const calculateToolTokens = (
   tool: Tool,
-  encoder: Encoder,
+  countTokens: TokenCounter,
   constants: ReturnType<typeof getModelConstants>,
 ): number => {
   let tokens = constants.funcInit
@@ -289,10 +251,10 @@ const calculateToolTokens = (
     functionDescription = functionDescription.slice(0, -1)
   }
 
-  tokens += encoder.encode(`${functionName}:${functionDescription}`).length
+  tokens += countTokens(`${functionName}:${functionDescription}`)
 
   if (typeof definition.parameters === "object" && definition.parameters !== null) {
-    tokens += calculateParametersTokens(definition.parameters, encoder, constants)
+    tokens += calculateParametersTokens(definition.parameters, countTokens, constants)
   }
 
   return tokens
@@ -300,12 +262,12 @@ const calculateToolTokens = (
 
 const numTokensForTools = (
   tools: Array<Tool>,
-  encoder: Encoder,
+  countTokens: TokenCounter,
   constants: ReturnType<typeof getModelConstants>,
 ): number => {
   let funcTokenCount = 0
   for (const tool of tools) {
-    funcTokenCount += calculateToolTokens(tool, encoder, constants)
+    funcTokenCount += calculateToolTokens(tool, countTokens, constants)
   }
 
   funcTokenCount += constants.funcEnd
@@ -317,18 +279,18 @@ export const getTokenCount = async (
   model: TokenizerModel,
 ): Promise<{ input: number; output: number }> => {
   const tokenizer = getTokenizerFromModel(model)
-  const encoder = await getEncodeChatFunction(tokenizer)
+  const countTokens = await getTokenCounter(tokenizer)
 
   const inputMessages = payload.messages.filter((msg) => msg.role !== "assistant")
   const outputMessages = payload.messages.filter((msg) => msg.role === "assistant")
 
   const constants = getModelConstants(model)
-  let inputTokens = calculateTokens(inputMessages, encoder, constants)
+  let inputTokens = calculateTokens(inputMessages, countTokens, constants)
   if (payload.tools && payload.tools.length > 0) {
-    inputTokens += numTokensForTools(payload.tools, encoder, constants)
+    inputTokens += numTokensForTools(payload.tools, countTokens, constants)
   }
 
-  const outputTokens = calculateTokens(outputMessages, encoder, constants)
+  const outputTokens = calculateTokens(outputMessages, countTokens, constants)
 
   return { input: inputTokens, output: outputTokens }
 }

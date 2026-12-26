@@ -11,7 +11,7 @@
 
 ```mermaid
 flowchart TD
-    Claude["Claude Code"] -->|"Messages"| Server["接入检查与 Hono 服务"]
+    Claude["Claude Code"] -->|"Messages"| Server["接入检查与 HTTP 服务"]
     Codex["Codex"] -->|"Responses"| Server
     Server --> Routes["路由与请求策略快照"]
     Routes --> Translate["Chat / Responses 翻译"]
@@ -107,14 +107,15 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/start.ts`、`src/stop.ts`、`src/restart.ts` | 运行和结束中继 |
 | `src/launch.ts`、`src/lib/windows-command.ts` | `launch`：一次 Claude Code 会话，需要时自带中继 |
 | `src/background.ts`、`src/lib/background-job.ts` | `start --background`：各系统上的登录任务 |
-| `src/status.ts`、`src/lib/recent-requests.ts` | 中继状态、健康检查和最近一小时的请求 |
+| `src/status.ts`、`src/lib/relay-probe.ts`、`src/lib/recent-requests.ts` | 中继状态、健康检查和最近一小时的请求 |
 | `src/setup.ts`、`src/lib/client-setup.ts` | 规划并应用客户端设置，每个客户端一个适配器 |
 | `src/models.ts`、`src/models-select.ts` | 列出、探测和选择模型 |
 | `src/logs.ts`、`src/replay.ts` | 读取日志；离线重放捕获的请求 |
 | `src/cache.ts`、`src/usage.ts` | 从日志读出 prompt 缓存命中率；GitHub 报告的 Copilot 套餐与配额，或 token 与估算费用 |
 | `src/lib/usage-totals.ts`、`src/lib/usage-report.ts` | 每日 token 与费用合计；`usage --by` 报告 |
 | **服务与路由** | |
-| `src/server.ts` | 接入检查、请求日志、探测接口、未知路由 |
+| `src/server.ts` | 接入检查、路由表、请求日志、探测接口、未知路由 |
+| `src/lib/http-server.ts`、`src/lib/event-stream.ts` | 在 Node 自带的 HTTP 服务器上收请求、发应答；读写 server-sent events |
 | `src/routes/claude.ts` | Messages、token 计数、模型列表 |
 | `src/routes/responses.ts` | 供 Codex 使用的 Responses 路由 |
 | **Claude 协议** | |
@@ -131,14 +132,17 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/copilot/client.ts` | Header、token、重试、计时 |
 | `src/copilot/chat.ts`、`src/copilot/responses.ts`、`src/copilot/native.ts` | 每条上游路由一个适配器 |
 | `src/copilot/models.ts`、`src/copilot/endpoint.ts` | 目录、限制、effort 和路由选择 |
-| `src/copilot/tool-schema.ts`、`src/copilot/stream.ts` | Copilot 接受的工具 schema；流完整性检查 |
+| `src/copilot/tool-schema.ts` | Copilot 接受的工具 schema |
+| `src/copilot/sse.ts`、`src/copilot/stream.ts` | 读取事件流；流完整性检查 |
 | **共用** | |
 | `src/lib/app-config.ts`、`src/lib/config.ts`、`src/lib/state.ts` | 配置文件、热重载、请求快照 |
 | `src/lib/auth.ts` | GitHub 登录与 Copilot token 刷新 |
-| `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 共用的唯一连接池，支持 `upstreamProxy` |
-| `src/lib/preflight.ts`、`src/lib/tokenizer.ts` | 启动检查；token 计数 |
+| `src/lib/http-client.ts` | 基于 `node:http` 的 HTTP 客户端：长连接、时间限制、重定向和代理隧道 |
+| `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 共用的唯一客户端，支持 `upstreamProxy` |
+| `src/lib/preflight.ts` | 启动检查 |
+| `src/lib/tokenizer.ts`、`src/lib/bpe.ts` | token 计数：聊天格式的开销；各种编码 |
 | `src/lib/lifecycle.ts` | 查找和停止中继进程；pid 文件 |
-| `src/lib/log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
+| `src/lib/log.ts`、`src/lib/console-log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
 | `src/lib/atomic-file.ts`、`src/lib/stable-read.ts`、`src/lib/file-identity.ts` | 安全读取和替换用户文件 |
 | `src/lib/terminal.ts` | 所有视图的表格、标记和颜色 |
 
@@ -150,9 +154,8 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 2. `configureUpstreamDispatcher` 按 `upstreamProxy` 建立连接。
 3. `setupProxyAuth` 读取或刷新 GitHub 与 Copilot token。
 4. `validateUpstream` 对照目录检查每个已选 ID 及其路由，只向默认模型发送一次短请求。
-5. `preloadTokenizers` 加载这些模型使用的 tokenizer。
-6. `startServer` 绑定 socket，`writeRelayPidFile` 记录进程。
-7. `watchAppConfig` 监听配置，用于热重载。
+5. `startServer` 绑定 socket，`writeRelayPidFile` 记录进程。
+6. `watchAppConfig` 监听配置，用于热重载。
 
 检查失败时，启动会在绑定 socket 之前停止。其他已选模型不会被试用。GitHub 用户查询与这些步骤并行，
 没有步骤等待它。`start` 从不写客户端设置。
@@ -186,7 +189,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `backups/`、`imports/` | 被修改设置的首份原件；Claude Desktop 导入文件 |
 | `usage.json` | 按模型与路由的每日 token 与费用合计 |
 | `update-check.json` | npm 最近一次的答复 |
-| `background/` | 后台任务指向 Node 的链接，名为 `copilot-relay` |
+| `background/` | 后台任务指向 Node 的链接，名为 `Copilot Relay` |
 
 每个捕获目录包含 `meta.json`、`client-request.bin`、`client-response.bin`，以及每次上游调用的
 `upstream-<order>-request.bin` 和 `-response.bin`。
@@ -210,5 +213,5 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 
 ## 测试策略
 
-单元测试覆盖不需要服务器的逻辑：路由、配置和协议边界情况。集成测试让 Hono 应用对接本地模拟的
-Copilot。任何测试都不调用真实的 Copilot 或 GitHub。命令和 CI 矩阵见[开发指南](ZH-Development.md)。
+单元测试覆盖不需要服务器的逻辑：路由、配置和协议边界情况。集成测试让中继对接本地模拟的
+Copilot，大多在进程内经由 `createServer(config).fetch`。任何测试都不调用真实的 Copilot 或 GitHub。命令和 CI 矩阵见[开发指南](ZH-Development.md)。

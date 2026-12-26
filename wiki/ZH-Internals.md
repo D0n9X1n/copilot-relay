@@ -17,8 +17,8 @@
 - **`start` 从不写客户端设置。** 只有 `setup` 和确认后的应用步骤会写。
 - **`start` 先询问该端口上是否已有中继应答。** 有就立即拒绝，不必先联系 GitHub 或 Copilot。
 - **每次启动失败都写入日志。** 后台任务没有终端可以显示原因。
-- **undici 在第一次 HTTP 调用时才加载**，经由 `src/lib/undici.ts` 的 `loadUndici`。它占 CLI 启动时间
-  的很大一部分，而 shell 补全在每次按 TAB 时都会运行。
+- **每个命令只加载自己的模块**（`src/main.ts`）。模块在中继运行期间一直占用内存，所以 `start` 不加载安装设置和
+  状态代码。由 `tests/unit/cli-startup.test.ts` 检查。
 
 ### 新生代重新启动
 
@@ -31,6 +31,9 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
   `nodeDaemonEntry` 在入口之前只接受 `--import tsx`。
 - **在 Windows、Node 26.1 以下或带 IPC 通道时不重新启动。** Windows 没有 `execve`；在旧版 Node 上它
   失败会中止进程；它还会关闭该通道。
+
+`src/lib/release-memory.ts` 让 V8 在一阵请求结束几秒后归还内存，而不是最多等半分钟。`src/main.ts` 最先
+导入它，因为 V8 很早就开始第一次等待。
 
 ## 生命周期：status 和 stop 问的是不同的问题
 
@@ -318,6 +321,17 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 - **`src/copilot/stream.ts` 的 `normalizeChatCompletionStream` 把停止原因保留到流结束。** 迟到的
   usage 会保留，且不会替换该原因。
 - **没有停止原因的流是错误**，绝不是完成的回复。
+- **一起到达的事件一起发出**（`src/lib/event-stream.ts` 的 `streamText`）。事件循环同一轮中写入的文本
+  合成一块；不会等到下一轮，所以第一个事件不会被压住。
+- **客户端读得慢，中继就从 Copilot 读得慢。** `streamText` 和 `src/lib/http-server.ts` 的
+  `writeResponse` 会等客户端跟上，再继续读取。
+- **客户端离开会结束 Copilot 调用。** `createHttpServer` 把 web `Request` 保留到连接关闭。这个对象一
+  旦被垃圾回收，它的中止信号就不再传递。
+- **中继发送对话之后就放开它**，因为回复可能流式输出几分钟：`src/routes/claude.ts` 的 `deliverReply`
+  和 `src/copilot/native.ts` 的 `answerNativeRequest`。只有提供 WebSearch 的轮次才保留对话，因为搜索之
+  后的请求要再次发送它。HTTP 客户端把正文交给 socket 后立即放开它。
+- **中继为上游正文拼出的文本都经过 `src/lib/flat-text.ts` 的 `flatText`。** 只要有一个拼接或切片得到的
+  字符串，或一个删除过键的对象，V8 写出整个正文就要慢约一倍。发出的字节相同。
 
 ## WebSearch
 
@@ -398,8 +412,10 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 
 - **它从不联系 Copilot，并按路由实际发送的内容计数**，包括折叠进来的工具、提醒和 schema 回合。
 - **目录给出 tokenizer 时，就不再使用 Claude 模型的余量。** 额外的 15% 会让 Claude Code 过早压缩。
-- **`gpt-tokenizer` 是开发依赖。** 构建把中继使用的编码打包进来，`tsdown.config.ts` 必须继续复制它的
-  许可证。
+- **第一次计数之前不加载任何东西。** 之后 `src/lib/bpe.ts` 才读取该编码的表，并保存为一个 buffer 加一个
+  哈希索引，约 5 MB。同一张表用 JavaScript 字符串保存要超过 50 MB。
+- **表是生成的，不提交到仓库。** `npm ci` 会运行 `scripts/token-tables.mjs`，它用开发依赖
+  `gpt-tokenizer` 写出 `tokens/`。npm 包带上 `tokens/` 和该库的许可证。
 
 ## 上游连接、重试与截止时间
 
@@ -418,15 +434,21 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 
 ### 连接与代理
 
-`src/lib/upstream-dispatcher.ts` 持有 Copilot 和 GitHub 共用的唯一 dispatcher。
+`src/lib/http-client.ts` 的 `HttpClient` 基于 `node:http` 和 `node:https` 发送每个请求。它返回 `fetch`
+的 Response，失败方式也与 `fetch` 相同，但空闲连接保留更久，支持代理，占用的内存和时间更少。
+`src/lib/upstream-dispatcher.ts` 持有 Copilot 和 GitHub 共用的唯一客户端。
 
-- **空闲连接保留 50 秒。** undici 默认为 4 秒，稍作停顿后的请求就要重新做 TLS 握手。Copilot 复用了空
+- **空闲连接保留 50 秒。** 如果只保留通常的几秒，稍作停顿后的请求就要重新做 TLS 握手。Copilot 复用了空
   闲 60 秒的连接，而空闲 120 秒的已被关闭。代价是：NAT 悄悄丢弃空闲连接时，会使一个请求失败，然后重试。
-- **`configureUpstreamDispatcher` 只运行一次，早于第一次调用。** 它从不设置 undici 的全局
-  dispatcher，否则其他请求也会经过它。
+- **请求在空的异步上下文中发送**（`outsideRequests`）。socket 会保留最近一次使用它的上下文，而请求的
+  上下文持有其正文，否则每个空闲连接都会让一个已结束的请求留在内存中。
+- **正文最多比客户端多读 64 KiB。** 这样慢客户端会让 Copilot 放慢，而无人读取的简短错误仍会释放连接。
+- **时间限制：** 打开连接（包括 TLS）10 秒，服务器无数据 300 秒。客户端慢不算无数据。
+- **代理总是收到 `CONNECT` 隧道请求**，上游是 `http` 时也一样，所以代理不会缓冲流。
+- **`configureUpstreamDispatcher` 只运行一次，早于第一次调用。**
 - **空的 `upstreamProxy` 保持为默认值。** 该键会写入每份配置，所以 `env` 会让为其他工具设置了
   `HTTPS_PROXY` 的安装改走代理。请求失败时记录一次提示。
-- **`sanitizeTransportError` 在任何代码记录错误之前清理它。** undici 保存对端的原始字节，而代理可能
+- **`sanitizeTransportError` 在任何代码记录错误之前清理它。** Node 会保存无法解析的回复的原始字节，而代理可能
   回显 `Proxy-Authorization`。
 - **`status` 的更新检查是独立的**（`src/lib/update-check.ts` 的 `findNewerVersion`）。它在询问 npm
   之前保存时间，所以失败的检查同样要等一天。Node 无法取消连接尝试，所以检查被切断时，`status` 会结束
@@ -448,7 +470,7 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 
 - **一次操作只有一个截止时间**（`src/lib/deadline.ts`）：上传、目录发现、搜索和推理共用它。调用方自
   己的截止时间（例如探测的）从不重置。
-- **它在捕获目录就绪之后开始计时**（`RequestTrace.create`）。缓慢的磁盘不能占用上游时间。
+- **它在完整捕获的目录就绪之后开始计时**（`RequestTrace.create`）。缓慢的磁盘不能占用上游时间。
 - **客户端响应结束时释放它。** 否则定时器会让已完成的请求留在内存中。
 
 ## 错误
@@ -464,7 +486,14 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 `src/lib/request-trace.ts` 的 `RequestTrace` 记录请求。目录、上限和重放结果见
 [日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
-- **记录从不改变请求。** 它复制消费方读取的数据块，不多读。缓慢的磁盘或已满的队列会把捕获标为不完整。
+- **记录从不改变请求。** 它按引用保留消费方读取的数据块，不多读。缓慢的磁盘或已满的队列会把捕获标为
+  不完整。
+- **失败捕获在请求需要它之前留在内存中。** 以下情况会写入磁盘：`keepFailureCapture` 要求保留、占用过多
+  （`maxHeldResponseBytes`、`maxHeldBytes`），或关闭时（`flushCaptures`）。崩溃会丢失内存中的内容。
+  完整捕获则随到随写。
+- **写入第一个正文之前，先把待定的 manifest 同步到磁盘**，系统允许时也同步它所在的目录。清理会跳过无法
+  读取 manifest 的捕获，否则断电之后正文会一直留下。保留的捕获先同步正文，再写最终的 manifest，后者不能把
+  缺失的正文称为完整。
 - **不完整的捕获从不标为完整。** 待定的 manifest 保留到最后一步，删除无异常的捕获时也一样。
 - **`keepFailureCapture` 在有疑问时保留捕获。** 出现过一次的失败就算失败，不论之后发生什么。例外是同
   一路径上后来的调用已经应答的连接丢失。
@@ -501,6 +530,10 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 - **空闲一秒后关闭文件。** 目录中有打开的文件时，Windows 无法移动该目录。
 - **写入失败从不使请求失败，日志也从不让请求留在内存中。** 写入器和控制台在请求的异步上下文之外运行
   （`outsideRequests`）。
+- **控制台的一行由 `src/lib/console-log.ts` 生成**：在 CI 中是纯文本前缀，其他情况下是图标，在终端中还有颜色
+  和时间。错误写入 stderr。重复的日志只计数，不再重复输出。
+- **citty 是开发依赖，构建时打包进来**，并用 `src/lib/citty-colors.ts` 代替它导入的 consola。安装后
+  两个包都不会加载。
 - **`status` 从日志文本统计请求**（`src/lib/recent-requests.ts`）。改变措辞会破坏统计；
   `tests/integration/recent-requests.test.ts` 用真实条目检查它。
 

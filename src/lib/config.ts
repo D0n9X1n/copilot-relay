@@ -32,20 +32,27 @@ export interface ProxyConfig {
 export const claudeUpstreamPolicy = (config: Pick<ProxyConfig, "claudeUpstreamApi">): NonNullable<ProxyConfig["claudeUpstreamApi"]> =>
   config.claudeUpstreamApi ?? "auto"
 
-export interface ProxyEnv {
-  // Set only by the relay's own in-process calls, such as the model probe; no client can set it.
-  Bindings: {
-    relayProbe?: boolean
-    // The probe's own upstream deadline, used instead of one armed at admission.
-    upstreamDeadline?: AbortSignal
-  }
-  Variables: {
-    config: ProxyConfig
-    requestErrorMessage?: string
-    requestId: string
-    requestTrace?: RequestTrace
-  }
+/** Set only by the relay's own in-process calls, such as the model probe; no client can set it. */
+export interface RelayBindings {
+  relayProbe?: boolean
+  // The probe's own upstream deadline, used instead of one armed at admission.
+  upstreamDeadline?: AbortSignal
 }
+
+/** One admitted request, as its route handler sees it. */
+export interface RelayContext {
+  config: ProxyConfig
+  request: Request
+  readonly requestId: string
+  readonly bindings: RelayBindings
+  trace?: RequestTrace
+  // Set by a handler whose response body is still being produced when it returns.
+  streamed?: boolean
+  // Shown in the request's summary log entry when its status is 400 or higher.
+  errorMessage?: string
+}
+
+export type RouteHandler = (context: RelayContext) => Response | Promise<Response>
 
 // Each snapshot's live config, so a model catalog fetched during a request also reaches later ones.
 const snapshotRoots = new WeakMap<ProxyConfig, ProxyConfig>()

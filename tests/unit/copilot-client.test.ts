@@ -14,6 +14,7 @@ process.env.USERPROFILE = home
 process.env.CONSOLA_LEVEL = "0"
 
 const { connectionResetRetryDelayMs, fetchCopilot } = await import("../../src/copilot/client")
+const { HttpClient } = await import("../../src/lib/http-client")
 const { CopilotUnreachableError, HTTPError } = await import("../../src/lib/error")
 const { withRecordedTransport } = await import("../../src/lib/request-trace")
 const { flushLogs, log } = await import("../../src/lib/log")
@@ -56,8 +57,8 @@ const get = async (baseUrl: string): Promise<void> => {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// undici 7.28 held each request on a reused idle connection for an unref'd setTimeout(0). On
-// Windows that lasts until the next system timer tick unless other I/O wakes the event loop.
+// On Windows a zero-delay timer lasts until the next system timer tick unless other I/O wakes the
+// event loop, so waiting for one would slow every request.
 test("a request on a reused idle upstream connection does not wait for a zero-delay timer", async (t) => {
   const upstream = await countingUpstream()
   t.after(() => upstream.close())
@@ -80,9 +81,9 @@ test("a request on a reused idle upstream connection does not wait for a zero-de
   assert.deepEqual(delays.filter((delay) => !delay), [])
 })
 
-// Copilot sends no Keep-Alive hint, so undici's 4 s default closed every upstream connection idle
-// for longer, and the next request paid for a new TCP and TLS handshake.
-test("an upstream connection idle for longer than undici's 4 s default is reused", async (t) => {
+// Copilot sends no Keep-Alive hint, so the client alone decides how long an idle connection stays
+// open. After one is closed, the next request pays for a new TCP and TLS handshake.
+test("an upstream connection idle for five seconds is reused", async (t) => {
   const upstream = await countingUpstream()
   t.after(() => upstream.close())
 
@@ -206,7 +207,6 @@ for (const ending of [
 }
 
 test("a fetch that fails locally, with no socket error, is retried at once", async (t) => {
-  // undici refuses this port before connecting, with TypeError("fetch failed") and cause "bad port".
   const retries: string[] = []
   const logError = log.error.bind(log)
   t.mock.method(log, "error", (...args: Parameters<typeof log.error>) => {
@@ -218,7 +218,8 @@ test("a fetch that fails locally, with no socket error, is retried at once", asy
   })
   const started = performance.now()
   await assert.rejects(fetchCopilot(
-    { baseUrl: "http://127.0.0.1:6667", token: "test-token", vsCodeVersion: "1.99.3" },
+    // No URL has a port this high, so nothing connects.
+    { baseUrl: "http://127.0.0.1:65536", token: "test-token", vsCodeVersion: "1.99.3" },
     "/models",
     { method: "GET" },
   ), (error: unknown) => error instanceof TypeError && error.message === "fetch failed")
@@ -260,7 +261,7 @@ for (const code of ["ENETUNREACH", "EHOSTUNREACH"]) {
       fetch: async () => {
         sent.push(performance.now())
         if (sent.length === 1) {
-          // undici's TypeError, whose cause is a proxy error, whose cause is the socket error.
+          // fetch's TypeError, whose cause is a proxy error, whose cause is the socket error.
           const socketError = Object.assign(new Error("socket"), { code })
           throw new TypeError("fetch failed", { cause: new Error("proxy", { cause: socketError }) })
         }
@@ -340,7 +341,6 @@ const sendThrough = async (failures: Array<Error | number>) => {
 }
 
 const undelivered = {
-  "a connect timeout": () => failure("UND_ERR_CONNECT_TIMEOUT"),
   "a refused connection": () => failure("ECONNREFUSED", "connect"),
   "an unreachable network": () => failure("ENETUNREACH", "connect"),
   "an unreachable host": () => failure("EHOSTUNREACH", "connect"),
@@ -374,7 +374,7 @@ test("a request Copilot may have received is sent at most twice, whatever else f
   const maybeReceived = {
     "a reset": () => failure("ECONNRESET", "read"),
     "a broken pipe": () => failure("EPIPE", "write"),
-    "a socket closed by the other end": () => failure("UND_ERR_SOCKET"),
+    "a socket closed by the other end": () => failure("ECONNRESET"),
     "an open connection that lost its route": () => failure("ENETUNREACH", "read"),
     "an open connection that stopped answering": () => failure("ETIMEDOUT", "read"),
     "an answer this side could not decrypt": () => failure("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"),
@@ -399,6 +399,7 @@ test("a request Copilot may have received is sent at most twice, whatever else f
 
 test("a server that reads the whole request and hangs up gets it twice, not more", async (t) => {
   skipWaits(t)
+  const client = new HttpClient()
   const bodies: string[] = []
   let answerFirst = false
   const server = createServer(async (request, response) => {
@@ -434,7 +435,7 @@ test("a server that reads the whole request and hangs up gets it twice, not more
           throw failure("ECONNREFUSED", "connect")
         }
 
-        return await fetch(`http://127.0.0.1:${address.port}`, { method: "POST", body: request.body })
+        return await client.fetch(`http://127.0.0.1:${address.port}`, { method: "POST", body: request.body })
       },
       refresh: async () => {},
     }, () => fetchCopilot(provider, "/chat/completions", { method: "POST", body })), CopilotUnreachableError)

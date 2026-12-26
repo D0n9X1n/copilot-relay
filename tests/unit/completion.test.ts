@@ -34,7 +34,7 @@ const registeredCommandNames = (): string[] => {
     if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === "subCommands") {
       assert(ts.isObjectLiteralExpression(node.initializer), "subCommands must be an object literal")
       for (const property of node.initializer.properties) {
-        assert(ts.isShorthandPropertyAssignment(property), "each command must be a shorthand property")
+        assert(property.name !== undefined && ts.isIdentifier(property.name), "each command must be a named property")
         names.push(property.name.text)
       }
 

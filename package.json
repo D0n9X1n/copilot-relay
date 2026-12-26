@@ -1,6 +1,6 @@
 {
   "name": "copilot-relay",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Yet, just another relay for Claude Code and Codex to use a GitHub Copilot subscription.",
   "keywords": [
     "github-copilot",
@@ -27,14 +27,16 @@
   },
   "files": [
     "config.default.yaml",
-    "dist"
+    "dist",
+    "tokens"
   ],
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "node scripts/token-tables.mjs && tsdown",
     "prepack": "npm run build",
+    "prepare": "node scripts/token-tables.mjs",
     "screenshot": "node --import tsx scripts/readme-screenshot.ts",
     "start": "node dist/main.js",
     "test": "npm run test:unit && npm run test:integration",
@@ -43,16 +45,11 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@hono/node-server": "^1.14.4",
-    "citty": "^0.1.6",
-    "consola": "^3.4.2",
-    "fetch-event-stream": "^0.1.6",
-    "hono": "^4.9.9",
-    "smol-toml": "^1.9.1",
-    "undici": "^7.30.0"
+    "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "citty": "^0.1.6",
     "gpt-tokenizer": "^3.4.0",
     "tsdown": "^0.15.6",
     "tsx": "^4.20.6",

@@ -1,67 +1,122 @@
-// The one undici dispatcher every upstream call goes through: the Copilot API and GitHub.
-// Calls to the relay's own listener, such as the status probes, use a direct dispatcher of their
-// own, relayListener in src/status.ts.
-import type { Agent, Dispatcher } from "undici"
-
+// The one HTTP client every upstream call goes through: the Copilot API and GitHub.
+// Calls to the relay's own listener, such as the status probes, use a direct client of their own,
+// relayListener in src/lib/relay-probe.ts.
+import { HttpClient, type HttpProxy, type HttpRequestInit } from "~/lib/http-client"
 import { isLoggingSuppressed, log, registerLogSecret } from "~/lib/log"
 import { paths } from "~/lib/paths"
-import { loadUndici } from "~/lib/undici"
-
-// Copilot sends no Keep-Alive hint, so undici would close an idle upstream connection after its 4 s
-// default and the next request would pay for a new TCP and TLS handshake. Copilot reused a
-// connection idle for 60 s, and one idle for 120 s was already closed; 50 s stays under the reused
-// gap.
-// Every dispatcher kind below takes these options, so a proxy changes none of it.
-const connectionOptions: Agent.Options = {
-  allowH2: false,
-  connect: { allowH2: false },
-  keepAliveTimeout: 50_000,
-}
 
 /**
- * A malformed HTTPS_PROXY or HTTP_PROXY with upstreamProxy: env. The message is fixed: the proxy
- * URL comes from the environment, can carry a password, and undici's own error repeats it. This
- * message reaches the terminal and the log.
+ * A proxy variable the relay cannot use, with upstreamProxy: env. The message names the variable and
+ * never its value, which can carry a password: it reaches the terminal and the log.
  */
 export class InvalidProxyEnvironmentError extends Error {
-  constructor() {
-    super("Invalid HTTPS_PROXY or HTTP_PROXY: with upstreamProxy: env, each one that is set must be an absolute http(s) proxy URL")
+  constructor(variable: string) {
+    super(`Invalid ${variable}: with upstreamProxy: env, only http:// and https:// proxies work, and the value must be a full URL`)
     this.name = "InvalidProxyEnvironmentError"
   }
 }
 
+// Throws on a URL that is not http(s) or has a broken percent escape in its credentials. A user name
+// or password alone sends no Proxy-Authorization.
+const parseProxy = (proxyUrl: string): HttpProxy => {
+  const { hostname, password, port, protocol, username } = new URL(proxyUrl)
+  if (protocol !== "http:" && protocol !== "https:") {
+    throw new TypeError("Unsupported proxy protocol")
+  }
+
+  const secure = protocol === "https:"
+  const credentials = `${decodeURIComponent(username)}:${decodeURIComponent(password)}`
+  return {
+    authorization: username && password ? `Basic ${Buffer.from(credentials).toString("base64")}` : undefined,
+    // A URL writes an IPv6 address in brackets; a socket takes it without.
+    host: hostname.replace(/^\[(.*)\]$/, "$1"),
+    port: Number(port) || (secure ? 443 : 80),
+    secure,
+  }
+}
+
+// Whether NO_PROXY exempts a URL. Entries are split by commas or spaces. Each names a host, which
+// covers its subdomains too, and may name a port. "*" alone exempts every host.
+const bypassesProxy = (url: URL, noProxy: string): boolean => {
+  if (noProxy === "*") {
+    return true
+  }
+
+  const host = url.host.replace(/:\d+$/, "")
+  const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80)
+  return noProxy.toLowerCase().split(/[,\s]/).some((entry) => {
+    const [, name, entryPort] = /^(?:\*?\.)?(.+?)(?::(\d+))?$/.exec(entry) ?? []
+    return name !== undefined
+      && (entryPort === undefined || Number(entryPort) === port)
+      && (host === name || host.endsWith(`.${name}`))
+  })
+}
+
+interface ProxyVariable {
+  name: string
+  url: string
+}
+
+// One proxy variable, the lower-case spelling first. An empty one counts as not set.
+const proxyVariable = (lowerName: string): ProxyVariable | undefined => {
+  const name = process.env[lowerName] === undefined ? lowerName.toUpperCase() : lowerName
+  const url = process.env[name]
+  return url ? { name, url } : undefined
+}
+
+// HTTP_PROXY also serves https URLs when HTTPS_PROXY is not set.
+const proxyEnvironment = (): { http?: ProxyVariable; https?: ProxyVariable } => {
+  const http = proxyVariable("http_proxy")
+  return { http, https: proxyVariable("https_proxy") ?? http }
+}
+
+const parseVariable = (variable: ProxyVariable | undefined): HttpProxy | undefined => {
+  try {
+    return variable && parseProxy(variable.url)
+  } catch {
+    throw new InvalidProxyEnvironmentError(variable!.name)
+  }
+}
+
+const environmentProxies = (): ((url: URL) => HttpProxy | undefined) => {
+  const variables = proxyEnvironment()
+  const http = parseVariable(variables.http)
+  const https = parseVariable(variables.https)
+
+  return (url) => {
+    if (bypassesProxy(url, process.env.no_proxy ?? process.env.NO_PROXY ?? "")) {
+      return undefined
+    }
+
+    return url.protocol === "https:" ? https : http
+  }
+}
+
 /**
- * Builds the dispatcher for one resolved upstreamProxy value.
+ * Builds the HTTP client for one resolved upstreamProxy value.
  *
- * Empty connects directly. "env" hands HTTPS_PROXY, HTTP_PROXY
- * and NO_PROXY, in upper or lower case, to EnvHttpProxyAgent. Anything else is a proxy URL that
- * normalizeUpstreamProxy has already validated.
+ * Empty connects directly. "env" reads HTTPS_PROXY, HTTP_PROXY and NO_PROXY, in upper or lower
+ * case. Anything else is a proxy URL that normalizeUpstreamProxy has already validated.
  */
-export const buildUpstreamDispatcher = (upstreamProxy: string | undefined): Dispatcher => {
-  const { Agent, EnvHttpProxyAgent, ProxyAgent } = loadUndici()
+export const buildUpstreamDispatcher = (upstreamProxy: string | undefined): HttpClient => {
   if (upstreamProxy === undefined) {
-    return new Agent(connectionOptions)
+    return new HttpClient()
   }
 
   if (upstreamProxy === "env") {
-    try {
-      return new EnvHttpProxyAgent(connectionOptions)
-    } catch {
-      throw new InvalidProxyEnvironmentError()
-    }
+    return new HttpClient({ proxyFor: environmentProxies() })
   }
 
-  return new ProxyAgent({ ...connectionOptions, uri: upstreamProxy })
+  const proxy = parseProxy(upstreamProxy)
+  return new HttpClient({ proxyFor: () => proxy })
 }
 
-// Built on first use, so a command that never calls upstream never loads undici.
-let upstreamDispatcher: Dispatcher | undefined
+let upstreamDispatcher: HttpClient | undefined
 let configuredUpstreamProxy: string | undefined
 
 /**
  * The proxy URLs a dispatcher for this upstreamProxy can send through: none when it is empty, the
- * URL itself, or with "env" each proxy variable EnvHttpProxyAgent reads, the lower-case spelling
- * first, as undici does.
+ * URL itself, or with "env" each proxy variable that is set.
  */
 const proxyUrlsFor = (upstreamProxy: string | undefined): Array<string> => {
   if (upstreamProxy === undefined) {
@@ -72,10 +127,7 @@ const proxyUrlsFor = (upstreamProxy: string | undefined): Array<string> => {
     return [upstreamProxy]
   }
 
-  return [
-    process.env.http_proxy ?? process.env.HTTP_PROXY,
-    process.env.https_proxy ?? process.env.HTTPS_PROXY,
-  ].filter((value): value is string => value !== undefined && value !== "")
+  return Object.values(proxyEnvironment()).flatMap((variable: ProxyVariable | undefined) => variable?.url ?? [])
 }
 
 const decodeOrKeep = (value: string): string => {
@@ -96,8 +148,8 @@ const parseProxyUrl = (proxyUrl: string): URL | undefined => {
 
 /**
  * The forms a proxy's credentials take together: user:password as written in the URL and decoded,
- * and the Basic value undici sends in Proxy-Authorization. None when the URL lacks either part,
- * because undici then sends no Proxy-Authorization at all.
+ * and the Basic value sent in Proxy-Authorization. None when the URL lacks either part, because no
+ * Proxy-Authorization is sent then.
  */
 const credentialPairForms = (proxyUrl: string): Array<string> => {
   const url = parseProxyUrl(proxyUrl)
@@ -142,8 +194,8 @@ const minimumRegisteredLength = 8
  * start, auth, models and usage call it once, after reading the config and before their first
  * upstream call. Until one does, upstream calls connect directly, as they did before the key
  * existed. A config reload never calls it, which is why upstreamProxy, like host and port, takes
- * effect on restart, and why a reload registers no credentials. It is never undici's global
- * dispatcher, and calls to the relay itself never use it.
+ * effect on restart, and why a reload registers no credentials. Calls to the relay itself never
+ * use it.
  *
  * Only the user:password pair and the Basic value are registered, never a user name or password
  * alone: registerLogSecret replaces a value in every log line, and a short or common user name such
@@ -168,10 +220,10 @@ export const configureUpstreamDispatcher = (upstreamProxy: string | undefined): 
     : new RegExp(forms.map((form) => escapeRegExp(form)).join("|"), "g")
 
   // Requests already sent through the previous dispatcher finish before it closes.
-  void previous?.close().catch(() => undefined)
+  previous?.close()
 }
 
-export const getUpstreamDispatcher = (): Dispatcher => {
+export const getUpstreamDispatcher = (): HttpClient => {
   upstreamDispatcher ??= buildUpstreamDispatcher(undefined)
   return upstreamDispatcher
 }
@@ -209,18 +261,12 @@ const noteConnectionFailure = (signal: AbortSignal | undefined): void => {
   )
 }
 
-export interface UpstreamRequestInit {
-  body?: string
-  headers?: Record<string, string>
-  method?: string
-  signal?: AbortSignal
-}
+export type UpstreamRequestInit = Omit<HttpRequestInit, "redirect">
 
 const redacted = "[redacted]"
 
-// Fields in which undici keeps raw bytes from the peer: HTTPParserError.data holds the unparsed
-// rest of a reply.
-const rawPayloadKeys = ["data", "body"]
+// The field in which Node keeps the raw bytes of a reply it could not parse.
+const rawPayloadKey = "rawPacket"
 
 // Replaces an error's message or stack in place. A frozen error keeps its text.
 const replaceText = (error: Error, key: "message" | "stack", value: string): void => {
@@ -247,10 +293,9 @@ const scrubStackHead = (stack: string, pattern: RegExp): string => {
  * Cleans the error of an upstream request that failed without a response, in place, so it keeps
  * its type, code and cause, which callers read.
  *
- * It drops the raw payload undici can keep from the peer anywhere in the cause chain: a proxy that
- * answers CONNECT with a reply undici cannot parse leaves the rest of that reply in
- * HTTPParserError.data, and a reply that echoes Proxy-Authorization would carry the password into
- * every log line that prints the error. It also replaces every form of the active proxy's
+ * It drops the raw reply Node keeps in an error, anywhere in the cause chain: a proxy can answer
+ * CONNECT with a reply that does not parse and that echoes Proxy-Authorization, which would carry
+ * the password into every log line that prints the error. It also replaces every form of the active proxy's
  * credentials in each message, short ones and a user name or password alone included: unlike the
  * log redaction, only this error changes.
  */
@@ -261,9 +306,7 @@ const sanitizeTransportError = (error: unknown, seen = new Set<unknown>()): void
 
   seen.add(error)
 
-  for (const key of rawPayloadKeys) {
-    Reflect.deleteProperty(error, key)
-  }
+  Reflect.deleteProperty(error, rawPayloadKey)
 
   if (activeCredentialPattern !== undefined) {
     if (typeof error.message === "string") {
@@ -294,23 +337,14 @@ const sanitizeTransportError = (error: unknown, seen = new Set<unknown>()): void
  * fetch for an upstream call, through this process's upstream dispatcher.
  *
  * A request that fails without a response rejects with its error cleaned by
- * sanitizeTransportError, before any caller can log it. The undici response is rewrapped as a
- * global Response, so callers, HTTPError included, keep the Response type the rest of the relay
- * uses.
+ * sanitizeTransportError, before any caller can log it.
  */
 export const fetchUpstream = async (url: string, init: UpstreamRequestInit): Promise<Response> => {
-  const response = await loadUndici().fetch(url, { ...init, dispatcher: getUpstreamDispatcher() }).catch((error: unknown) => {
+  try {
+    return await getUpstreamDispatcher().fetch(url, init)
+  } catch (error) {
     sanitizeTransportError(error)
     noteConnectionFailure(init.signal)
     throw error
-  })
-
-  const wrappedResponse = new Response(response.body as ReadableStream<Uint8Array> | null, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  })
-  // The Response constructor cannot set url; upstream error logs report it.
-  Object.defineProperty(wrappedResponse, "url", { value: response.url })
-  return wrappedResponse
+  }
 }

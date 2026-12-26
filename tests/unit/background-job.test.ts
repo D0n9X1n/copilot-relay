@@ -170,7 +170,7 @@ const fakeManager = (onLoad: () => void = () => {}) => {
 }
 
 const command = { node: process.execPath, entry: "/opt/a&b/100%$x/copilot-relay" }
-const program = (name = "copilot-relay") => path.join(home, ".copilot-relay", "background", name)
+const program = (name = "Copilot Relay") => path.join(home, ".copilot-relay", "background", name)
 const jobFiles = {
   darwin: path.join(home, "Library", "LaunchAgents", `${jobName}.plist`),
   linux: path.join(home, ".config", "systemd", "user", `${jobName}.service`),
@@ -201,7 +201,7 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
   test(`the ${platform} job runs Node under the relay's name, and forgetting it removes that program`, async (t) => {
     onPlatform(t, platform)
     fakeManager()
-    const file = program(platform === "win32" ? "copilot-relay.exe" : "copilot-relay")
+    const file = program(platform === "win32" ? "Copilot Relay.exe" : "Copilot Relay")
     await loadBackgroundJob(command)
     if (platform === "win32") {
       assert.equal((await fs.stat(file)).size, (await fs.stat(process.execPath)).size)
@@ -214,6 +214,24 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
   })
 }
 
+test("an upgrade removes the program under its old name and keeps the user's own files", async (t) => {
+  onPlatform(t, "linux")
+  fakeManager()
+  const oldProgram = program("copilot-relay")
+  const userFile = program("notes.txt")
+  await fs.mkdir(path.dirname(oldProgram), { recursive: true })
+  await fs.writeFile(oldProgram, "")
+  await fs.writeFile(userFile, "mine")
+
+  await loadBackgroundJob(command)
+  await assert.rejects(fs.lstat(oldProgram), { code: "ENOENT" })
+  assert.equal(await fs.readFile(userFile, "utf8"), "mine")
+
+  await unloadBackgroundJob(true)
+  assert.equal(await fs.readFile(userFile, "utf8"), "mine")
+  await fs.rm(userFile)
+})
+
 test("Windows copies Node when it may not be linked", async (t) => {
   onPlatform(t, "win32")
   fakeManager()
@@ -223,7 +241,7 @@ test("Windows copies Node when it may not be linked", async (t) => {
     throw Object.assign(new Error("denied"), { code: "EPERM" })
   })
   await loadBackgroundJob({ ...command, node })
-  assert.equal(await fs.readFile(program("copilot-relay.exe"), "utf8"), "node")
+  assert.equal(await fs.readFile(program("Copilot Relay.exe"), "utf8"), "node")
   await unloadBackgroundJob(true)
 })
 
@@ -246,7 +264,7 @@ test("a computer that blocks the renamed program runs Node itself", async (t) =>
 
   await loadBackgroundJob(command)
   assert.ok(task.includes(`<Arguments>--headless &#34;${process.execPath}&#34; `), task)
-  await assert.rejects(fs.stat(program("copilot-relay.exe")), { code: "ENOENT" })
+  await assert.rejects(fs.stat(program("Copilot Relay.exe")), { code: "ENOENT" })
   await unloadBackgroundJob(true)
 })
 
@@ -276,7 +294,7 @@ test("the systemd unit escapes its paths and keeps retrying once a minute", asyn
   await loadBackgroundJob(command)
   const unit = await fs.readFile(jobFiles.linux, "utf8")
 
-  assert.match(unit, /^ExecStart="[^"]*copilot-relay" "\/opt\/a&b\/100%%\$\$x\/copilot-relay" start$/m)
+  assert.match(unit, /^ExecStart="[^"]*Copilot Relay" "\/opt\/a&b\/100%%\$\$x\/copilot-relay" start$/m)
   assert.match(unit, /^Restart=on-failure\nRestartSec=60$/m)
   assert.match(unit, /^StartLimitIntervalSec=0$/m)
   await unloadBackgroundJob(true)
@@ -300,7 +318,7 @@ test("the scheduled task belongs to the user, has no time limit and never runs t
   await loadBackgroundJob({ node: process.execPath, entry: "C:\\a&b\\main.js" })
 
   assert.match(task, /^\uFEFF<\?xml version="1\.0" encoding="UTF-16"\?>/)
-  assert.ok(task.includes(`<Arguments>--headless &#34;${program("copilot-relay.exe")}&#34; `))
+  assert.ok(task.includes(`<Arguments>--headless &#34;${program("Copilot Relay.exe")}&#34; `))
   assert.match(task, /&#34; &#34;C:\\a&#38;b\\main\.js&#34; start<\/Arguments>/)
   assert.match(task, /<Interval>PT1M<\/Interval>/)
   assert.match(task, /<ExecutionTimeLimit>PT0S<\/ExecutionTimeLimit>/)
@@ -487,7 +505,7 @@ test("a scheduled task that cannot be run is deleted, or Windows would start it 
   answer = (_file, args) => args.includes("/Run") ? { code: 1, stderr: "Access is denied." } : {}
   await assert.rejects(loadBackgroundJob(command), /Could not start the background job/)
   assert.ok(commands.some((line) => line.startsWith("schtasks.exe /Delete /TN copilot-relay-background")), commands.join("\n"))
-  await assert.rejects(fs.stat(program("copilot-relay.exe")), { code: "ENOENT" })
+  await assert.rejects(fs.stat(program("Copilot Relay.exe")), { code: "ENOENT" })
 })
 
 test("a file of that name the user wrote is refused, not replaced or deleted", async (t) => {

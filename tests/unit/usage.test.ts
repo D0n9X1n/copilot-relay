@@ -46,7 +46,7 @@ const toRequest = (url: URL, incoming: IncomingMessage): Request => {
   return new Request(url, { headers, method: incoming.method })
 }
 
-// Stands in for GitHub. GitHub calls go through undici's fetch with the upstream dispatcher,
+// Stands in for GitHub. GitHub calls go through the upstream dispatcher's own fetch,
 // so they are redirected to this local server rather than stubbed on the global fetch. The current
 // test answers through `answer`, or makes a call fail before it is sent through `dispatchFailure`.
 // A connection off this machine throws, so nothing reaches the network.
@@ -429,7 +429,7 @@ test("the usage request goes through the upstream dispatcher", async (t) => {
 
   const calls = redirect.calls.slice(sentBefore)
   assert.deepEqual(calls.map((call) => `${call.method} ${call.url}`), [`GET ${usageUrl}`])
-  assert.equal(calls[0].dispatcher, getUpstreamDispatcher())
+  assert.equal(calls[0].client, getUpstreamDispatcher())
 })
 
 test("the usage request sends the headers the Copilot token exchange sends", async (t) => {
@@ -687,7 +687,7 @@ test("a token file that cannot be read is reported by its error code", async (t)
 })
 
 // Why: with upstreamProxy: env the proxy URL comes from the environment and can carry a
-// password, so a malformed one stops the command with the fixed line that names the variables.
+// password, so a malformed one stops the command with the fixed line that names the variable.
 test("upstreamProxy: env with a malformed proxy variable fails before any request, without its value", async (t) => {
   await storeToken(token)
   await fs.writeFile(paths.configPath, "upstreamProxy: env\n")
@@ -696,9 +696,9 @@ test("upstreamProxy: env with a malformed proxy variable fails before any reques
 
   const message = await withProxyEnvironment({ HTTPS_PROXY: "http://usage-env-user:usage-env-secret@[bad" }, failure)
 
-  assert.equal(
+  assert.match(
     message,
-    "Invalid HTTPS_PROXY or HTTP_PROXY: with upstreamProxy: env, each one that is set must be an absolute http(s) proxy URL",
+    /^Invalid https?_proxy: with upstreamProxy: env, only http:\/\/ and https:\/\/ proxies work/i,
   )
   assert.equal(requests.length, 0)
 })

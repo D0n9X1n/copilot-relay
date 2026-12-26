@@ -12,7 +12,7 @@ part, and why they exist, are in [Internals](EN-Internals.md).
 
 ```mermaid
 flowchart TD
-    Claude["Claude Code"] -->|"Messages"| Server["Admission and Hono server"]
+    Claude["Claude Code"] -->|"Messages"| Server["Admission and HTTP server"]
     Codex["Codex"] -->|"Responses"| Server
     Server --> Routes["Routes and request policy snapshot"]
     Routes --> Translate["Chat / Responses translation"]
@@ -116,14 +116,15 @@ translated history.
 | `src/start.ts`, `src/stop.ts`, `src/restart.ts` | Run and end the relay |
 | `src/launch.ts`, `src/lib/windows-command.ts` | `launch`: one Claude Code session, with its own relay if needed |
 | `src/background.ts`, `src/lib/background-job.ts` | `start --background`: the login job on each system |
-| `src/status.ts`, `src/lib/recent-requests.ts` | Relay state, health, and the last hour's requests |
+| `src/status.ts`, `src/lib/relay-probe.ts`, `src/lib/recent-requests.ts` | Relay state, health, and the last hour's requests |
 | `src/setup.ts`, `src/lib/client-setup.ts` | Plan and apply client settings, one adapter per client |
 | `src/models.ts`, `src/models-select.ts` | List, probe and choose models |
 | `src/logs.ts`, `src/replay.ts` | Read the log; rerun a captured request offline |
 | `src/cache.ts`, `src/usage.ts` | Prompt-cache hit rates from the log; Copilot plan and quota from GitHub, or tokens and estimated cost |
 | `src/lib/usage-totals.ts`, `src/lib/usage-report.ts` | Daily token and cost totals; the `usage --by` reports |
 | **Server and routes** | |
-| `src/server.ts` | Admission, request log, probes, unknown routes |
+| `src/server.ts` | Admission, the route table, request log, probes, unknown routes |
+| `src/lib/http-server.ts`, `src/lib/event-stream.ts` | Requests and answers on Node's own HTTP server; reads and writes server-sent events |
 | `src/routes/claude.ts` | Messages, token counting, model list |
 | `src/routes/responses.ts` | The Responses route for Codex |
 | **Claude protocol** | |
@@ -140,14 +141,17 @@ translated history.
 | `src/copilot/client.ts` | Headers, tokens, retries, timing |
 | `src/copilot/chat.ts`, `src/copilot/responses.ts`, `src/copilot/native.ts` | One adapter per upstream route |
 | `src/copilot/models.ts`, `src/copilot/endpoint.ts` | Catalog, limits, effort, and the route choice |
-| `src/copilot/tool-schema.ts`, `src/copilot/stream.ts` | Tool schemas Copilot accepts; complete-stream checks |
+| `src/copilot/tool-schema.ts` | Tool schemas Copilot accepts |
+| `src/copilot/sse.ts`, `src/copilot/stream.ts` | Reads event streams; complete-stream checks |
 | **Shared** | |
 | `src/lib/app-config.ts`, `src/lib/config.ts`, `src/lib/state.ts` | Config file, hot reload, request snapshots |
 | `src/lib/auth.ts` | GitHub sign-in and Copilot token refresh |
-| `src/lib/upstream-dispatcher.ts` | The one connection pool for Copilot and GitHub, with `upstreamProxy` |
-| `src/lib/preflight.ts`, `src/lib/tokenizer.ts` | Startup checks; token counting |
+| `src/lib/http-client.ts` | The HTTP client on `node:http`: keep-alive, time limits, redirects, proxy tunnels |
+| `src/lib/upstream-dispatcher.ts` | The one client for Copilot and GitHub, with `upstreamProxy` |
+| `src/lib/preflight.ts` | Startup checks |
+| `src/lib/tokenizer.ts`, `src/lib/bpe.ts` | Token counting: the chat format's overhead; the encodings |
 | `src/lib/lifecycle.ts` | Finds and stops relay processes; the pid file |
-| `src/lib/log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
+| `src/lib/log.ts`, `src/lib/console-log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
 | `src/lib/atomic-file.ts`, `src/lib/stable-read.ts`, `src/lib/file-identity.ts` | Safe reads and replacement of user files |
 | `src/lib/terminal.ts` | Tables, marks and color for every view |
 
@@ -161,9 +165,8 @@ translated history.
 3. `setupProxyAuth` loads or refreshes the GitHub and Copilot tokens.
 4. `validateUpstream` checks every selected ID and its route against the catalog, and sends one
    short request to the default model only.
-5. `preloadTokenizers` loads the tokenizers those models use.
-6. `startServer` binds the socket, and `writeRelayPidFile` records the process.
-7. `watchAppConfig` watches the config for hot reload.
+5. `startServer` binds the socket, and `writeRelayPidFile` records the process.
+6. `watchAppConfig` watches the config for hot reload.
 
 A failed check stops startup before the socket is bound. The other selected models are not tried.
 The GitHub user lookup runs beside these steps and nothing waits for it. `start` never writes client
@@ -199,7 +202,7 @@ Everything the relay writes for itself is under `~/.copilot-relay/`:
 | `backups/`, `imports/` | First originals of changed settings; the Claude Desktop import file |
 | `usage.json` | Daily token and cost totals per model and route |
 | `update-check.json` | The last answer from npm |
-| `background/` | The background job's link to Node, named `copilot-relay` |
+| `background/` | The background job's link to Node, named `Copilot Relay` |
 
 A capture folder holds `meta.json`, `client-request.bin`, `client-response.bin`, and
 `upstream-<order>-request.bin` and `-response.bin` for each upstream call.
@@ -227,5 +230,6 @@ how to replay it are in [Logs and troubleshooting](EN-Logging-Troubleshooting.md
 ## Testing strategy
 
 Unit tests cover logic that needs no server: routing, config and protocol edge cases. Integration
-tests run the Hono app against a local mock of Copilot. No test calls the real Copilot or GitHub.
-Commands and the CI matrix are in [Development](EN-Development.md).
+tests run the relay against a local mock of Copilot, mostly in process through
+`createServer(config).fetch`. No test calls the real Copilot or GitHub. Commands and the CI matrix
+are in [Development](EN-Development.md).

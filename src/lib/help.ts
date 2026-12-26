@@ -1,14 +1,15 @@
-// What --help prints: citty's usage text, wrapped so every line fits a standard terminal.
-import { renderUsage, type ArgsDef, type CommandDef } from "citty"
-import { consola } from "consola"
+// Runs a citty command, and prints --help: citty's usage text, wrapped so every line fits a standard
+// terminal. citty's own runMain and showUsage print through consola, which the build leaves out.
+import { renderUsage, runCommand, type ArgsDef, type CommandDef } from "citty"
 import { stripVTControlCharacters } from "node:util"
 
+import { log } from "./log"
 import { boldText, colorEnabled, displayWidth, italicText } from "./terminal"
 
 const helpWidth = 80
 
-// citty wraps names in backticks, which consola prints as color or drops, and colors a few itself,
-// so width is measured without either.
+// citty wraps names in backticks and colors a few itself. Neither is printed as it is, so width is
+// measured without them.
 const visibleWidth = (text: string): number =>
   displayWidth(stripVTControlCharacters(text).replaceAll("`", ""))
 
@@ -83,15 +84,15 @@ const wrapLine = (line: string, width: number): string[] => {
 }
 
 // Spaces at the end of a line, including those before a closing color span or backtick, as citty
-// leaves after a usage line's last argument; consola prints a backtick span as plain or cyan text.
+// leaves after a usage line's last argument.
 const trailingSpaces = /\s+((?:\u001b\[[0-9;]*m|`)*)$/
 
 /** Help text with trailing spaces removed and every line wrapped to width columns. */
 export const wrapHelp = (text: string, width = helpWidth): string =>
   text.split("\n").flatMap((line) => wrapLine(line.replace(trailingSpaces, "$1"), width)).join("\n")
 
-// citty's backtick spans, which consola's fancy reporter turns into color and its basic reporter
-// prints as is. Help is written without them, so it reads the same in a terminal, a pipe and CI.
+// citty's backtick spans. Help is written without them, so it reads the same in a terminal, a pipe
+// and CI.
 const backtickSpan = /`([^`\n]*)`/g
 
 // citty marks the command, option or argument with backticks. Use that metadata rather than
@@ -121,16 +122,52 @@ const helpLine = (source: string, color: boolean): string[] => {
 }
 
 /**
- * citty's showUsage, wrapped and written straight to stdout rather than through consola, whose basic
- * reporter, used in CI and some pipes, would add a "[log]" prefix to the first line.
+ * citty's showUsage, wrapped and written straight to stdout. Help is not a log entry, so it carries no
+ * prefix in CI or a pipe.
  */
-export const showHelp = async <T extends ArgsDef = ArgsDef>(command: CommandDef<T>, parent?: CommandDef<T>): Promise<void> => {
+const showHelp = async <T extends ArgsDef = ArgsDef>(command: CommandDef<T>, parent?: CommandDef<T>): Promise<void> => {
   try {
     const usage = await renderUsage(command, parent)
     const color = colorEnabled()
     const lines = stripVTControlCharacters(usage).split("\n").flatMap((line) => helpLine(line, color))
     process.stdout.write(`${lines.join("\n")}\n\n`)
   } catch (error) {
-    consola.error(error)
+    log.error(error)
+  }
+}
+
+// The subcommand that --help asks about, with its parent for the usage line. src/main.ts gives each
+// one as a function that loads it.
+const findCommand = async <T extends ArgsDef>(command: CommandDef<T>, rawArgs: string[], parent?: CommandDef<T>): Promise<[CommandDef<T>, CommandDef<T>?]> => {
+  const at = rawArgs.findIndex((arg) => !arg.startsWith("-"))
+  const load = (command.subCommands as Record<string, () => Promise<CommandDef<T>>> | undefined)?.[rawArgs[at]]
+  return load ? findCommand(await load(), rawArgs.slice(at + 1), command) : [command, parent]
+}
+
+/** Runs the command line, or prints help for --help and for arguments that make no command. */
+export const runMain = async <T extends ArgsDef>(command: CommandDef<T>, rawArgs: string[]): Promise<void> => {
+  try {
+    if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
+      await showHelp(...await findCommand(command, rawArgs))
+      process.exit(0)
+    }
+
+    // No command has a version of its own to print.
+    if (rawArgs.length === 1 && rawArgs[0] === "--version") {
+      throw Object.assign(new Error("No version specified"), { name: "CLIError" })
+    }
+
+    await runCommand(command, { rawArgs })
+  } catch (error) {
+    const failure = error as Error
+    // citty's error for arguments it cannot use. Help says more about it than a stack.
+    if (failure.name === "CLIError") {
+      await showHelp(...await findCommand(command, rawArgs))
+    } else {
+      log.error(error, "\n")
+    }
+
+    log.error(failure.message)
+    process.exit(1)
   }
 }

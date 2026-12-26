@@ -17,12 +17,12 @@ import { findRelayOnPort } from "~/lib/lifecycle"
 import { flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { registerSensitiveOrigin } from "~/lib/redact"
 import { printableCell } from "~/lib/terminal"
+import { checkHealth } from "~/lib/relay-probe"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { findWindowsCommand } from "~/lib/windows-command"
 import { readStartFailure } from "./background"
 import { readSignedInCatalog } from "./models-select"
 import { startRelay } from "./start"
-import { checkHealth } from "./status"
 
 type ClientCommand = NonNullable<Awaited<ReturnType<typeof findWindowsCommand>>>
 

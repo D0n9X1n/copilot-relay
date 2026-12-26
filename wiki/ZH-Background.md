@@ -32,13 +32,13 @@ copilot-relay start --background
 
 ## 它的名称
 
-中继以 `copilot-relay` 而不是 `node` 的名称运行，所以你能在其他 Node 程序中认出它：
+中继以 `Copilot Relay` 而不是 `node` 的名称运行，所以你能在其他 Node 程序中认出它：
 
-| 系统 | 显示 `copilot-relay` 的位置 | 不显示的位置 |
+| 系统 | 显示 `Copilot Relay` 的位置 | 不显示的位置 |
 | --- | --- | --- |
 | macOS | 活动监视器、`ps`，以及系统设置中的**登录项**，它可能列在 Node.js Foundation 之下 | `top` 显示 `node` |
 | Linux | `ps`、`top`、`htop` | |
-| Windows | 任务管理器的**详细信息**和 `tasklist`，名称为 `copilot-relay.exe` | 任务管理器的**进程**页显示 Node 自己的描述 "Node.js JavaScript Runtime" |
+| Windows | 任务管理器的**详细信息**和 `tasklist`，名称为 `Copilot Relay.exe` | 任务管理器的**进程**页显示 Node 自己的描述 "Node.js JavaScript Runtime" |
 
 如果你的电脑禁止运行用户目录中的程序，中继会以 `node` 的名称运行。
 

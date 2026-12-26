@@ -1,19 +1,18 @@
 // Stand-ins that keep tests off the network: GitHub answered locally, no socket that leaves this
 // machine, proxy variables under the test's control, and a local proxy that records what it is sent.
 //
-// The relay sends GitHub calls through the same undici dispatcher as Copilot calls, so a
+// The relay sends GitHub calls through the same HTTP client as Copilot calls, so a
 // test can neither replace the global fetch to fake GitHub nor let a call reach github.com.
 import { createServer, request as forward, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import net from "node:net"
 import type { Duplex } from "node:stream"
 
-import { Agent, type Dispatcher } from "undici"
+import { HttpClient } from "../../src/lib/http-client"
 
 const githubHosts = new Set(["api.github.com", "github.com"])
 
 export interface RedirectedCall {
-  /** The Agent whose dispatch carried the call; for a direct route, the dispatcher itself. */
-  dispatcher: Agent
+  client: HttpClient
   method: string
   url: string
 }
@@ -27,54 +26,36 @@ export interface GitHubRedirect {
  * Sends every request for github.com or api.github.com to `target`, a plain-HTTP origin, with the
  * real host as the first path segment.
  *
- * It patches undici's Agent rather than installing one dispatcher, because each command builds its
- * own dispatcher from its config after it starts. Every Agent the relay builds, the one inside a
- * ProxyAgent included, goes through it. `fail` makes a call fail without a response, as a dropped
- * connection would.
+ * It patches the class rather than one client, because each command builds its own client from its
+ * config after it starts. `fail` makes a call fail without a response, as a dropped connection
+ * would.
  */
 export const redirectGitHubTo = (
   target: string,
   fail?: (url: URL) => Error | undefined,
 ): GitHubRedirect => {
-  const prototype = Agent.prototype
-  const hadOwnDispatch = Object.hasOwn(prototype, "dispatch")
-  const original = prototype.dispatch
-  const targetOrigin = new URL(target).origin
+  const original = HttpClient.prototype.send
   const calls: Array<RedirectedCall> = []
 
-  prototype.dispatch = function (
-    this: Agent,
-    options: Agent.DispatchOptions,
-    handler: Dispatcher.DispatchHandler,
-  ): boolean {
-    const origin = options.origin === undefined ? undefined : new URL(String(options.origin))
-    if (origin === undefined || !githubHosts.has(origin.hostname)) {
-      return original.call(this, options, handler)
+  HttpClient.prototype.send = async function (this: HttpClient, url, init) {
+    if (!githubHosts.has(url.hostname)) {
+      return original.call(this, url, init)
     }
 
-    const url = new URL(options.path, origin)
-    calls.push({ dispatcher: this, method: options.method, url: url.href })
+    calls.push({ client: this, method: init.method ?? "GET", url: url.href })
 
     const failure = fail?.(url)
     if (failure !== undefined) {
       throw failure
     }
 
-    return original.call(
-      this,
-      { ...options, origin: targetOrigin, path: `/${url.host}${url.pathname}${url.search}` },
-      handler,
-    )
+    return original.call(this, new URL(`/${url.host}${url.pathname}${url.search}`, target), init)
   }
 
   return {
     calls,
     restore: () => {
-      if (hadOwnDispatch) {
-        prototype.dispatch = original
-      } else {
-        delete (prototype as Partial<Agent>).dispatch
-      }
+      HttpClient.prototype.send = original
     },
   }
 }
@@ -282,7 +263,7 @@ const parseUrl = (value: string): URL | undefined => {
 
 /**
  * A forward proxy that records every request it receives, in both forms a client may send: CONNECT
- * for a tunnel, which undici uses, and an absolute-form URL. It relays only to this machine and
+ * for a tunnel, which the relay uses, and an absolute-form URL. It relays only to this machine and
  * answers 403 for any other host, so a call routed through it never reaches GitHub or Copilot.
  * With refuseAll it answers 403 to every request, one for this machine included.
  */
@@ -372,9 +353,9 @@ export interface EchoingProxy {
 }
 
 /**
- * A proxy that answers every CONNECT with a reply undici cannot parse, which echoes the
- * Proxy-Authorization value it received and the password inside it. undici keeps the unparsed
- * rest of such a reply in the error it throws, so a test can check that none of it is logged.
+ * A proxy that answers every CONNECT with a reply that does not parse, which echoes the
+ * Proxy-Authorization value it received and the password inside it. Node keeps the raw bytes of
+ * such a reply in the error it throws, so a test can check that none of it is logged.
  */
 export const startEchoingProxy = async (): Promise<EchoingProxy> => {
   const targets: Array<string> = []

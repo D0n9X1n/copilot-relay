@@ -16,8 +16,8 @@ source symbol that holds each one. [Architecture](EN-Architecture.md) maps modul
 - **`start` asks first whether a relay already answers on the port.** It then refuses at once,
   before it contacts GitHub or Copilot.
 - **Every start failure is logged.** A background job has no terminal to print it on.
-- **undici loads on the first HTTP call**, through `loadUndici` in `src/lib/undici.ts`. It is a
-  large share of CLI startup, and shell completion runs on every TAB.
+- **Each command loads its own modules** (`src/main.ts`). A module stays in memory for as long as the
+  relay runs, so `start` loads no setup or status code. `tests/unit/cli-startup.test.ts` holds it.
 
 ### Young generation relaunch
 
@@ -30,6 +30,9 @@ V8 reads the semi-space size only when a process starts, so `applyYoungGeneratio
   a relay by its command line, and `nodeDaemonEntry` accepts only `--import tsx` before the entry.
 - **No relaunch on Windows, below Node 26.1, or with an IPC channel.** Windows has no `execve`, a
   failed one aborts older Node versions, and `execve` closes the channel.
+
+`src/lib/release-memory.ts` has V8 return a burst's memory a few seconds after it ends, instead of
+after up to half a minute. `src/main.ts` imports it first, because V8 starts its first wait early.
 
 ## Lifecycle: status and stop ask different questions
 
@@ -349,6 +352,20 @@ For a Claude model, `src/codex/messages.ts` translates both ways:
 - **`normalizeChatCompletionStream` in `src/copilot/stream.ts` holds the stop reason until the
   stream ends.** Late usage is kept and cannot replace the reason.
 - **A stream without a stop reason is an error**, never a finished reply.
+- **Events that arrive together leave together** (`streamText` in `src/lib/event-stream.ts`). Text
+  written in one turn of the event loop is one chunk; nothing waits for a later turn, so the first
+  event is not held back.
+- **A slow client slows the read from Copilot.** `streamText` and `writeResponse` in
+  `src/lib/http-server.ts` stop asking for more until the client has caught up.
+- **A client that leaves ends the Copilot call.** `createHttpServer` keeps the web `Request` until
+  the connection closes. Once that object is collected as garbage, its abort signal goes silent.
+- **The relay lets go of the conversation once it was sent**, since the reply can stream for minutes:
+  `deliverReply` in `src/routes/claude.ts` and `answerNativeRequest` in `src/copilot/native.ts`. Only
+  a turn that offers WebSearch keeps it, because the pass after a search sends it again. The HTTP
+  client drops the body text as soon as it is handed to the socket.
+- **Text the relay builds for an upstream body goes through `flatText`** in `src/lib/flat-text.ts`. One
+  joined or sliced string, or one object with a deleted key, makes V8 write the whole body about
+  twice as slowly. The bytes are the same.
 
 ## WebSearch
 
@@ -440,8 +457,12 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
   and the schema turn included.
 - **A tokenizer the catalog names replaces the padding for Claude models.** The extra 15% would make
   Claude Code compact too early.
-- **`gpt-tokenizer` is a dev dependency.** The build bundles the encodings the relay uses, and
-  `tsdown.config.ts` must keep copying its license.
+- **Nothing is loaded before the first count.** `src/lib/bpe.ts` then reads the encoding's table and
+  keeps it as one buffer with a hash index, about 5 MB. The same table as JavaScript strings takes
+  over 50 MB.
+- **The tables are generated, not checked in.** `npm ci` runs `scripts/token-tables.mjs`, which writes
+  `tokens/` from the `gpt-tokenizer` dev dependency. The package ships `tokens/` with that library's
+  license.
 
 ## Upstream connections, retries and deadlines
 
@@ -462,18 +483,29 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 
 ### Connections and proxy
 
-`src/lib/upstream-dispatcher.ts` owns the one dispatcher for Copilot and GitHub.
+`HttpClient` in `src/lib/http-client.ts` sends every request, on `node:http` and `node:https`. It
+answers with a `fetch` Response and fails as `fetch` does, but adds a longer keep-alive and proxies,
+and takes less memory and time. `src/lib/upstream-dispatcher.ts` owns the one client for Copilot and
+GitHub.
 
-- **Idle connections stay open for 50 seconds.** With undici's 4 seconds, a request after a short
+- **Idle connections stay open for 50 seconds.** With the usual few seconds, a request after a short
   pause pays for a new TLS handshake. Copilot reused one after 60 seconds and had closed one after
   120. The cost: a NAT that silently drops an idle connection can break a request, which is then
   retried.
-- **`configureUpstreamDispatcher` runs once, before the first call.** It never sets undici's global
-  dispatcher, which would also carry other requests.
+- **Requests are sent from an empty async context** (`outsideRequests`). A socket keeps the context it
+  was last used in, and a request's context holds its bodies, so each idle connection would otherwise
+  keep one finished request in memory.
+- **The body reads at most 64 KiB ahead of the client.** A slow client then slows Copilot down, and a
+  short error that nobody reads still frees its connection.
+- **Time limits:** 10 seconds to open a connection, TLS included, and 300 seconds without data from
+  the server. A slow client does not count as silence.
+- **A proxy always gets a `CONNECT` tunnel**, also for an `http` upstream, so it never buffers a
+  stream.
+- **`configureUpstreamDispatcher` runs once, before the first call.**
 - **An empty `upstreamProxy` stays the default.** The key is written into every config, so `env`
   would reroute installs that set `HTTPS_PROXY` for other tools. A failed request logs one hint.
-- **`sanitizeTransportError` cleans an error before anyone can log it.** undici keeps the peer's raw
-  bytes, and a proxy can echo `Proxy-Authorization`.
+- **`sanitizeTransportError` cleans an error before anyone can log it.** Node keeps the raw bytes
+  of a reply it cannot parse, and a proxy can echo `Proxy-Authorization`.
 - **The update check in `status` stands apart** (`findNewerVersion` in `src/lib/update-check.ts`).
   It saves the time before it asks npm, so a failed check also waits a day. Node cannot cancel a
   connection attempt, so `status` ends its own process when the check was cut off.
@@ -495,8 +527,8 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 
 - **One operation owns one deadline** (`src/lib/deadline.ts`): upload, discovery, searches and
   inference share it. A caller's own deadline, such as a probe's, is never reset.
-- **It starts after the capture folder is ready** (`RequestTrace.create`). A slow disk must not use
-  the upstream time.
+- **It starts after a full capture's folder is ready** (`RequestTrace.create`). A slow disk must not
+  use the upstream time.
 - **It is released when the client response settles.** A timer would keep the finished request in
   memory.
 
@@ -514,8 +546,15 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 `RequestTrace` in `src/lib/request-trace.ts` records a request.
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md) has the folders, limits and verdicts.
 
-- **Recording never changes a request.** It copies the chunks the consumer reads and reads no more.
-  A slow disk or a full queue marks the capture incomplete.
+- **Recording never changes a request.** It keeps the chunks the consumer reads, by reference, and
+  reads no more. A slow disk or a full queue marks the capture incomplete.
+- **A failure capture stays in memory until the request needs it.** It goes to disk when
+  `keepFailureCapture` says so, when it holds too much (`maxHeldResponseBytes`, `maxHeldBytes`), or
+  at shutdown (`flushCaptures`). A crash loses what is held. A full capture is written as it arrives.
+- **The pending manifest is synced before the first body is written**, with its folder where the
+  system allows. Cleanup skips a capture whose manifest it cannot read, so after a power loss the
+  bodies would stay for good. The bodies of a kept capture are synced before the final manifest, which
+  must not call missing bodies complete.
 - **Incomplete is never called complete.** The pending manifest stays until the last step, also
   while a clean capture is deleted.
 - **`keepFailureCapture` keeps a capture when in doubt.** A failure seen once counts, whatever comes
@@ -560,6 +599,11 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 - **The file is closed after one idle second.** Windows cannot move a folder with an open file.
 - **A failed write never fails a request, and a log line never keeps one in memory.** The writer and
   the console run outside the request's async context (`outsideRequests`).
+- **The console line is made in `src/lib/console-log.ts`**: a plain prefix in CI, otherwise an icon,
+  with color and the time in a terminal. Errors go to stderr. A repeated entry is counted instead of
+  printed again.
+- **citty is a dev dependency that the build includes**, with `src/lib/citty-colors.ts` in place of
+  consola, which it imports. An install loads neither package.
 - **`status` counts requests from log text** (`src/lib/recent-requests.ts`). A changed wording
   breaks the count; `tests/integration/recent-requests.test.ts` checks it against real entries.
 

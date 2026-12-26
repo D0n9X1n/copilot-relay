@@ -28,13 +28,9 @@ const { formatLogDate, getLogPath, paths } = await import("../../src/lib/paths")
 // Capture console output instead of printing it, so tests can compare it with
 // the file.
 const consoleOutput: Array<string> = []
-log.setReporters([{
-  log: (entry: { args: Array<unknown> }) => {
-    consoleOutput.push(entry.args
-      .map((value) => typeof value === "string" ? value : inspect(value))
-      .join(" "))
-  },
-}])
+log.print = (_method, text) => {
+  consoleOutput.push(text)
+}
 
 const readActiveLog = async (): Promise<string> => {
   // File writes are fire-and-forget so logging never blocks a request.
@@ -283,7 +279,7 @@ test("does not append through an active log symlink or change its target mode", 
       import path from "node:path";
       const { log } = await import(${JSON.stringify(new URL("../../src/lib/log.ts", import.meta.url).href)});
       const { paths, getLogPath } = await import(${JSON.stringify(new URL("../../src/lib/paths.ts", import.meta.url).href)});
-      log.setReporters([]);
+      log.level = -1;
       const target = path.join(process.env.HOME, "outside.log");
       await fs.writeFile(target, "untouched\\n");
       await fs.chmod(target, 0o644);
@@ -407,7 +403,7 @@ test("concurrent flushLogs calls both resolve", async () => {
   try {
     const script = `
       const { log, flushLogs } = await import(${JSON.stringify(new URL("../../src/lib/log.ts", import.meta.url).href)});
-      log.setReporters([]);
+      log.level = -1;
       log.error("before concurrent flushes");
       await Promise.all([flushLogs(), flushLogs()]);
       process.stdout.write("flushed");

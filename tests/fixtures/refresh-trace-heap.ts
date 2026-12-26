@@ -131,7 +131,7 @@ const after = upstreamDeadlineCounts()
 // A socket's close reaches the client a poll phase later, and later still on Windows, so wait until
 // the mock has no connection left. A slow runner can still release the last socket after a few
 // rounds, so collect until both traces are gone or five seconds pass; a held trace stays reachable.
-await getUpstreamDispatcher().close()
+getUpstreamDispatcher().close()
 copilot.closeAllConnections()
 await waitForNoConnections(copilot)
 await flushLogs()

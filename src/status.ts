@@ -1,7 +1,6 @@
 // `copilot-relay status`: report whether a relay is running, and whether it works.
 
 import { defineCommand } from "citty"
-import type { Agent, RequestInit } from "undici"
 
 import type { AppConfig } from "~/lib/app-config"
 import { findMissingProgram, readBackgroundJob, type JobState } from "~/lib/background-job"
@@ -24,7 +23,7 @@ import {
   scrubSensitiveUrls,
 } from "~/lib/redact"
 import { readRecentRequests, type FailureCause, type RecentRequests } from "~/lib/recent-requests"
-import { loadUndici } from "~/lib/undici"
+import { checkHealth, describeError, localProbeTimeoutMs, probe, type ProbeResult } from "~/lib/relay-probe"
 import { formatUsd } from "~/lib/usage-report"
 import { readCostToday } from "~/lib/usage-totals"
 import { findNewerVersion, npmRegistry } from "~/lib/update-check"
@@ -47,15 +46,8 @@ const exitCodes = {
   running: 0,
 } as const
 
-const localProbeTimeoutMs = 5_000
 // Generous: a real Copilot round trip, not a local socket check.
 const deepProbeTimeoutMs = 60_000
-
-interface ProbeResult {
-  detail?: string
-  ms?: number
-  ok: boolean
-}
 
 /**
  * The resolved config as `status` reports it.
@@ -541,82 +533,6 @@ export const renderStatus = (status: RelayStatus, color = false, unicode = unico
   }
 
   return lines
-}
-
-let relayAgent: Agent | undefined
-
-/**
- * How the probes reach the relay's own listener: undici's fetch with a direct Agent of their own,
- * never the global dispatcher and never the upstream one. With NODE_USE_ENV_PROXY=1, Node's fetch
- * sends even a request to localhost through HTTP_PROXY unless NO_PROXY exempts it, so through a
- * proxy that refuses, status would report a healthy relay as unusable. upstreamProxy is for
- * Copilot and GitHub, not for this machine.
- *
- * An object, so a test can replace fetch.
- */
-export const relayListener = {
-  fetch: (url: string, init: RequestInit) => {
-    const undici = loadUndici()
-    relayAgent ??= new undici.Agent()
-    return undici.fetch(url, { ...init, dispatcher: relayAgent })
-  },
-}
-
-const probe = async (
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<{ body: unknown; ms: number; ok: boolean; status: number }> => {
-  const started = performance.now()
-  const response = await relayListener.fetch(url, {
-    ...init,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  const body = (await response.json().catch(() => undefined)) as unknown
-
-  return {
-    body,
-    ms: Math.round(performance.now() - started),
-    ok: response.ok,
-    status: response.status,
-  }
-}
-
-const describeError = (error: unknown): string => {
-  if (error instanceof Error) {
-    // AbortSignal.timeout() rejects fetch with a DOMException named TimeoutError.
-    return error.name === "TimeoutError" ? "timed out" : error.message
-  }
-
-  return String(error)
-}
-
-/**
- * Probes /healthz, which also reports the daemon's own version.
- *
- * The version rides along on a probe `status` already makes, so asking what is
- * running costs nothing extra. Absent for a daemon older than v0.3.1, which is
- * itself informative, so it stays optional rather than defaulting to the
- * caller's version - that substitution is the bug.
- */
-export const checkHealth = async (
-  baseUrl: string,
-): Promise<{ result: ProbeResult; version?: string }> => {
-  try {
-    const probeResult = await probe(`${baseUrl}/healthz`, {}, localProbeTimeoutMs)
-    const version = (probeResult.body as { version?: unknown } | undefined)
-      ?.version
-
-    return {
-      result:
-        probeResult.ok ?
-          { ms: probeResult.ms, ok: true }
-        : { detail: `http ${probeResult.status}`, ms: probeResult.ms, ok: false },
-      ...(typeof version === "string" && version ? { version } : {}),
-    }
-  } catch (error) {
-    return { result: { detail: describeError(error), ok: false } }
-  }
 }
 
 // The relay's apiKey, for a probe of a route it protects. /healthz is open, so

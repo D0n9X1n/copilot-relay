@@ -5,10 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { encode } from "gpt-tokenizer/encoding/o200k_base"
-import { Hono } from "hono"
 
 import { astraLimits, modelCatalogPayload, opusLimits, opus55Limits } from "../fixtures/model-limits"
-import type { ProxyConfig, ProxyEnv } from "../../src/lib/config"
+import type { ProxyConfig } from "../../src/lib/config"
 import type { ClaudeMessagesPayload, ClaudeStreamEventData } from "../../src/claude/types"
 
 // src/lib/paths reads the home directory on import, so redirect HOME and USERPROFILE (Windows) first.
@@ -137,22 +136,13 @@ for (const claudeUpstreamApi of ["auto", "messages"] as const) {
     }))
 
     try {
-      // Read Hono's cached JSON after the actual count handler to observe its
-      // input object, not just a separate caller-side serialization.
-      const countApp = new Hono<ProxyEnv>()
-      let afterCount: unknown
-      countApp.use("*", async (c, next) => {
-        c.set("config", config)
-        await next()
-        afterCount = await c.req.json()
-      })
-      countApp.route("/v1", claudeRoutes)
+      // Hand the handler a parsed payload the test keeps, to see whether it changes its input
+      // object, not just a separate caller-side serialization.
+      const afterCount = structuredClone(payload)
+      const request = new Request("http://localhost/v1/messages/count_tokens")
+      Object.defineProperty(request, "json", { value: async () => afterCount })
 
-      const directCount = await countApp.fetch(new Request("http://localhost/v1/messages/count_tokens", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      }))
+      const directCount = await claudeRoutes.countTokens({ config, request, requestId: "direct-count", bindings: {} })
 
       assert.equal(directCount.status, 200, await directCount.clone().text())
       assert.deepEqual(await directCount.json(), { input_tokens: expectedTokens })
