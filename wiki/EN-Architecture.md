@@ -140,7 +140,8 @@ translated history.
 | `src/copilot/client.ts` | Headers, tokens, retries, timing |
 | `src/copilot/chat.ts`, `src/copilot/responses.ts`, `src/copilot/native.ts` | One adapter per upstream route |
 | `src/copilot/models.ts`, `src/copilot/endpoint.ts` | Catalog, limits, effort, and the route choice |
-| `src/copilot/tool-schema.ts`, `src/copilot/stream.ts` | Tool schemas Copilot accepts; complete-stream checks |
+| `src/copilot/tool-schema.ts` | Tool schemas Copilot accepts |
+| `src/copilot/sse.ts`, `src/copilot/stream.ts` | Reads event streams; complete-stream checks |
 | **Shared** | |
 | `src/lib/app-config.ts`, `src/lib/config.ts`, `src/lib/state.ts` | Config file, hot reload, request snapshots |
 | `src/lib/auth.ts` | GitHub sign-in and Copilot token refresh |

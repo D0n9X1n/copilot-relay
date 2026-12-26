@@ -349,6 +349,12 @@ For a Claude model, `src/codex/messages.ts` translates both ways:
 - **`normalizeChatCompletionStream` in `src/copilot/stream.ts` holds the stop reason until the
   stream ends.** Late usage is kept and cannot replace the reason.
 - **A stream without a stop reason is an error**, never a finished reply.
+- **`handleNativeMessages` in `src/copilot/native.ts` lets go of the conversation once it was sent**,
+  since the reply can stream for minutes (`answerNativeRequest`). Only a turn that offers WebSearch
+  keeps it, because the pass after a search sends it again.
+- **Text the relay builds for an upstream body goes through `flatText`** in `src/lib/flat-text.ts`. One
+  joined or sliced string, or one object with a deleted key, makes V8 write the whole body about
+  twice as slowly. The bytes are the same.
 
 ## WebSearch
 
