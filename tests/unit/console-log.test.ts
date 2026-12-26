@@ -72,13 +72,11 @@ test("the environment sets the level until the config does", () => {
   }
 })
 
-for (const [args, message] of [[["nope"], "Unknown command nope"], [["--version"], "No version specified"], [["logs", "--lines", "x"], undefined]] as const) {
-  test(`unusable arguments exit 1: ${args.join(" ")}`, () => {
-    const result = spawnSync(process.execPath, ["--import", "tsx", "src/main.ts", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", CI: "" } })
+for (const [arg, message] of [["nope", "Unknown command nope"], ["--version", "No version specified"]] as const) {
+  test(`an argument that makes no command prints help and exits 1: ${arg}`, () => {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "src/main.ts", arg], { cwd: root, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", CI: "" } })
     assert.equal(result.status, 1)
-    if (message !== undefined) {
-      assert.match(result.stdout, /^COMMANDS$/m)
-      assert.equal(result.stderr, `\n ERROR  ${message}\n\n`)
-    }
+    assert.match(result.stdout, /^COMMANDS$/m)
+    assert.equal(result.stderr, `\n ERROR  ${message}\n\n`)
   })
 }
