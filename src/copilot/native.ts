@@ -1,5 +1,3 @@
-import { events } from "fetch-event-stream"
-
 import type {
   ClaudeMessage,
   ClaudeMessagesPayload,
@@ -33,6 +31,7 @@ import {
   resolveModelReasoningEffort,
 } from "./models"
 import { selectCopilotEndpoint } from "./endpoint"
+import { readSseEvents } from "./sse"
 import {
   createCopilotRequestSignal,
   fetchCopilot,
@@ -499,7 +498,7 @@ async function* nativeEvents(response: Response): AsyncGenerator<NativeEvent> {
 
   let sawStopReason = false
   let sawMessageStop = false
-  for await (const event of events(response)) {
+  for await (const event of readSseEvents(response)) {
     if (!event.data || event.data === "[DONE]") {
       continue
     }

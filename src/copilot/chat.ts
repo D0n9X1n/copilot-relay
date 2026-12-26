@@ -1,6 +1,4 @@
 // Internal Copilot chat API wrapper used by the Claude route and startup preflight.
-import { events } from "fetch-event-stream"
-
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
 import { log } from "~/lib/log"
@@ -14,6 +12,7 @@ import { boundModelOutputTokens, getCachedCopilotModel, resolveModelReasoningEff
 import { requireCopilotEndpoint } from "~/copilot/endpoint"
 import { buildChatRequestPayload, orderNeonToolResults, type ChatCompletionsRequestPayload } from "./chat-payload"
 import { markDiscardedResponse } from "~/lib/request-trace"
+import { readSseEvents } from "~/copilot/sse"
 import { collectChatCompletionStream, normalizeChatCompletionStream, type ChatStreamEvent } from "~/copilot/stream"
 import {
   createCopilotRequestSignal,
@@ -343,7 +342,7 @@ export const createChatCompletions = async (
   }
 
   if (compatiblePayload.stream) {
-    return completeResponse(normalizeChatCompletionStream(events(response)))
+    return completeResponse(normalizeChatCompletionStream(readSseEvents(response)))
   }
 
   return readCopilotJson<ChatCompletionResponse>(
@@ -404,7 +403,7 @@ async function createResponses(
   }
 
   if (payload.stream) {
-    return normalizeChatCompletionStream(translateResponsesStreamToChatCompletionStream(events(response)))
+    return normalizeChatCompletionStream(translateResponsesStreamToChatCompletionStream(readSseEvents(response)))
   }
 
   return translateResponsesToChatCompletion(
