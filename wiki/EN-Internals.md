@@ -17,7 +17,7 @@ source symbol that holds each one. [Architecture](EN-Architecture.md) maps modul
   before it contacts GitHub or Copilot.
 - **Every start failure is logged.** A background job has no terminal to print it on.
 - **Each command loads its own modules** (`src/main.ts`). A module stays in memory for as long as the
-  relay runs, so `start` loads no setup, status or help code. `tests/unit/cli-startup.test.ts` holds it.
+  relay runs, so `start` loads no setup or status code. `tests/unit/cli-startup.test.ts` holds it.
 
 ### Young generation relaunch
 
@@ -349,6 +349,12 @@ For a Claude model, `src/codex/messages.ts` translates both ways:
 - **`normalizeChatCompletionStream` in `src/copilot/stream.ts` holds the stop reason until the
   stream ends.** Late usage is kept and cannot replace the reason.
 - **A stream without a stop reason is an error**, never a finished reply.
+- **`handleNativeMessages` in `src/copilot/native.ts` lets go of the conversation once it was sent**,
+  since the reply can stream for minutes (`answerNativeRequest`). Only a turn that offers WebSearch
+  keeps it, because the pass after a search sends it again.
+- **Text the relay builds for an upstream body goes through `flatText`** in `src/lib/flat-text.ts`. One
+  joined or sliced string, or one object with a deleted key, makes V8 write the whole body about
+  twice as slowly. The bytes are the same.
 
 ## WebSearch
 
@@ -440,8 +446,12 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
   and the schema turn included.
 - **A tokenizer the catalog names replaces the padding for Claude models.** The extra 15% would make
   Claude Code compact too early.
-- **`gpt-tokenizer` is a dev dependency.** The build bundles the encodings the relay uses, and
-  `tsdown.config.ts` must keep copying its license.
+- **Nothing is loaded before the first count.** `src/lib/bpe.ts` then reads the encoding's table and
+  keeps it as one buffer with a hash index, about 5 MB. The same table as JavaScript strings takes
+  over 50 MB.
+- **The tables are generated, not checked in.** `npm ci` runs `scripts/token-tables.mjs`, which writes
+  `tokens/` from the `gpt-tokenizer` dev dependency. The package ships `tokens/` with that library's
+  license.
 
 ## Upstream connections, retries and deadlines
 
@@ -506,8 +516,8 @@ GitHub.
 
 - **One operation owns one deadline** (`src/lib/deadline.ts`): upload, discovery, searches and
   inference share it. A caller's own deadline, such as a probe's, is never reset.
-- **It starts after the capture folder is ready** (`RequestTrace.create`). A slow disk must not use
-  the upstream time.
+- **It starts after a full capture's folder is ready** (`RequestTrace.create`). A slow disk must not
+  use the upstream time.
 - **It is released when the client response settles.** A timer would keep the finished request in
   memory.
 
@@ -525,8 +535,13 @@ GitHub.
 `RequestTrace` in `src/lib/request-trace.ts` records a request.
 [Logs and troubleshooting](EN-Logging-Troubleshooting.md) has the folders, limits and verdicts.
 
-- **Recording never changes a request.** It copies the chunks the consumer reads and reads no more.
-  A slow disk or a full queue marks the capture incomplete.
+- **Recording never changes a request.** It keeps the chunks the consumer reads, by reference, and
+  reads no more. A slow disk or a full queue marks the capture incomplete.
+- **A failure capture stays in memory until the request needs it.** It goes to disk when
+  `keepFailureCapture` says so, when it holds too much (`maxHeldResponseBytes`, `maxHeldBytes`), or
+  at shutdown (`flushCaptures`). A crash loses what is held. A full capture is written as it arrives.
+- **Only a capture that is kept is synced**, its bodies before the final manifest. After a power loss
+  the manifest must not call missing bodies complete.
 - **Incomplete is never called complete.** The pending manifest stays until the last step, also
   while a clean capture is deleted.
 - **`keepFailureCapture` keeps a capture when in doubt.** A failure seen once counts, whatever comes
@@ -571,6 +586,11 @@ GitHub.
 - **The file is closed after one idle second.** Windows cannot move a folder with an open file.
 - **A failed write never fails a request, and a log line never keeps one in memory.** The writer and
   the console run outside the request's async context (`outsideRequests`).
+- **The console line is made in `src/lib/console-log.ts`**: a plain prefix in CI, otherwise an icon,
+  with color and the time in a terminal. Errors go to stderr. A repeated entry is counted instead of
+  printed again.
+- **citty is a dev dependency that the build includes**, with `src/lib/citty-colors.ts` in place of
+  consola, which it imports. An install loads neither package.
 - **`status` counts requests from log text** (`src/lib/recent-requests.ts`). A changed wording
   breaks the count; `tests/integration/recent-requests.test.ts` checks it against real entries.
 

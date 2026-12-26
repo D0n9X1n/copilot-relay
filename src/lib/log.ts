@@ -6,9 +6,8 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks"
 import timers from "node:timers"
 import { inspect } from "node:util"
 
-import consola from "consola"
-
 import type { LogLevelName } from "~/lib/app-config"
+import { defaultConsoleLevel, logLevels, printToConsole, type LogMethod } from "~/lib/console-log"
 import { sameFile, sameOpenedFile } from "~/lib/file-identity"
 import { getLogPath, paths } from "~/lib/paths"
 import { redactedMarker, scrubSensitiveUrls } from "~/lib/redact"
@@ -22,20 +21,6 @@ export const datedLogFilePattern = new RegExp(
   `^${paths.logFileBaseName}\\.(\\d{4})-(\\d{2})-(\\d{2})\\.log$`,
 )
 
-const consolaLevelByName: Record<LogLevelName, number> = {
-  error: 0,
-  info: 3,
-  debug: 4,
-}
-
-// Keep runtime logging intentionally small: error carries full failure context,
-// info is operational status, and debug is detailed tracing for local diagnosis.
-const fileLevelByMethod: Record<string, number> = {
-  error: consolaLevelByName.error,
-  info: consolaLevelByName.info,
-  debug: consolaLevelByName.debug,
-}
-
 const loggingSuppressed = new AsyncLocalStorage<boolean>()
 const consoleSuppressed = new AsyncLocalStorage<boolean>()
 
@@ -45,7 +30,7 @@ export const withoutConsoleLogging = <T>(run: () => T): T => consoleSuppressed.r
 // True inside withoutLogging, where no log method writes anything.
 export const isLoggingSuppressed = (): boolean => loggingSuppressed.getStore() === true
 
-let currentLogLevel = consolaLevelByName.info
+let currentLogLevel = logLevels.info
 const registeredLogSecrets = new Set<string>()
 const logSecretForms = new Set<string>()
 let logSecretPattern: RegExp | undefined
@@ -139,11 +124,11 @@ const boundLogText = (value: string, maxBytes: number): string => {
   return bytes.subarray(0, end).toString("utf8") + truncatedMarker
 }
 
-export const isDebugLogging = (): boolean => currentLogLevel >= consolaLevelByName.debug
+export const isDebugLogging = (): boolean => currentLogLevel >= logLevels.debug
 
 export const setLogLevel = (level: LogLevelName): void => {
-  currentLogLevel = consolaLevelByName[level]
-  consola.level = consolaLevelByName[level]
+  currentLogLevel = logLevels[level]
+  log.level = logLevels[level]
 }
 
 /**
@@ -151,7 +136,7 @@ export const setLogLevel = (level: LogLevelName): void => {
  *
  * `breakLength: Infinity` matters as much as the depth cap: without it a payload spans thousands
  * of physical lines, which fills the log and gives a line search a fragment instead of the entry.
- * Raw line separators must survive until redaction; wrapFileLog then escapes them.
+ * Raw line separators must survive until redaction; writeEntry then escapes them.
  */
 const formatLogValue = (value: unknown): string =>
   (typeof value === "string" ? value :
@@ -241,7 +226,7 @@ const ensureLogDirectory = async (): Promise<Array<Stats>> => {
 
 interface LogEntry {
   filePath: string
-  // Already rendered: wrapFileLog renders each entry once, so the console and the file carry the
+  // Already rendered: writeEntry renders each entry once, so the console and the file carry the
   // same redacted text. Rendering it again here could let the two diverge.
   line: string
 }
@@ -482,70 +467,65 @@ const cleanupLogsIfDue = async (): Promise<void> => {
  * The single boundary where every logged value becomes redacted text.
  *
  * Each argument is rendered exactly once and scrubbed once, and the identical
- * array of strings goes to both the file and the console. Scrubbing only on the
+ * string goes to both the file and the console. Scrubbing only on the
  * way to disk would leave the original object on the console - the screen a
  * user screenshots into an issue - so the two sinks must not diverge.
  *
- * Rendering is skipped only when neither sink would emit, so the cost matches
- * the old behavior at info level. The console gate is read from consola rather
- * than assumed equal to currentLogLevel: if the two ever diverge, rendering
- * must follow whichever sink is still emitting, or that sink gets raw values.
+ * Rendering is skipped only when neither sink would emit. The two levels are
+ * read apart, because a test or CONSOLA_LEVEL can set the console's alone.
  */
-const wrapFileLog = <T extends (...args: Array<unknown>) => unknown>(
-  level: string,
-  fn: T,
-): T =>
-  ((...args: Array<unknown>) => {
-    if (loggingSuppressed.getStore()) {
-      return
-    }
+const writeEntry = (method: LogMethod, args: Array<unknown>): void => {
+  if (loggingSuppressed.getStore()) {
+    return
+  }
 
-    const methodLevel = fileLevelByMethod[level] ?? consolaLevelByName.info
-    const writesToFile = methodLevel <= currentLogLevel
-    const quiet = consoleSuppressed.getStore() === true
-    const writesToConsole = !quiet && methodLevel <= consola.level
+  const writesToFile = logLevels[method] <= currentLogLevel
+  const writesToConsole = logLevels[method] <= log.level && consoleSuppressed.getStore() !== true
+  if (!writesToFile && !writesToConsole) {
+    return
+  }
 
-    // The console sink runs outside the caller's request too: consola throttles repeated entries
-    // with a timer it keeps on the shared logger, which would otherwise hold that request.
-    if (!writesToFile && !writesToConsole) {
-      return quiet ? undefined : outsideRequests(() => fn(...args))
-    }
+  // Redact before escaping or bounding: raw separators delimit URLs, and a
+  // size cap must never turn a complete registered secret into a leaked prefix.
+  const text = boundLogText(
+    args
+      .map((value) =>
+        boundLogText(
+          escapeLogLineSeparators(scrubLogSecrets(scrubSensitiveUrls(formatLogValue(value)))),
+          maxLogArgumentBytes,
+        ),
+      )
+      .join(" "),
+    maxLogPayloadBytes,
+  )
 
-    // Redact before escaping or bounding: raw separators delimit URLs, and a
-    // size cap must never turn a complete registered secret into a leaked prefix.
-    const rendered = [
-      boundLogText(
-        args
-          .map((value) =>
-            boundLogText(
-              escapeLogLineSeparators(scrubLogSecrets(scrubSensitiveUrls(formatLogValue(value)))),
-              maxLogArgumentBytes,
-            ),
-          )
-          .join(" "),
-        maxLogPayloadBytes,
-      ),
-    ]
+  if (writesToFile) {
+    // File logging must never block the console path or fail a request. If
+    // the disk write fails, the entry is still printed. The entry is
+    // stamped and given its dated file here, so entries keep call order and one
+    // logged before local midnight lands in that day's file even when it is
+    // written after; there is no rotation timer to drift or miss.
+    const now = new Date()
+    queueLogEntry({ filePath: getLogPath(now), line: `${now.toISOString()} ${method} ${text}\n` })
+  }
 
-    if (writesToFile) {
-      // File logging must never block the console path or fail a request. If
-      // the disk write fails, the original consola call still runs. The entry is
-      // stamped and given its dated file here, so entries keep call order and one
-      // logged before local midnight lands in that day's file even when it is
-      // written after; there is no rotation timer to drift or miss.
-      const now = new Date()
-      queueLogEntry({
-        filePath: getLogPath(now),
-        line: `${now.toISOString()} ${level} ${rendered.join(" ")}\n`,
-      })
-    }
+  // Outside the caller's request too: a repeated entry waits on a timer, which would otherwise hold
+  // that request.
+  if (writesToConsole) {
+    outsideRequests(() => log.print(method, text))
+  }
+}
 
-    return quiet ? undefined : outsideRequests(() => fn(...rendered))
-  }) as T
-
-consola.error = wrapFileLog("error", consola.error.bind(consola))
-consola.info = wrapFileLog("info", consola.info.bind(consola))
-consola.debug = wrapFileLog("debug", consola.debug.bind(consola))
+export const log = {
+  /** The most detailed level the console prints; the file has its own. */
+  level: defaultConsoleLevel(),
+  print: printToConsole,
+  // error carries full failure context, info is operational status, and debug is detailed tracing
+  // for local diagnosis.
+  error: (...args: Array<unknown>): void => writeEntry("error", args),
+  info: (...args: Array<unknown>): void => writeEntry("info", args),
+  debug: (...args: Array<unknown>): void => writeEntry("debug", args),
+}
 
 /**
  * Calendar day a log file belongs to, or undefined when its name carries no
@@ -612,5 +592,3 @@ export const cleanupLogs = async (retentionDays: number): Promise<void> => {
       }),
   )
 }
-
-export const log = consola

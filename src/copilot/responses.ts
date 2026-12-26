@@ -11,13 +11,10 @@ import type {
 } from "~/copilot/types"
 
 import { HTTPError } from "~/lib/error"
+import { flatText } from "~/lib/flat-text"
 import { sanitizeUserIdentifier } from "./chat-payload"
+import { chunkEvent, type ChatStreamEvent } from "./stream"
 import { normalizeResponsesToolSchema } from "./tool-schema"
-
-interface ResponseStreamEventMessage {
-  data?: string
-  event?: string
-}
 
 export interface ResponsesApiResponse {
   id: string
@@ -273,7 +270,7 @@ function deriveResponsesCacheKey(
   // The 64-character limit applies to the wire user, not to the source of the digest.
   const user = payload.user
   if (user) {
-    return `cr-${createHash("sha256").update(user).digest("hex").slice(0, 32)}`
+    return flatText(`cr-${createHash("sha256").update(user).digest("hex").slice(0, 32)}`)
   }
 
   const systemPrompt = payload.messages.find((message) => message.role === "system")
@@ -283,7 +280,7 @@ function deriveResponsesCacheKey(
     return undefined
   }
 
-  return `cr-sys-${createHash("sha256").update(systemText).digest("hex").slice(0, 32)}`
+  return flatText(`cr-sys-${createHash("sha256").update(systemText).digest("hex").slice(0, 32)}`)
 }
 
 function getSystemPromptText(systemPrompt: Message | undefined): string {
@@ -370,8 +367,8 @@ export function translateResponsesToChatCompletion(
 }
 
 export async function* translateResponsesStreamToChatCompletionStream(
-  responseStream: AsyncIterable<ResponseStreamEventMessage>,
-): AsyncGenerator<ResponseStreamEventMessage> {
+  responseStream: AsyncIterable<{ data?: string }>,
+): AsyncGenerator<ChatStreamEvent> {
   // Responses streams can send deltas, done snapshots, and a final completed
   // payload. Track emitted suffixes so chat clients do not receive duplicates.
   const state: ResponseTranslationState = {
@@ -413,25 +410,18 @@ export async function* translateResponsesStreamToChatCompletionStream(
     }
 
     if (event.type === "response.output_item.added") {
-      const chunk = handleOutputItemAdded(state, event)
-      if (chunk) {
-        yield chunk
-      }
-
+      yield* handleOutputItemAdded(state, event)
       continue
     }
 
     if (event.type === "response.output_item.done") {
-      for (const chunk of handleOutputItemDone(state, event)) {
-        yield chunk
-      }
-
+      yield* handleOutputItemDone(state, event)
       continue
     }
 
     if (event.type === "response.reasoning_summary_text.delta") {
       if (event.delta) {
-        yield createRoleChunk(state)
+        yield* roleChunks(state)
         yield createChunk(state, { delta: { reasoning_text: event.delta } })
         state.reasoningTextSent = true
       }
@@ -442,7 +432,7 @@ export async function* translateResponsesStreamToChatCompletionStream(
     if (event.type === "response.output_text.delta") {
       const outputIndex = event.output_index ?? 0
       state.outputTextByIndex[outputIndex] = `${state.outputTextByIndex[outputIndex] ?? ""}${event.delta ?? ""}`
-      yield createRoleChunk(state)
+      yield* roleChunks(state)
       yield createChunk(state, { delta: { content: event.delta } })
       continue
     }
@@ -455,7 +445,7 @@ export async function* translateResponsesStreamToChatCompletionStream(
       )
       if (content) {
         state.outputTextByIndex[outputIndex] = `${state.outputTextByIndex[outputIndex] ?? ""}${content}`
-        yield createRoleChunk(state)
+        yield* roleChunks(state)
         yield createChunk(state, { delta: { content } })
       }
 
@@ -468,7 +458,7 @@ export async function* translateResponsesStreamToChatCompletionStream(
       }
 
       state.toolArgumentsByIndex[event.output_index] = `${state.toolArgumentsByIndex[event.output_index] ?? ""}${event.delta ?? ""}`
-      yield createRoleChunk(state)
+      yield* roleChunks(state)
       yield createChunk(state, {
         delta: {
           tool_calls: [
@@ -496,7 +486,7 @@ export async function* translateResponsesStreamToChatCompletionStream(
       )
       if (content) {
         state.toolArgumentsByIndex[event.output_index] = `${state.toolArgumentsByIndex[event.output_index] ?? ""}${content}`
-        yield createRoleChunk(state)
+        yield* roleChunks(state)
         yield createChunk(state, {
           delta: {
             tool_calls: [
@@ -531,9 +521,7 @@ export async function* translateResponsesStreamToChatCompletionStream(
           continue
         }
 
-        for (const chunk of handleOutputItemDone(state, { type: "response.output_item.done", output_index, item })) {
-          yield chunk
-        }
+        yield* handleOutputItemDone(state, { type: "response.output_item.done", output_index, item })
       }
 
       const reasoningText = getResponsesReasoningText({
@@ -541,24 +529,16 @@ export async function* translateResponsesStreamToChatCompletionStream(
         reasoning: event.response.reasoning,
       })
       if (reasoningText && !state.reasoningTextSent) {
-        yield createRoleChunk(state)
+        yield* roleChunks(state)
         yield createChunk(state, { delta: { reasoning_text: reasoningText } })
         state.reasoningTextSent = true
       }
 
-      yield createChunk(
-        {
-          ...state,
-          responseId: event.response.id,
-          createdAt: event.response.created_at,
-          model: event.response.model,
-        },
-        {
-          delta: {},
-          finishReason: completion.choices[0]?.finish_reason,
-          usage: translateUsage(event.response.usage),
-        },
-      )
+      yield createChunk(state, {
+        delta: {},
+        finishReason: completion.choices[0]?.finish_reason,
+        usage: translateUsage(event.response.usage),
+      })
       completed = true
     }
   }
@@ -573,19 +553,19 @@ export async function* translateResponsesStreamToChatCompletionStream(
 function handleOutputItemAdded(
   state: ResponseTranslationState,
   event: ResponsesStreamEnvelope,
-): ResponseStreamEventMessage | undefined {
+): Array<ChatStreamEvent> {
   if (event.item?.type === "message") {
-    return createRoleChunk(state)
+    return roleChunks(state)
   }
 
   if (event.item?.type === "reasoning") {
     const reasoningText = getSummaryText(event.item.summary)
     if (!reasoningText) {
-      return undefined
+      return []
     }
 
     state.reasoningTextSent = true
-    return createChunk(state, { delta: { reasoning_text: reasoningText } })
+    return [createChunk(state, { delta: { reasoning_text: reasoningText } })]
   }
 
   if (
@@ -596,7 +576,7 @@ function handleOutputItemAdded(
     state.started = true
     state.toolStartedByIndex[event.output_index] = true
     state.toolArgumentsByIndex[event.output_index] = initialArguments
-    return createChunk(state, {
+    return [createChunk(state, {
       delta: {
         role: "assistant",
         tool_calls: [
@@ -611,16 +591,16 @@ function handleOutputItemAdded(
           },
         ],
       },
-    })
+    })]
   }
 
-  return undefined
+  return []
 }
 
 function handleOutputItemDone(
   state: ResponseTranslationState,
   event: ResponsesStreamEnvelope,
-): Array<ResponseStreamEventMessage> {
+): Array<ChatStreamEvent> {
   if (event.item?.type === "reasoning") {
     const reasoningText = getSummaryText(event.item.summary)
     if (!reasoningText || state.reasoningTextSent) {
@@ -643,7 +623,7 @@ function handleOutputItemDone(
     }
 
     state.outputTextByIndex[outputIndex] = `${state.outputTextByIndex[outputIndex] ?? ""}${content}`
-    return [createRoleChunk(state), createChunk(state, { delta: { content } })]
+    return [...roleChunks(state), createChunk(state, { delta: { content } })]
   }
 
   if (
@@ -651,7 +631,7 @@ function handleOutputItemDone(
     && event.output_index !== undefined
   ) {
     const outputIndex = event.output_index
-    const chunks: Array<ResponseStreamEventMessage> = []
+    const chunks: Array<ChatStreamEvent> = []
 
     if (!state.toolStartedByIndex[outputIndex]) {
       const initialArguments = event.item.arguments ?? ""
@@ -686,7 +666,7 @@ function handleOutputItemDone(
     if (content) {
       state.toolArgumentsByIndex[outputIndex] = `${state.toolArgumentsByIndex[outputIndex] ?? ""}${content}`
       chunks.push(
-        createRoleChunk(state),
+        ...roleChunks(state),
         createChunk(state, {
           delta: {
             tool_calls: [
@@ -707,38 +687,35 @@ function handleOutputItemDone(
   return []
 }
 
-function createRoleChunk(
-  state: ResponseTranslationState,
-): ResponseStreamEventMessage {
+// The chunk that opens the reply, before its first content, and nothing afterwards.
+function roleChunks(state: ResponseTranslationState): Array<ChatStreamEvent> {
   if (state.started) {
-    return { data: "" }
+    return []
   }
 
   state.started = true
-  return createChunk(state, { delta: { role: "assistant" } })
+  return [createChunk(state, { delta: { role: "assistant" } })]
 }
 
 function createChunk(
   state: ResponseTranslationState,
   { delta, finishReason = null, usage }: CreateChunkOptions,
-): ResponseStreamEventMessage {
-  return {
-    data: JSON.stringify({
-      id: state.responseId,
-      object: "chat.completion.chunk",
-      created: state.createdAt,
-      model: state.model,
-      choices: [
-        {
-          index: 0,
-          delta,
-          finish_reason: finishReason,
-          logprobs: null,
-        },
-      ],
-      usage,
-    } satisfies ChatCompletionChunk),
-  }
+): ChatStreamEvent {
+  return chunkEvent({
+    id: state.responseId,
+    object: "chat.completion.chunk",
+    created: state.createdAt,
+    model: state.model,
+    choices: [
+      {
+        index: 0,
+        delta,
+        finish_reason: finishReason,
+        logprobs: null,
+      },
+    ],
+    usage,
+  })
 }
 
 function translateMessagesToResponsesInput(

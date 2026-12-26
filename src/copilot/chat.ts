@@ -1,8 +1,7 @@
 // Internal Copilot chat API wrapper used by the Claude route and startup preflight.
-import { events } from "fetch-event-stream"
-
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
+import { flatText } from "~/lib/flat-text"
 import { log } from "~/lib/log"
 import { sanitizeTerminalString } from "~/lib/redact"
 import {
@@ -14,6 +13,7 @@ import { boundModelOutputTokens, getCachedCopilotModel, resolveModelReasoningEff
 import { requireCopilotEndpoint } from "~/copilot/endpoint"
 import { buildChatRequestPayload, orderNeonToolResults, type ChatCompletionsRequestPayload } from "./chat-payload"
 import { markDiscardedResponse } from "~/lib/request-trace"
+import { readSseEvents } from "~/copilot/sse"
 import { collectChatCompletionStream, normalizeChatCompletionStream, type ChatStreamEvent } from "~/copilot/stream"
 import {
   createCopilotRequestSignal,
@@ -55,7 +55,7 @@ export const withOutputSchemaInstruction = (payload: ChatCompletionsPayload): Ch
   }
 
   const schema = JSON.stringify(payload.response_format.json_schema.schema)
-  const instruction = `Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${schema}`
+  const instruction = flatText(`Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${schema}`)
   return { ...payload, messages: [...payload.messages, { role: "user", content: instruction }] }
 }
 
@@ -109,7 +109,7 @@ const normalizeFinalAssistantPrefill = (
     return { ...payload, messages }
   }
 
-  const content = lastMessage.content.trimEnd()
+  const content = flatText(lastMessage.content.trimEnd())
   if (!content) {
     messages.pop()
     return { ...payload, messages }
@@ -343,7 +343,7 @@ export const createChatCompletions = async (
   }
 
   if (compatiblePayload.stream) {
-    return completeResponse(normalizeChatCompletionStream(events(response)))
+    return completeResponse(normalizeChatCompletionStream(readSseEvents(response)))
   }
 
   return readCopilotJson<ChatCompletionResponse>(
@@ -404,7 +404,7 @@ async function createResponses(
   }
 
   if (payload.stream) {
-    return normalizeChatCompletionStream(translateResponsesStreamToChatCompletionStream(events(response)))
+    return normalizeChatCompletionStream(translateResponsesStreamToChatCompletionStream(readSseEvents(response)))
   }
 
   return translateResponsesToChatCompletion(

@@ -8,7 +8,7 @@ import { promisify } from "node:util"
 import type { ProxyConfig } from "~/lib/config"
 import { getRelayBaseUrl } from "~/lib/address"
 import { log } from "~/lib/log"
-import { paths } from "~/lib/paths"
+import { backgroundProgramPath, paths, relayDisplayName } from "~/lib/paths"
 import { appVersion } from "~/lib/version"
 
 const execFileAsync = promisify(execFile)
@@ -110,17 +110,29 @@ const commandArgs = (command: string): Array<string> => {
  * line, so it still reads as a relay's (isRelayStartProcess). Linux shows the first 15 characters as
  * the program's name; the second space keeps the word start out of them.
  */
-export const relayProcessTitle = "copilot-relay  start"
+export const relayProcessTitle = `${relayDisplayName}  start`
+
+// ps prints a command without quotes, so the space in the relay's display name would split it in two.
+// Only the title itself and the background job's own program path are read as one word: another
+// program whose command merely contains the name is not a relay.
+const joinDisplayName = (command: string): string => {
+  if (command.trim() === relayProcessTitle) {
+    return "copilot-relay start"
+  }
+
+  const program = backgroundProgramPath()
+  return command.startsWith(`${program} `) ? `"${program}"${command.slice(program.length)}` : command
+}
 
 type CommandProof = "relay" | "nonrelay" | "unknown"
 
 const isDaemonCommand = (value: string | undefined) => value === "start" || value === "restart"
 
 // The Node script argument of `node [--import tsx] <entry> start|restart`, or
-// undefined for any other argv shape. The background job runs Node through a link
-// named copilot-relay.
+// undefined for any other argv shape. The background job runs Node under the relay's display name,
+// or as copilot-relay when version 1.0.1 or older installed it.
 const nodeDaemonEntry = (args: Array<string>): string | undefined => {
-  if (!/^(?:node|copilot-relay)(?:\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
+  if (!/^(?:node|copilot-relay|copilot relay)(?:\.exe)?$/i.test(posix.basename(args[0] ?? ""))) {
     return undefined
   }
 
@@ -150,7 +162,7 @@ const resolveEntry = (entry: string, cwd: string | undefined): string | undefine
 }
 
 export const isRelayStartProcess = (command: string, cwd?: string): boolean => {
-  const args = commandArgs(command)
+  const args = commandArgs(joinDisplayName(command))
   if (/^copilot-relay(?:\.cmd|\.exe)?$/i.test(posix.basename(args[0] ?? "")) && isDaemonCommand(args[1])) {
     return true
   }

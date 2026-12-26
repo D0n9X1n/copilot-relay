@@ -46,14 +46,13 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.14.4",
-    "citty": "^0.1.6",
-    "consola": "^3.4.2",
     "fetch-event-stream": "^0.1.6",
     "hono": "^4.9.9",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "citty": "^0.1.6",
     "gpt-tokenizer": "^3.4.0",
     "tsdown": "^0.15.6",
     "tsx": "^4.20.6",

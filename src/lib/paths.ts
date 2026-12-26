@@ -20,6 +20,13 @@ const codexCatalogPath = path.join(appDir, "codex-models.json")
 // Daily token and cost totals, written by the running relay; see usage-totals.ts.
 const usagePath = path.join(appDir, "usage.json")
 
+/** The name a running relay shows in ps, Activity Monitor and Task Manager, in place of node. */
+export const relayDisplayName = "Copilot Relay"
+// The background job runs Node through this file, because Task Manager and the Login Items of macOS
+// show a program's file name.
+export const backgroundProgramPath = (): string =>
+  path.join(appDir, "background", process.platform === "win32" ? `${relayDisplayName}.exe` : relayDisplayName)
+
 /**
  * Local-date stamp used in log file names.
  *

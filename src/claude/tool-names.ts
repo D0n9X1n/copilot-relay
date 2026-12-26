@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto"
 
 import type { ClaudeTool } from "~/claude/types"
+import { flatText } from "~/lib/flat-text"
 
 const strictToolNameCharsPattern = /^[A-Za-z0-9_-]+$/
 const dottedToolNameCharsPattern = /^[A-Za-z0-9_.-]+$/
@@ -44,7 +45,7 @@ const getAllowedNamePattern = (allowDots: boolean): RegExp =>
 const cleanToolName = (name: string, allowDots: boolean): string => {
   const invalidCharsPattern = allowDots ? /[^A-Za-z0-9_.-]/g : /[^A-Za-z0-9_-]/g
   const cleaned = name.replace(invalidCharsPattern, "_").replace(/_+/g, "_")
-  return cleaned.replace(/^_+|_+$/g, "") || "tool"
+  return flatText(cleaned.replace(/^_+|_+$/g, "") || "tool")
 }
 
 const isValidToolName = (
@@ -72,7 +73,7 @@ const makeValidToolName = (
 
   const hash = makeHash(name)
   const prefixLength = maxNameLength - hash.length - 1
-  return `${cleaned.slice(0, prefixLength)}_${hash}`
+  return flatText(`${cleaned.slice(0, prefixLength)}_${hash}`)
 }
 
 const makeUniqueToolName = (
@@ -89,7 +90,7 @@ const makeUniqueToolName = (
   for (let index = 2; ; index++) {
     const suffix = `_${makeHash(`${name}:${index}`)}`
     const prefixLength = maxNameLength - suffix.length
-    const next = `${cleanToolName(name, allowDots).slice(0, prefixLength)}${suffix}`
+    const next = flatText(`${cleanToolName(name, allowDots).slice(0, prefixLength)}${suffix}`)
     if (!used.has(next)) {
       return next
     }

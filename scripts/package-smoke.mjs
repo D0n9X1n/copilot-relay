@@ -116,6 +116,12 @@ try {
       await fs.readFile(path.join(root, "node_modules", "gpt-tokenizer", "LICENSE"), "utf8"),
     )
 
+    // citty is built into dist/, so its MIT license must travel with it.
+    assert.equal(
+      await fs.readFile(path.join(installed, "dist", "citty.LICENSE"), "utf8"),
+      await fs.readFile(path.join(root, "node_modules", "citty", "LICENSE"), "utf8"),
+    )
+
     for (const [location, dependency] of Object.entries(lock.packages)) {
       if (!location || dependency.dev) {
         continue

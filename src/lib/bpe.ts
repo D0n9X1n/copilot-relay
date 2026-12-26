@@ -234,17 +234,51 @@ const countMergedParts = (bytes: Uint8Array, findRank: FindRank): number => {
   return parts
 }
 
+const encoder = new TextEncoder()
+
+// How many bytes the text from start to end takes in UTF-8.
+const utf8Length = (text: string, start: number, end: number): number => {
+  let length = 0
+  for (let index = start; index < end; index++) {
+    const code = text.charCodeAt(index)
+    if (code < 0x80) {
+      length += 1
+    } else if (code < 0x800) {
+      length += 2
+    } else if (code >= 0xd800 && code < 0xdc00 && index + 1 < end && (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
+      // A surrogate pair: two code units, four bytes.
+      length += 4
+      index++
+    } else {
+      // A lone surrogate counts here too: it is encoded as U+FFFD.
+      length += 3
+    }
+  }
+
+  return length
+}
+
 /** Loads an encoding's table and returns its counter. Text that spells a special token is plain text. */
 export const loadTokenCounter = async (encoding: Encoding): Promise<TokenCounter> => {
   const { table, pieces } = encodings[encoding]
   const findRank = indexTable(await readTable(table))
 
   return (text) => {
+    // Encoded once for the whole text: a piece is then a range of these bytes, with nothing to
+    // allocate for it. The pieces cover the text without a gap.
+    const bytes = encoder.encode(text)
+    const isAscii = bytes.length === text.length
     let tokens = 0
-    for (const [piece] of text.matchAll(pieces)) {
-      const bytes = Buffer.from(piece)
-      const isOneToken = findRank(bytes, 0, bytes.length) >= 0
-      tokens += isOneToken ? 1 : countMergedParts(bytes, findRank)
+    let pieceStart = 0
+    let byteStart = 0
+    pieces.lastIndex = 0
+    while (pieces.test(text)) {
+      const pieceEnd = pieces.lastIndex
+      const byteEnd = isAscii ? pieceEnd : byteStart + utf8Length(text, pieceStart, pieceEnd)
+      const isOneToken = findRank(bytes, byteStart, byteEnd) >= 0
+      tokens += isOneToken ? 1 : countMergedParts(bytes.subarray(byteStart, byteEnd), findRank)
+      pieceStart = pieceEnd
+      byteStart = byteEnd
     }
 
     return tokens

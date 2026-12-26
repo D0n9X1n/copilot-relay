@@ -48,6 +48,6 @@ test("start loads no other command, setup code or TOML parser", (t) => {
   const loaded = modulesLoadedBy(["start"], home)
 
   assert.ok(loaded.includes("src/routes/claude.ts"), loaded.join("\n"))
-  const unneeded = /^src\/(?:auth|background|cache|completion|launch|logs|models|models-select|replay|restart|setup|status|stop|usage)\.ts$|^src\/lib\/(?:help|completion|client-|claude-|copilot-setup|setup-|background-job)|^src\/codex\/setup|smol-toml/
+  const unneeded = /^src\/(?:auth|background|cache|completion|launch|logs|models|models-select|replay|restart|setup|status|stop|usage)\.ts$|^src\/lib\/(?:completion|client-|claude-|copilot-setup|setup-|background-job)|^src\/codex\/setup|smol-toml/
   assert.deepEqual(loaded.filter((file) => unneeded.test(file)), [])
 })

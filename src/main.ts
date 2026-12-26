@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 // CLI entrypoint: wires top-level commands without owning runtime behavior.
-import { defineCommand, runMain } from "citty"
+import { defineCommand } from "citty"
+
+import { runMain } from "./lib/help"
 
 // Each command's module loads when it is named, so the relay keeps nothing of the other commands in
 // memory. Help and completion load them all, to list them.
@@ -28,19 +30,14 @@ const main = defineCommand({
   },
 })
 
-const showUsage: typeof import("./lib/help").showHelp = async (command, parent) => {
-  const { showHelp } = await import("./lib/help")
-  await showHelp(command, parent)
-}
-
 // A search accepts arbitrary words. Only this leading pair selects the editing command; handing
 // both the parent and a subcommand to citty would run the listing after the editor returns.
 const rawArgs = process.argv.slice(2)
 if (rawArgs[0] === "models" && rawArgs[1] === "select") {
   const { modelsSelect } = await import("./models-select")
-  await runMain(modelsSelect, { rawArgs: rawArgs.slice(2), showUsage })
+  await runMain(modelsSelect, rawArgs.slice(2))
 } else {
   // What follows launch's -- belongs to the client it starts, whose --help is not the relay's.
   const end = rawArgs[0] === "launch" ? rawArgs.indexOf("--") : -1
-  await runMain(main, { rawArgs: end === -1 ? rawArgs : rawArgs.slice(0, end), showUsage })
+  await runMain(main, end === -1 ? rawArgs : rawArgs.slice(0, end))
 }

@@ -34,13 +34,13 @@ ended.
 
 ## Its name
 
-The relay runs as `copilot-relay`, not `node`, so you can find it among other Node programs:
+The relay runs as `Copilot Relay`, not `node`, so you can find it among other Node programs:
 
-| System | Where it says `copilot-relay` | Where it does not |
+| System | Where it says `Copilot Relay` | Where it does not |
 | --- | --- | --- |
 | macOS | Activity Monitor, `ps`, and **Login Items** in System Settings, which may list it under Node.js Foundation | `top` says `node` |
 | Linux | `ps`, `top`, `htop` | |
-| Windows | **Details** in Task Manager and `tasklist`, as `copilot-relay.exe` | **Processes** in Task Manager shows Node's own description, "Node.js JavaScript Runtime" |
+| Windows | **Details** in Task Manager and `tasklist`, as `Copilot Relay.exe` | **Processes** in Task Manager shows Node's own description, "Node.js JavaScript Runtime" |
 
 If your computer blocks programs in your own folder, the relay runs as `node` instead.
 

@@ -140,14 +140,16 @@ translated history.
 | `src/copilot/client.ts` | Headers, tokens, retries, timing |
 | `src/copilot/chat.ts`, `src/copilot/responses.ts`, `src/copilot/native.ts` | One adapter per upstream route |
 | `src/copilot/models.ts`, `src/copilot/endpoint.ts` | Catalog, limits, effort, and the route choice |
-| `src/copilot/tool-schema.ts`, `src/copilot/stream.ts` | Tool schemas Copilot accepts; complete-stream checks |
+| `src/copilot/tool-schema.ts` | Tool schemas Copilot accepts |
+| `src/copilot/sse.ts`, `src/copilot/stream.ts` | Reads event streams; complete-stream checks |
 | **Shared** | |
 | `src/lib/app-config.ts`, `src/lib/config.ts`, `src/lib/state.ts` | Config file, hot reload, request snapshots |
 | `src/lib/auth.ts` | GitHub sign-in and Copilot token refresh |
 | `src/lib/upstream-dispatcher.ts` | The one connection pool for Copilot and GitHub, with `upstreamProxy` |
-| `src/lib/preflight.ts`, `src/lib/tokenizer.ts` | Startup checks; token counting |
+| `src/lib/preflight.ts` | Startup checks |
+| `src/lib/tokenizer.ts`, `src/lib/bpe.ts` | Token counting: the chat format's overhead; the encodings |
 | `src/lib/lifecycle.ts` | Finds and stops relay processes; the pid file |
-| `src/lib/log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
+| `src/lib/log.ts`, `src/lib/console-log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
 | `src/lib/atomic-file.ts`, `src/lib/stable-read.ts`, `src/lib/file-identity.ts` | Safe reads and replacement of user files |
 | `src/lib/terminal.ts` | Tables, marks and color for every view |
 
@@ -161,9 +163,8 @@ translated history.
 3. `setupProxyAuth` loads or refreshes the GitHub and Copilot tokens.
 4. `validateUpstream` checks every selected ID and its route against the catalog, and sends one
    short request to the default model only.
-5. `preloadTokenizers` loads the tokenizers those models use.
-6. `startServer` binds the socket, and `writeRelayPidFile` records the process.
-7. `watchAppConfig` watches the config for hot reload.
+5. `startServer` binds the socket, and `writeRelayPidFile` records the process.
+6. `watchAppConfig` watches the config for hot reload.
 
 A failed check stops startup before the socket is bound. The other selected models are not tried.
 The GitHub user lookup runs beside these steps and nothing waits for it. `start` never writes client
@@ -199,7 +200,7 @@ Everything the relay writes for itself is under `~/.copilot-relay/`:
 | `backups/`, `imports/` | First originals of changed settings; the Claude Desktop import file |
 | `usage.json` | Daily token and cost totals per model and route |
 | `update-check.json` | The last answer from npm |
-| `background/` | The background job's link to Node, named `copilot-relay` |
+| `background/` | The background job's link to Node, named `Copilot Relay` |
 
 A capture folder holds `meta.json`, `client-request.bin`, `client-response.bin`, and
 `upstream-<order>-request.bin` and `-response.bin` for each upstream call.
