@@ -57,6 +57,9 @@ const readCommandOutput = async (
   try {
     const { stdout } = await execFileAsync(file, args, {
       maxBuffer: 1024 * 1024,
+      // lsof can block on an unresponsive disk or process. Its answer is then unknown, like any
+      // other failure, instead of a status or stop that never returns.
+      timeout: 30_000,
       windowsHide: true,
     })
     return String(stdout)
