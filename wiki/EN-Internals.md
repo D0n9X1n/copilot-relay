@@ -537,8 +537,10 @@ reports no cache writes, and neither explains why Chat sometimes refuses.
 - **A failure capture stays in memory until the request needs it.** It goes to disk when
   `keepFailureCapture` says so, when it holds too much (`maxHeldResponseBytes`, `maxHeldBytes`), or
   at shutdown (`flushCaptures`). A crash loses what is held. A full capture is written as it arrives.
-- **Only a capture that is kept is synced**, its bodies before the final manifest. After a power loss
-  the manifest must not call missing bodies complete.
+- **The pending manifest is synced before the first body is written**, with its folder where the
+  system allows. Cleanup skips a capture whose manifest it cannot read, so after a power loss the
+  bodies would stay for good. The bodies of a kept capture are synced before the final manifest, which
+  must not call missing bodies complete.
 - **Incomplete is never called complete.** The pending manifest stays until the last step, also
   while a clean capture is deleted.
 - **`keepFailureCapture` keeps a capture when in doubt.** A failure seen once counts, whatever comes

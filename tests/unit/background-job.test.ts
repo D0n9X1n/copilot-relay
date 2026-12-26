@@ -214,6 +214,24 @@ for (const platform of ["darwin", "linux", "win32"] as const) {
   })
 }
 
+test("an upgrade removes the program under its old name and keeps the user's own files", async (t) => {
+  onPlatform(t, "linux")
+  fakeManager()
+  const oldProgram = program("copilot-relay")
+  const userFile = program("notes.txt")
+  await fs.mkdir(path.dirname(oldProgram), { recursive: true })
+  await fs.writeFile(oldProgram, "")
+  await fs.writeFile(userFile, "mine")
+
+  await loadBackgroundJob(command)
+  await assert.rejects(fs.lstat(oldProgram), { code: "ENOENT" })
+  assert.equal(await fs.readFile(userFile, "utf8"), "mine")
+
+  await unloadBackgroundJob(true)
+  assert.equal(await fs.readFile(userFile, "utf8"), "mine")
+  await fs.rm(userFile)
+})
+
 test("Windows copies Node when it may not be linked", async (t) => {
   onPlatform(t, "win32")
   fakeManager()

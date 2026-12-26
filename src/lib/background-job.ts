@@ -94,11 +94,17 @@ export const readJobCommand = (script = process.argv[1] ?? ""): JobCommand => {
   return command
 }
 
-// Removes the whole folder, which holds nothing but the job's program: an earlier version of the
-// relay may have written it there under another name.
+// Also removes the program an earlier version named copilot-relay. Any other file in the folder is
+// the user's and stays.
 const removeProgram = async (): Promise<void> => {
-  // Windows keeps the file of a process that is just ending for a moment longer.
-  await fs.rm(path.dirname(backgroundProgramPath()), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  const program = backgroundProgramPath()
+  const directory = path.dirname(program)
+  for (const file of [program, path.join(directory, `copilot-relay${path.extname(program)}`)]) {
+    // Windows keeps the file of a process that is just ending for a moment longer.
+    await fs.rm(file, { force: true, maxRetries: 10, retryDelay: 200 })
+  }
+
+  await fs.rmdir(directory).catch(() => {})
 }
 
 /** The program for the job: Node under the relay's name, or Node itself where that cannot run. */

@@ -83,3 +83,45 @@ test("a failed body rejects with its own error, after the events that arrived", 
   }, failure)
   assert.deepEqual(seen, [{ data: "one" }])
 })
+
+// A handler throws at an error event. The capture must still see that the reply ended, or it calls a
+// complete reply incomplete and replay refuses it.
+test("a consumer that stops at the last event has seen the body end", async () => {
+  let ended = false
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("event: error\ndata: {}\n\n"))
+    },
+    pull(controller) {
+      ended = true
+      controller.close()
+    },
+  }, { highWaterMark: 0 }))
+
+  for await (const event of readSseEvents(response)) {
+    assert.equal(event.event, "error")
+    break
+  }
+
+  assert.equal(ended, true)
+})
+
+test("a consumer that stops early leaves the body for its owner to cancel", async () => {
+  let cancelled = false
+  const response = new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode("data: more\n\n"))
+    },
+    cancel() {
+      cancelled = true
+    },
+  }))
+
+  for await (const event of readSseEvents(response)) {
+    assert.equal(event.data, "more")
+    break
+  }
+
+  await response.body?.cancel()
+  assert.equal(cancelled, true)
+})

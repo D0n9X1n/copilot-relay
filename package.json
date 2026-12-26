@@ -34,7 +34,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "node scripts/token-tables.mjs && tsdown",
     "prepack": "npm run build",
     "prepare": "node scripts/token-tables.mjs",
     "screenshot": "node --import tsx scripts/readme-screenshot.ts",
