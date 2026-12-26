@@ -1,5 +1,6 @@
 // Claude Code's billing attribution line in the top-level system prompt.
 import type { ClaudeMessagesPayload, ClaudeTextBlock } from "~/claude/types"
+import { flatText } from "~/lib/flat-text"
 
 // Claude Code sends this line first in the top-level system prompt:
 //   x-anthropic-billing-header: cc_version=2.1.288.976; cc_entrypoint=sdk-cli;
@@ -27,7 +28,7 @@ const afterBillingLine = (text: string): string | undefined => {
     return undefined
   }
 
-  return text.slice(line.length).replace(/^(?:\r?\n)+/, "")
+  return flatText(text.slice(line.length).replace(/^(?:\r?\n)+/, ""))
 }
 
 const isTextBlock = (block: unknown): block is ClaudeTextBlock =>

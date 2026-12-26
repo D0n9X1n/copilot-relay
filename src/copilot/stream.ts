@@ -6,53 +6,57 @@ import type {
 import { HTTPError } from "~/lib/error"
 import { toCopilotAbortHTTPError } from "./client"
 
-export const accumulateChunks = (
-  chunks: Array<ChatCompletionChunk>,
-): ChatCompletionResponse => {
-  const first = chunks[0]
-  const toolCalls: Array<ToolCall> = []
-  let content = ""
-  let reasoning = ""
-  let refusal = ""
-  let finishReason: ChatCompletionResponse["choices"][number]["finish_reason"] = null
-  let usage: ChatCompletionResponse["usage"]
+/** A whole reply collected from its chunks. It keeps the text the chunks carry, not the chunks. */
+export class ChatReply {
+  content = ""
+  reasoning = ""
+  private refusal = ""
+  private first?: Pick<ChatCompletionChunk, "id" | "created" | "model">
+  private finishReason: ChatCompletionResponse["choices"][number]["finish_reason"] = null
+  private usage: ChatCompletionResponse["usage"]
+  private readonly toolCalls: Array<ToolCall> = []
 
-  for (const chunk of chunks) {
+  get finished(): boolean {
+    return this.finishReason !== null
+  }
+
+  add(chunk: ChatCompletionChunk): void {
+    this.first ??= { id: chunk.id, created: chunk.created, model: chunk.model }
     if (chunk.usage) {
-      usage = chunk.usage
+      this.usage = chunk.usage
     }
 
     const choice = chunk.choices[0]
     if (!choice) {
-      continue
+      return
     }
 
     if (typeof choice.delta?.content === "string") {
-      content += choice.delta.content
+      this.content += choice.delta.content
     }
 
     if (typeof choice.delta?.refusal === "string") {
-      refusal += choice.delta.refusal
+      this.refusal += choice.delta.refusal
     }
 
     const chunkReasoning =
       choice.delta?.reasoning_text ?? choice.delta?.reasoning_content
     if (typeof chunkReasoning === "string") {
-      reasoning += chunkReasoning
+      this.reasoning += chunkReasoning
     }
 
     if (choice.finish_reason) {
-      finishReason = choice.finish_reason
+      this.finishReason = choice.finish_reason
     }
 
     for (const call of choice.delta?.tool_calls ?? []) {
-      const existing = toolCalls[call.index]
+      const existing = this.toolCalls[call.index]
       if (existing) {
         existing.function.arguments += call.function?.arguments ?? ""
         continue
       }
 
-      toolCalls[call.index] = {
+      this.toolCalls[call.index] = {
         id: call.id ?? `call_${call.index}`,
         type: "function",
         function: {
@@ -63,26 +67,28 @@ export const accumulateChunks = (
     }
   }
 
-  // Calls are stored by stream index, which can leave holes in the array.
-  const collectedToolCalls = toolCalls.filter(Boolean)
+  response(): ChatCompletionResponse {
+    // Calls are stored by stream index, which can leave holes in the array.
+    const collectedToolCalls = this.toolCalls.filter(Boolean)
 
-  return {
-    id: first?.id ?? "chat_stream_accumulated",
-    object: "chat.completion",
-    created: first?.created ?? 0,
-    model: first?.model ?? "",
-    choices: [{
-      index: 0,
-      message: {
-        role: "assistant",
-        content: content || null,
-        ...(reasoning ? { reasoning_text: reasoning } : {}),
-        ...(refusal ? { refusal } : {}),
-        ...(collectedToolCalls.length > 0 ? { tool_calls: collectedToolCalls } : {}),
-      },
-      finish_reason: refusal ? "content_filter" : finishReason ?? "stop",
-    }],
-    ...(usage ? { usage } : {}),
+    return {
+      id: this.first?.id ?? "chat_stream_accumulated",
+      object: "chat.completion",
+      created: this.first?.created ?? 0,
+      model: this.first?.model ?? "",
+      choices: [{
+        index: 0,
+        message: {
+          role: "assistant",
+          content: this.content || null,
+          ...(this.reasoning ? { reasoning_text: this.reasoning } : {}),
+          ...(this.refusal ? { refusal: this.refusal } : {}),
+          ...(collectedToolCalls.length > 0 ? { tool_calls: collectedToolCalls } : {}),
+        },
+        finish_reason: this.refusal ? "content_filter" : this.finishReason ?? "stop",
+      }],
+      ...(this.usage ? { usage: this.usage } : {}),
+    }
   }
 }
 
@@ -94,16 +100,16 @@ const incompleteStreamError = (): HTTPError => {
 }
 
 /**
- * One event of a normalized chat stream. `chunk` is the parsed chunk, so a consumer in this process
- * reads it without parsing `data` again; `data` is serialized only if something reads it. Consumers
- * read chunks and never modify them.
+ * One event of a chat stream the relay built or normalized. `chunk` is the parsed chunk, so a
+ * consumer in this process reads it without parsing `data` again; `data` is serialized only if
+ * something reads it. Consumers read chunks and never modify them.
  */
 interface NormalizedChatEvent {
   readonly data: string
   readonly chunk?: ChatCompletionChunk
 }
 
-const chunkEvent = (chunk: ChatCompletionChunk): NormalizedChatEvent => {
+export const chunkEvent = (chunk: ChatCompletionChunk): NormalizedChatEvent => {
   let data: string | undefined
   return {
     chunk,
@@ -203,7 +209,7 @@ export async function collectChatCompletionStream(
   signal?: AbortSignal,
   timeoutMs?: number,
 ): Promise<ChatCompletionResponse> {
-  const chunks: Array<ChatCompletionChunk> = []
+  const reply = new ChatReply()
   try {
     for await (const event of stream) {
       if (isChatStreamDone(event)) {
@@ -219,14 +225,14 @@ export async function collectChatCompletionStream(
         throw incompleteStreamError()
       }
 
-      chunks.push(chunk)
+      reply.add(chunk)
     }
 
-    if (!chunks.some((chunk) => chunk.choices[0]?.finish_reason)) {
+    if (!reply.finished) {
       throw incompleteStreamError()
     }
 
-    return accumulateChunks(chunks)
+    return reply.response()
   } catch (error) {
     throw toCopilotAbortHTTPError(error, signal, timeoutMs) ?? error
   }

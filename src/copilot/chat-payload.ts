@@ -1,3 +1,4 @@
+import { flatText } from "~/lib/flat-text"
 import { normalizeGeminiChatTools } from "./tool-schema"
 import type { ChatCompletionsPayload, Message } from "./types"
 
@@ -6,7 +7,13 @@ const geminiToolSchemaModels = new Set(["gemini-4-neon", "gemini-4-carbon"])
 
 export const sanitizeUserIdentifier = (
   user: string | null | undefined,
-): string | undefined => user ? user.slice(0, maxUserLength) : undefined
+): string | undefined => {
+  if (!user) {
+    return undefined
+  }
+
+  return user.length > maxUserLength ? flatText(user.slice(0, maxUserLength)) : user
+}
 
 export type ChatCompletionsRequestPayload = ChatCompletionsPayload & {
   max_completion_tokens?: number | null

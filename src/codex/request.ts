@@ -129,13 +129,10 @@ export const prepareCodexPayload = (
   model: string,
   capabilities: CopilotModel | undefined,
 ): PreparedCodexRequest => {
-  const prepared: CodexPayload = { ...payload, model }
-  const removed: Array<string> = []
-
-  if (Object.hasOwn(prepared, "service_tier")) {
-    delete prepared.service_tier
-    removed.push("service_tier")
-  }
+  // Built without the field: V8 serializes an object more slowly once a property was deleted from it.
+  const { service_tier: _serviceTier, ...forwarded } = payload
+  const prepared: CodexPayload = { ...forwarded, model }
+  const removed: Array<string> = Object.hasOwn(payload, "service_tier") ? ["service_tier"] : []
 
   // A conversation that switched from a Claude model carries the relay's Claude thinking and searches
   // in reasoning items. Only Claude can read them; GPT models get the rest of the history.
@@ -166,8 +163,7 @@ export const prepareCodexPayload = (
     effectiveEffort = clampReasoningEffort(requestedEffort, capabilities?.reasoningEfforts)
 
     if (effectiveEffort === undefined) {
-      const withoutEffort = { ...reasoning }
-      delete withoutEffort.effort
+      const { effort: _effort, ...withoutEffort } = reasoning
       prepared.reasoning = withoutEffort
     } else if (effectiveEffort !== requestedEffort) {
       prepared.reasoning = { ...reasoning, effort: effectiveEffort }

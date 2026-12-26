@@ -318,6 +318,10 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 - **`src/copilot/stream.ts` 的 `normalizeChatCompletionStream` 把停止原因保留到流结束。** 迟到的
   usage 会保留，且不会替换该原因。
 - **没有停止原因的流是错误**，绝不是完成的回复。
+- **`src/copilot/native.ts` 的 `handleNativeMessages` 发送对话之后就放开它**，因为回复可能流式输出几分
+  钟（`answerNativeRequest`）。只有提供 WebSearch 的轮次才保留对话，因为搜索之后的请求要再次发送它。
+- **中继为上游正文拼出的文本都经过 `src/lib/flat-text.ts` 的 `flatText`。** 只要有一个拼接或切片得到的
+  字符串，或一个删除过键的对象，V8 写出整个正文就要慢约一倍。发出的字节相同。
 
 ## WebSearch
 

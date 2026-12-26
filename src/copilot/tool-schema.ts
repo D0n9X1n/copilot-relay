@@ -278,11 +278,10 @@ function geminiArrayEnum(schema: Schema): Schema {
     notes.push(`type: ${JSON.stringify(type)}`)
   }
 
-  const result: Schema = element === undefined ? { ...schema, type: "array" } : { ...schema, type: "array", items: element }
-  delete result.enum
-  if (isVacuousAnyOf(result.anyOf)) {
-    delete result.anyOf
-  }
+  // Built without the keys rather than deleting them: V8 serializes an object more slowly once a
+  // property was deleted from it.
+  const kept = mapRecord(schema, (key, value) => key === "enum" || (key === "anyOf" && isVacuousAnyOf(value)) ? removed : value)
+  const result: Schema = { ...kept, type: "array", ...(element !== undefined && { items: element }) }
 
   if (notes.length) {
     const hint = `{${notes.join(", ")}}`

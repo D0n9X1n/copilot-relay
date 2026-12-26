@@ -131,7 +131,8 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/copilot/client.ts` | Header、token、重试、计时 |
 | `src/copilot/chat.ts`、`src/copilot/responses.ts`、`src/copilot/native.ts` | 每条上游路由一个适配器 |
 | `src/copilot/models.ts`、`src/copilot/endpoint.ts` | 目录、限制、effort 和路由选择 |
-| `src/copilot/tool-schema.ts`、`src/copilot/stream.ts` | Copilot 接受的工具 schema；流完整性检查 |
+| `src/copilot/tool-schema.ts` | Copilot 接受的工具 schema |
+| `src/copilot/sse.ts`、`src/copilot/stream.ts` | 读取事件流；流完整性检查 |
 | **共用** | |
 | `src/lib/app-config.ts`、`src/lib/config.ts`、`src/lib/state.ts` | 配置文件、热重载、请求快照 |
 | `src/lib/auth.ts` | GitHub 登录与 Copilot token 刷新 |

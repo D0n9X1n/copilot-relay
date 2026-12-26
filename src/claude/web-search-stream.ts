@@ -5,15 +5,13 @@ import type {
 } from "~/copilot/types"
 import type { ClaudeToolNameMapper } from "~/claude/tool-names"
 import {
-  accumulateChunks,
+  ChatReply,
   isChatStreamDone,
   isEmptyChatStreamEvent,
   normalizeChatCompletionStream,
   readChatChunk,
   type ChatStreamEvent,
 } from "~/copilot/stream"
-
-export { accumulateChunks } from "~/copilot/stream"
 
 type WebSearchStreamDecision =
   | { kind: "streamed"; buffered: Array<ChatCompletionChunk> }
@@ -66,7 +64,10 @@ export const resolveWebSearchStreamDecision = async (
   streamedText: string
   streamedThinking: string
 }> => {
+  // Chunks nobody has seen yet, for the caller to send. Those given to onChunk are not kept: an answer
+  // can hold thousands, and a search needs only the reply they add up to.
   const buffered: Array<ChatCompletionChunk> = []
+  const reply = new ChatReply()
   const iterator = normalizeChatCompletionStream(stream)[Symbol.asyncIterator]()
   let sawWebSearch = false
   let settled = false
@@ -97,7 +98,10 @@ export const resolveWebSearchStreamDecision = async (
       throw new Error("Invalid upstream chat stream chunk.")
     }
 
-    buffered.push(chunk)
+    reply.add(chunk)
+    if (!onChunk) {
+      buffered.push(chunk)
+    }
 
     if (chunkHasWebSearchCall(chunk, toolNameMapper, isWebSearchToolName)) {
       sawWebSearch = true
@@ -109,9 +113,8 @@ export const resolveWebSearchStreamDecision = async (
     // Emitting it now is what keeps non-search turns streaming in real time.
     if (onChunk) {
       await onChunk(chunk)
-      const delta = chunk.choices[0]?.delta
-      streamedText += delta?.content ?? ""
-      streamedThinking += delta?.reasoning_text ?? delta?.reasoning_content ?? ""
+      streamedText = reply.content
+      streamedThinking = reply.reasoning
       alreadyStreamed = true
     }
 
@@ -139,11 +142,8 @@ export const resolveWebSearchStreamDecision = async (
   }
 
   if (!sawWebSearch) {
-    // Anything handed to onChunk is already on the wire; replaying it would
-    // duplicate content. Only chunks consumed without being emitted are
-    // returned for the caller to flush.
     return {
-      decision: { kind: "streamed", buffered: onChunk ? [] : buffered },
+      decision: { kind: "streamed", buffered },
       rest,
       alreadyStreamed,
       streamedText,
@@ -166,11 +166,11 @@ export const resolveWebSearchStreamDecision = async (
       throw new Error("Invalid upstream chat stream chunk.")
     }
 
-    buffered.push(chunk)
+    reply.add(chunk)
   }
 
   return {
-    decision: { kind: "webSearch", response: accumulateChunks(buffered) },
+    decision: { kind: "webSearch", response: reply.response() },
     rest: { async *[Symbol.asyncIterator]() {} },
     alreadyStreamed,
     streamedText,
