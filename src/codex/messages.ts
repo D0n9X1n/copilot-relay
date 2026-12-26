@@ -925,11 +925,3 @@ export const collectCodexResponse = async (events: AsyncIterable<JsonRecord>): P
 
   return final
 }
-
-/** Responses events as SSE bytes. */
-export async function* encodeSse(events: AsyncIterable<JsonRecord>): AsyncGenerator<Uint8Array> {
-  const encoder = new TextEncoder()
-  for await (const event of events) {
-    yield encoder.encode(`event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
-  }
-}

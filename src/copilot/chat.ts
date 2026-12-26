@@ -1,5 +1,5 @@
 // Internal Copilot chat API wrapper used by the Claude route and startup preflight.
-import { events } from "fetch-event-stream"
+import { events } from "~/lib/event-stream"
 
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"

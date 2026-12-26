@@ -349,6 +349,13 @@ For a Claude model, `src/codex/messages.ts` translates both ways:
 - **`normalizeChatCompletionStream` in `src/copilot/stream.ts` holds the stop reason until the
   stream ends.** Late usage is kept and cannot replace the reason.
 - **A stream without a stop reason is an error**, never a finished reply.
+- **Events that arrive together leave together** (`streamText` in `src/lib/event-stream.ts`). Text
+  written in one turn of the event loop is one chunk; nothing waits for a later turn, so the first
+  event is not held back.
+- **A slow client slows the read from Copilot.** `streamText` and `writeResponse` in
+  `src/lib/http-server.ts` stop asking for more until the client has caught up.
+- **A client that leaves ends the Copilot call.** `createHttpServer` keeps the web `Request` until
+  the connection closes. Once that object is collected as garbage, its abort signal goes silent.
 
 ## WebSearch
 

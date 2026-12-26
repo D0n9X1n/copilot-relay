@@ -12,7 +12,7 @@ part, and why they exist, are in [Internals](EN-Internals.md).
 
 ```mermaid
 flowchart TD
-    Claude["Claude Code"] -->|"Messages"| Server["Admission and Hono server"]
+    Claude["Claude Code"] -->|"Messages"| Server["Admission and HTTP server"]
     Codex["Codex"] -->|"Responses"| Server
     Server --> Routes["Routes and request policy snapshot"]
     Routes --> Translate["Chat / Responses translation"]
@@ -123,7 +123,8 @@ translated history.
 | `src/cache.ts`, `src/usage.ts` | Prompt-cache hit rates from the log; Copilot plan and quota from GitHub, or tokens and estimated cost |
 | `src/lib/usage-totals.ts`, `src/lib/usage-report.ts` | Daily token and cost totals; the `usage --by` reports |
 | **Server and routes** | |
-| `src/server.ts` | Admission, request log, probes, unknown routes |
+| `src/server.ts` | Admission, the route table, request log, probes, unknown routes |
+| `src/lib/http-server.ts`, `src/lib/event-stream.ts` | Requests and answers on Node's own HTTP server; reads and writes server-sent events |
 | `src/routes/claude.ts` | Messages, token counting, model list |
 | `src/routes/responses.ts` | The Responses route for Codex |
 | **Claude protocol** | |
@@ -227,5 +228,6 @@ how to replay it are in [Logs and troubleshooting](EN-Logging-Troubleshooting.md
 ## Testing strategy
 
 Unit tests cover logic that needs no server: routing, config and protocol edge cases. Integration
-tests run the Hono app against a local mock of Copilot. No test calls the real Copilot or GitHub.
-Commands and the CI matrix are in [Development](EN-Development.md).
+tests run the relay against a local mock of Copilot, mostly in process through
+`createServer(config).fetch`. No test calls the real Copilot or GitHub. Commands and the CI matrix
+are in [Development](EN-Development.md).

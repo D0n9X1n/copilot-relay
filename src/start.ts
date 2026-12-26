@@ -2,7 +2,6 @@
 import { statSync } from "node:fs"
 import type { AddressInfo } from "node:net"
 
-import { type ServerType } from "@hono/node-server"
 import { defineCommand } from "citty"
 
 import { getRelayBaseUrl, isLoopbackHost } from "~/lib/address"
@@ -25,27 +24,6 @@ import { appVersion } from "~/lib/version"
 import { startServer } from "~/server"
 import { startInBackground } from "./background"
 import { checkHealth } from "./status"
-
-/**
- * Narrows the server to one that can close connections directly.
- *
- * `ServerType` from @hono/node-server is a union that includes `Http2Server`,
- * which has neither method, so this cannot be a plain property access. The relay
- * runs over HTTP/1.1 in practice; the guard keeps the HTTP/2 case correct rather
- * than assumed.
- */
-interface ConnectionClosable {
-  closeAllConnections: () => void
-  closeIdleConnections: () => void
-}
-
-const canCloseConnections = (
-  server: ServerType,
-): server is ServerType & ConnectionClosable =>
-  typeof (server as Partial<ConnectionClosable>).closeIdleConnections
-    === "function"
-  && typeof (server as Partial<ConnectionClosable>).closeAllConnections
-    === "function"
 
 /**
  * The startup warning for a listener that other machines may reach without a key.
@@ -296,18 +274,16 @@ export async function startRelay(
     //
     // Releasing idle sockets immediately and active ones after a grace period
     // means a request in flight still gets time to drain.
-    if (canCloseConnections(server)) {
-      server.closeIdleConnections()
+    server.closeIdleConnections()
 
-      const forceClose = setTimeout(() => {
-        log.info("Grace period elapsed; closing remaining connections")
-        server.closeAllConnections()
-      }, shutdownGraceMs)
+    const forceClose = setTimeout(() => {
+      log.info("Grace period elapsed; closing remaining connections")
+      server.closeAllConnections()
+    }, shutdownGraceMs)
 
-      // Must not itself hold the event loop open, or it would delay the exit
-      // it exists to accelerate.
-      forceClose.unref()
-    }
+    // Must not itself hold the event loop open, or it would delay the exit
+    // it exists to accelerate.
+    forceClose.unref()
   }
 
   process.once("SIGINT", shutdown)

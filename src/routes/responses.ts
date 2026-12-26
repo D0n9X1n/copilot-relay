@@ -2,10 +2,8 @@
 // /responses with only the fields Copilot rejects changed, and its SSE or JSON returned as it came,
 // apart from one id per output item in the SSE (src/codex/item-ids.ts).
 // A Claude model is translated to Copilot's native Messages API instead (src/codex/messages.ts).
-import { Hono } from "hono"
-
 import { StableItemIds } from "~/codex/item-ids"
-import { collectCodexResponse, encodeSse, toClaudeRequest, toCodexEvents } from "~/codex/messages"
+import { collectCodexResponse, toClaudeRequest, toCodexEvents } from "~/codex/messages"
 import {
   contextOverflowStream,
   getCodexInitiator,
@@ -23,14 +21,13 @@ import {
 } from "~/copilot/client"
 import { getCachedCopilotModel } from "~/copilot/models"
 import { streamNativeMessages } from "~/copilot/native"
-import type { ProxyEnv } from "~/lib/config"
+import type { RelayContext } from "~/lib/config"
 import { HTTPError, PromptTooLongError, ProxyNotImplementedError } from "~/lib/error"
+import { formatEvent, streamText } from "~/lib/event-stream"
 import { log } from "~/lib/log"
 import { refusedModelField } from "~/lib/models"
 import { sanitizeTerminalString } from "~/lib/redact"
 import type { RequestTrace } from "~/lib/request-trace"
-
-export const responsesRoutes = new Hono<ProxyEnv>()
 
 // Upstream headers Codex reads or a person needs to match a request with Copilot's logs.
 const forwardedHeaders = [
@@ -55,24 +52,19 @@ const copyForwardedHeaders = (source: Headers): Headers => {
 }
 
 // Codex names its subagents in this header; anything unexpected is logged as "other".
-const readSubagent = (value: string | undefined): string | undefined => {
-  if (value === undefined) {
+const readSubagent = (value: string | null): string | undefined => {
+  if (value === null) {
     return undefined
   }
 
   return /^[\w.-]{1,64}$/.test(value) ? value : "other"
 }
 
-// What settleWhenDone reads: a response body's reader, or a generator of translated events.
+// What settleWhenDone reads: a response body's reader, or withStableItemIds around one.
 interface ChunkSource {
   read(): Promise<{ done?: boolean; value?: Uint8Array }>
   cancel(reason?: unknown): Promise<unknown>
 }
-
-const sourceOf = (chunks: AsyncGenerator<Uint8Array>): ChunkSource => ({
-  read: async () => await chunks.next(),
-  cancel: async () => await chunks.return(undefined),
-})
 
 // Copilot's SSE with one id per output item (StableItemIds). A read that completes no frame reads on.
 const withStableItemIds = (reader: ReadableStreamDefaultReader<Uint8Array>): ChunkSource => {
@@ -150,25 +142,23 @@ const settleWhenDone = (source: ChunkSource, trace: RequestTrace | undefined): R
   }, { highWaterMark: 0 })
 }
 
-responsesRoutes.post("/responses", async (c) => {
-  const config = c.get("config")
-  const requestId = c.get("requestId")
-  const trace = c.get("requestTrace")
-  const signal = createCopilotRequestSignal(c.req.raw.signal)
+export const responsesRoute = async (c: RelayContext): Promise<Response> => {
+  const { config, requestId, trace } = c
+  const signal = createCopilotRequestSignal(c.request.signal)
 
   let response: Response
   let stream = false
   let requestedModel: unknown
   try {
-    const payload = parseCodexPayload(await c.req.text())
+    const payload = parseCodexPayload(await c.request.text())
     requestedModel = payload.model
     stream = payload.stream === true
     // Codex names its session in a header, shared by its subagents, and its thread in the cache key.
-    trace?.recordSession(c.req.header("session-id") ?? payload.prompt_cache_key)
+    trace?.recordSession(c.request.headers.get("session-id") ?? payload.prompt_cache_key)
 
     const route = await resolveCodexModel(config, payload.model, signal)
     const capabilities = getCachedCopilotModel(config, route.model)
-    const subagent = readSubagent(c.req.header("x-openai-subagent"))
+    const subagent = readSubagent(c.request.headers.get("x-openai-subagent"))
     const initiator = getCodexInitiator(payload.input, subagent)
 
     if (route.api === "messages") {
@@ -188,11 +178,20 @@ responsesRoutes.post("/responses", async (c) => {
 
       if (!stream) {
         const final = await collectCodexResponse(events)
-        return c.json(final, final.status === "failed" ? 502 : 200)
+        return Response.json(final, { status: final.status === "failed" ? 502 : 200 })
       }
 
       trace?.deferHandler()
-      return new Response(settleWhenDone(sourceOf(encodeSse(events)), trace), { status: 200, headers: sseHeaders })
+      c.streamed = true
+      return new Response(streamText(async (write) => {
+        try {
+          for await (const event of events) {
+            await write(formatEvent(String(event.type), event))
+          }
+        } finally {
+          trace?.handlerSettled()
+        }
+      }), { status: 200, headers: sseHeaders })
     }
 
     const prepared = prepareCodexPayload(payload, route.model, capabilities)
@@ -233,7 +232,7 @@ responsesRoutes.post("/responses", async (c) => {
       const overflow = toPromptTooLongError(response.status, detail)
 
       if (overflow && stream) {
-        c.set("requestErrorMessage", overflow.message)
+        c.errorMessage = overflow.message
         log.error(`request_id=${requestId} ${overflow.message}; sent to Codex as context_length_exceeded`)
         return new Response(contextOverflowStream(requestId, overflow.message), { status: 200, headers: sseHeaders })
       }
@@ -241,14 +240,14 @@ responsesRoutes.post("/responses", async (c) => {
       // The body goes to Codex as it is; the log gets only the status, since a cut of upstream
       // text could split a secret the logger would otherwise recognize and redact.
       const message = `Copilot /responses returned ${response.status}`
-      c.set("requestErrorMessage", message)
+      c.errorMessage = message
       log.error(`request_id=${requestId} ${message}`)
       return new Response(detail, { status: response.status, headers: copyForwardedHeaders(response.headers) })
     }
   } catch (error) {
     if (error instanceof ProxyNotImplementedError) {
-      c.set("requestErrorMessage", error.message)
-      return c.json({ error: { message: error.message, type: "server_error", code: "relay_not_configured" } }, 501)
+      c.errorMessage = error.message
+      return Response.json({ error: { message: error.message, type: "server_error", code: "relay_not_configured" } }, { status: 501 })
     }
 
     if (!(error instanceof HTTPError)) {
@@ -257,14 +256,14 @@ responsesRoutes.post("/responses", async (c) => {
 
     // The Claude path reports a prompt over the input limit this way; Codex compacts on this event.
     if (error instanceof PromptTooLongError && stream) {
-      c.set("requestErrorMessage", error.message)
+      c.errorMessage = error.message
       log.error(`request_id=${requestId} ${error.message}; sent to Codex as context_length_exceeded`)
       return new Response(contextOverflowStream(requestId, error.message), { status: 200, headers: sseHeaders })
     }
 
     // A rejected request's message can quote the client's model name, so it is made terminal-safe.
     const message = sanitizeTerminalString(error.message)
-    c.set("requestErrorMessage", message)
+    c.errorMessage = message
     log.error(`request_id=${requestId} ${message}${refusedModelField(error, requestedModel)}`)
     if (error.response.status === 400 && trace?.manifest.exchanges.length === 0) {
       trace.recordFailure("local-validation")
@@ -286,7 +285,8 @@ responsesRoutes.post("/responses", async (c) => {
   }
 
   trace?.deferHandler()
+  c.streamed = true
   const reader = response.body.getReader()
   const source = stream && response.ok ? withStableItemIds(reader) : reader
   return new Response(settleWhenDone(source, trace), { status: response.status, headers })
-})
+}

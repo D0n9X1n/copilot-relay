@@ -318,6 +318,12 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 - **`src/copilot/stream.ts` 的 `normalizeChatCompletionStream` 把停止原因保留到流结束。** 迟到的
   usage 会保留，且不会替换该原因。
 - **没有停止原因的流是错误**，绝不是完成的回复。
+- **一起到达的事件一起发出**（`src/lib/event-stream.ts` 的 `streamText`）。事件循环同一轮中写入的文本
+  合成一块；不会等到下一轮，所以第一个事件不会被压住。
+- **客户端读得慢，中继就从 Copilot 读得慢。** `streamText` 和 `src/lib/http-server.ts` 的
+  `writeResponse` 会等客户端跟上，再继续读取。
+- **客户端离开会结束 Copilot 调用。** `createHttpServer` 把 web `Request` 保留到连接关闭。这个对象一
+  旦被垃圾回收，它的中止信号就不再传递。
 
 ## WebSearch
 

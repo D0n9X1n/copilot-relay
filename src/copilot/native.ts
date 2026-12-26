@@ -1,4 +1,4 @@
-import { events } from "fetch-event-stream"
+import { events } from "~/lib/event-stream"
 
 import type {
   ClaudeMessage,
