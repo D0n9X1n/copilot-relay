@@ -9,7 +9,7 @@ const execute = promisify(execFile)
 const root = fileURLToPath(new URL("../../", import.meta.url))
 
 // npm always packs package.json, README and LICENSE; the `files` allowlist in
-// package.json adds config.default.yaml and dist/. Nothing else, and no image or video file, may
+// package.json adds config.default.yaml, dist/ and tokens/. Nothing else, and no image or video file, may
 // reach the published tarball.
 const allowedTopLevel = new Set(["package.json", "README.md", "LICENSE", "config.default.yaml"])
 
@@ -23,8 +23,11 @@ test("npm package contains only the manifest, docs, default config and build out
   const packed = files.map(file => file.path.replaceAll("\\", "/"))
 
   assert(packed.includes("package.json"))
+  // Without a table count_tokens fails, and its data may only ship with its license.
+  assert(packed.includes("tokens/o200k_base.bin"))
+  assert(packed.includes("tokens/LICENSE"))
   for (const file of packed) {
-    assert(allowedTopLevel.has(file) || file.startsWith("dist/"), `unexpected file in the npm package: ${file}`)
+    assert(allowedTopLevel.has(file) || /^(?:dist|tokens)\//.test(file), `unexpected file in the npm package: ${file}`)
     assert.doesNotMatch(file, /\.(mp4|mov|webm|gif|png|jpe?g)$/i, `media file in the npm package: ${file}`)
   }
 })

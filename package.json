@@ -27,7 +27,8 @@
   },
   "files": [
     "config.default.yaml",
-    "dist"
+    "dist",
+    "tokens"
   ],
   "publishConfig": {
     "access": "public"
@@ -35,6 +36,7 @@
   "scripts": {
     "build": "tsdown",
     "prepack": "npm run build",
+    "prepare": "node scripts/token-tables.mjs",
     "screenshot": "node --import tsx scripts/readme-screenshot.ts",
     "start": "node dist/main.js",
     "test": "npm run test:unit && npm run test:integration",

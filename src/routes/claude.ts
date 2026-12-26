@@ -38,13 +38,14 @@ import {
   runClaudeWebSearches,
 } from "~/claude/web-search"
 import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
+import { isEncoding } from "~/lib/bpe"
 import { claudeUpstreamPolicy, type ProxyEnv } from "~/lib/config"
 import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
 import { log } from "~/lib/log"
 import { terminalText } from "~/lib/terminal"
 import { getRequestReasoningEffort, getSelectedModelIds, isClaudeModelId, normalizeCopilotModelId, refusedModelField, routeModelId } from "~/lib/models"
 import { claudeSessionId, getClaudeTurnEffort, UpstreamToolInputError } from "~/claude/utils"
-import { getTokenCount, isSupportedTokenizer, type TokenizerModel } from "~/lib/tokenizer"
+import { getTokenCount, type TokenizerModel } from "~/lib/tokenizer"
 import type { ChatCompletionChunk, ChatCompletionResponse } from "~/copilot/types"
 import { createChatCompletions, withOutputSchemaInstruction } from "~/copilot/chat"
 import { createCopilotRequestSignal, throwIfRequestAborted } from "~/copilot/client"
@@ -804,7 +805,7 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
     )
     const upstreamModel = getCachedCopilotModel(c.get("config"), openAIPayload.model)
     const hasDiscoveredTokenizer =
-      upstreamModel?.tokenizer !== undefined && isSupportedTokenizer(upstreamModel.tokenizer)
+      upstreamModel?.tokenizer !== undefined && isEncoding(upstreamModel.tokenizer)
     // The routed model names the count, so an extra Claude model gets the Claude multiplier and an
     // extra model's own tokenizer loads at its first count.
     const selectedModel = createTokenCountModel(

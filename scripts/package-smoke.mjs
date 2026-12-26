@@ -108,11 +108,11 @@ try {
     // packages[""] is the root project; every other key is an installed path.
     assert.deepEqual(manifest.dependencies, lock.packages[""].dependencies)
 
-    // dist/ holds the gpt-tokenizer encodings the relay loads. An install must not download that
-    // package too, and its MIT license must travel with the copied code.
+    // tokens/ holds the tables made from gpt-tokenizer's data. An install must not download that
+    // package too, and its MIT license must travel with the data.
     assert.equal(manifest.dependencies["gpt-tokenizer"], undefined)
     assert.equal(
-      await fs.readFile(path.join(installed, "dist", "gpt-tokenizer-LICENSE"), "utf8"),
+      await fs.readFile(path.join(installed, "tokens", "LICENSE"), "utf8"),
       await fs.readFile(path.join(root, "node_modules", "gpt-tokenizer", "LICENSE"), "utf8"),
     )
 
@@ -348,7 +348,7 @@ try {
         response.end(JSON.stringify({
           // The live catalog's endpoint shapes: the default GPT model on Responses only, Opus on native
           // Messages and Chat Completions, so the packed relay picks each route from the catalog.
-          // Different tokenizers make the packed relay load two of its bundled encoding files.
+          // Different tokenizers make the packed relay load two of its token tables.
           data: [
             { id: "gpt-6.2-astra", tokenizer: "o200k_base", endpoints: ["/responses", "ws:/responses"] },
             { id: "claude-opus-5.5", tokenizer: "cl100k_base", endpoints: ["/v1/messages", "/chat/completions"] },
@@ -537,24 +537,17 @@ try {
     // shows that the packed relay sends GitHub calls through it.
     assert.ok(requests.includes("GET /github/user"))
 
-    // start loads the configured models' tokenizers before its server listens. The guard writes
-    // SMOKE_LISTENING to stdout when the server listens, after every line logged before that;
-    // logLevel: info in the config above makes the startup lines print. The GitHub user line
-    // comes after the server listens.
+    // logLevel: info in the config above makes the startup lines print. The GitHub user line comes
+    // after the server listens.
     const settle = Date.now() + 5000
     while (
-      !(output.includes("SMOKE_LISTENING") && output.includes("GitHub user:"))
+      !output.includes("GitHub user:")
       && Date.now() < settle
     ) {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
 
     const startup = stripVTControlCharacters(output)
-    const loaded = startup.indexOf("Tokenizers loaded: o200k_base, cl100k_base")
-    assert.ok(
-      loaded !== -1 && loaded < startup.indexOf("SMOKE_LISTENING"),
-      `tokenizers must load before the server listens:\n${startup}`,
-    )
     assert.match(startup, /GitHub user: offline-smoke/)
 
     assert.deepEqual(await clientSnapshot(), beforeStart, "start must leave all six client profiles untouched")

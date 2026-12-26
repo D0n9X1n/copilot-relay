@@ -1,5 +1,6 @@
 node_modules
 dist
+tokens
 .DS_Store
 .agentguard/
 .claude/worktrees/

@@ -14,13 +14,11 @@ import { clearRelayPidFile, writeRelayPidFile, relayProcessTitle } from "~/lib/l
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
-import { defaultReasoningEffort, getSelectedModelIds, getUpstreamModelIds } from "~/lib/models"
-import { getCachedCopilotModel } from "~/copilot/models"
+import { defaultReasoningEffort, getSelectedModelIds } from "~/lib/models"
 import { validateUpstream } from "~/lib/preflight"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
 import { runtimeState } from "~/lib/state"
 import { printableCell, terminalText } from "~/lib/terminal"
-import { loadedTokenizers, preloadTokenizers } from "~/lib/tokenizer"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { setDailyBudget, startUsageTotals, stopUsageTotals } from "~/lib/usage-totals"
 import { appVersion } from "~/lib/version"
@@ -241,16 +239,6 @@ export async function startRelay(
   }
 
   log.info(`Models: ${getSelectedModelIds().join(", ")}`)
-
-  // Preflight has read each model's tokenizer from the catalog. Loading them before listening keeps
-  // the first count_tokens request from waiting for one.
-  try {
-    await preloadTokenizers(getUpstreamModelIds().map((id) => getCachedCopilotModel(config, id)?.tokenizer))
-    log.info(`Tokenizers loaded: ${loadedTokenizers().join(", ")}`)
-  } catch (error) {
-    // Counting is advisory: a tokenizer that fails here is loaded on first use instead.
-    log.error("Tokenizer preload failed; count_tokens loads tokenizers on first use:", error)
-  }
 
   startUsageTotals()
   const server = await startServer(config)

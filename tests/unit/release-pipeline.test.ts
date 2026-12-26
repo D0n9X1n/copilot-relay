@@ -954,6 +954,7 @@ test("packed smoke verifies exact tarballs and executes isolated help, version, 
     }
 
     await fs.cp(path.join(root, "src"), path.join(project, "src"), { recursive: true })
+    await fs.cp(path.join(root, "tokens"), path.join(project, "tokens"), { recursive: true })
     await fs.symlink(path.join(root, "node_modules"), path.join(project, "node_modules"), process.platform === "win32" ? "junction" : "dir")
     await execute(process.execPath, [path.join(root, "node_modules/tsdown/dist/run.mjs")], { cwd: project, timeout: 60_000 })
 
