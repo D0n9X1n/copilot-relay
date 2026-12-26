@@ -301,7 +301,7 @@ copilot-relay status --deep
 | 消息 | 处理 |
 | --- | --- |
 | `No GitHub token at …` 或 `GitHub rejected the stored token` | 运行 `copilot-relay auth` |
-| `Could not read the config at …` 或 `Invalid HTTPS_PROXY or HTTP_PROXY` | 修正它，见[配置说明](ZH-Configuration.md) |
+| `Could not read the config at …` 或 `Invalid HTTPS_PROXY` 等代理变量名 | 修正它，见[配置说明](ZH-Configuration.md) |
 | `Could not reach GitHub` 或 `did not answer within 30 seconds` | 检查网络和 `upstreamProxy` |
 | 其他 HTTP 状态，或 `not a JSON object` | GitHub 的回答无法使用。稍后再试 |
 | `contains the stored token, so none of it is printed` | 你和 GitHub 之间有东西返回了你的 token。检查代理 |

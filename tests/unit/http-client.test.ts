@@ -68,7 +68,7 @@ test("a request carries fetch's default headers, and the caller's own replace th
   assert.deepEqual([received[0].method, received[0].url], ["GET", "/models?a=1"])
   assert.deepEqual(defaults, {
     accept: "*/*",
-    "accept-encoding": "gzip, deflate",
+    "accept-encoding": "gzip",
     "accept-language": "*",
     connection: "keep-alive",
     "sec-fetch-mode": "cors",
@@ -358,27 +358,53 @@ test("a proxy that refuses the tunnel fails the request with its status", async 
   assert.equal(connectionFailureDelivery(error), undefined)
 })
 
-// Why: a relay request's async context holds its bodies. An idle connection stays open for 50
-// seconds, and with 20 of them the relay would hold 20 finished requests.
+// Why: a proxy can accept a connection and never answer. Each cancelled turn would then leave a
+// socket open until the silence limit ends it, five minutes later.
+test("cancelling a request ends the tunnel it was waiting for", { timeout: 10_000 }, async (t) => {
+  const proxy = net.createServer()
+  const port = await listen(t, proxy)
+  const client = new HttpClient({ proxyFor: () => ({ host: "127.0.0.1", port, secure: false }) })
+  const controller = new AbortController()
+
+  const pending = rejectionOf(client.fetch("https://copilot.test/", { signal: controller.signal }))
+  const [socket] = await once(proxy, "connection") as [net.Socket]
+  await once(socket, "data")
+  const closed = once(socket, "close")
+  controller.abort()
+
+  assert.equal(await pending, controller.signal.reason)
+  await closed
+})
+
+// Why: a relay request's async context, and what the client was given for it, hold its bodies. An idle
+// connection stays open for 50 seconds, and with 20 of them the relay would hold 20 finished requests.
 test("an idle connection does not keep the request that used it in memory", async (t) => {
   v8.setFlagsFromString("--expose-gc")
   const collect = vm.runInNewContext("gc") as () => void
   const origin = await serve(t, (_request, response) => response.end("ok"))
-  const client = new HttpClient()
+  const proxy = await startRecordingProxy()
+  t.after(() => proxy.close())
+  const { hostname, port } = new URL(proxy.url)
+  const clients = [new HttpClient(), new HttpClient({ proxyFor: () => ({ host: hostname, port: Number(port), secure: false }) })]
   const context = new AsyncLocalStorage<object>()
-  const send = (): Promise<WeakRef<object>> => {
+  const send = (client: HttpClient): Promise<Array<WeakRef<object>>> => {
     const request = {}
     return context.run(request, async () => {
-      await (await client.fetch(origin)).text()
-      return new WeakRef(request)
+      const { signal } = new AbortController()
+      await (await client.fetch(origin, { signal })).text()
+      return [new WeakRef(request), new WeakRef(signal)]
     })
   }
 
-  const references = [await send(), await send()]
+  const references: Array<WeakRef<object>> = []
+  for (const client of clients) {
+    references.push(...await send(client), ...await send(client))
+  }
+
   for (let round = 0; round < 20 && references.some((reference) => reference.deref()); round++) {
     await sleep(10)
     collect()
   }
 
-  assert.deepEqual(references.map((reference) => reference.deref()), [undefined, undefined])
+  assert.deepEqual(references.map((reference) => reference.deref() === undefined), references.map(() => true))
 })

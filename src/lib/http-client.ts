@@ -2,7 +2,7 @@
 // a fetch Response and fails as fetch does, so callers treat it as fetch. Unlike fetch it keeps
 // connections open for longer and can send requests through a proxy.
 import { AsyncLocalStorage } from "node:async_hooks"
-import http, { type Agent, type IncomingMessage } from "node:http"
+import http, { type Agent, type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http"
 import https from "node:https"
 import type { Socket } from "node:net"
 import { pipeline, type Duplex, type Readable } from "node:stream"
@@ -59,13 +59,19 @@ const limitConnect = (socket: Duplex, readyEvent: "connect" | "secureConnect", m
 
 const silenceError = (ms: number): Error => new Error(`No data received for ${ms} ms`)
 
+// What a request passes through its agent to createAgent's createConnection.
+interface TunnelOptions extends RequestOptions {
+  /** Called with the proxy request that opens this request's connection, so it can be cancelled. */
+  onTunnel?: (tunnel: ClientRequest) => void
+}
+
 // Asks a proxy for a tunnel to `target`, a host:port pair, and hands over the raw connection.
 const openTunnel = (
   proxy: HttpProxy,
   target: string,
   limits: { connect: number; silence: number },
   done: (error: Error | null, socket?: Duplex) => void,
-): void => {
+): ClientRequest => {
   const request = (proxy.secure ? https : http).request({
     // One connection per tunnel; it is kept open as the tunnel, not as a proxy connection.
     agent: false,
@@ -93,24 +99,20 @@ const openTunnel = (
     done(new Error(`Proxy response (${response.statusCode}) !== 200 when HTTP Tunneling`))
   })
   request.end()
+  return request
 }
 
 // zlib is loaded only for a compressed answer. A flush after each read passes on what a stream has
 // sent so far, and accepts an answer that ends without its trailer.
 const decoderFor = (encoding: string | undefined): Duplex | undefined => {
   const name = encoding?.trim().toLowerCase()
-  if (name !== "br" && name !== "gzip" && name !== "x-gzip" && name !== "deflate") {
+  if (name !== "br" && name !== "gzip") {
     return undefined
   }
 
-  const zlib = process.getBuiltinModule("node:zlib")
-  if (name === "br") {
-    const flush = zlib.constants.BROTLI_OPERATION_FLUSH
-    return zlib.createBrotliDecompress({ flush, finishFlush: flush })
-  }
-
-  const flush = zlib.constants.Z_SYNC_FLUSH
-  return zlib.createUnzip({ flush, finishFlush: flush })
+  const { constants, createBrotliDecompress, createGunzip } = process.getBuiltinModule("node:zlib")
+  const flush = name === "br" ? constants.BROTLI_OPERATION_FLUSH : constants.Z_SYNC_FLUSH
+  return (name === "br" ? createBrotliDecompress : createGunzip)({ flush, finishFlush: flush })
 }
 
 // Reads up to 64 KiB ahead of the consumer. So a slow client slows the server down, and a short
@@ -212,20 +214,25 @@ export class HttpClient {
 
     return outsideRequests(() => new Promise<Response>((resolve, reject) => {
       const secure = url.protocol === "https:"
-      const request = (secure ? https : http).request(url, {
+      let tunnel: ClientRequest | undefined
+      const options: TunnelOptions = {
         agent: this.agentFor(url),
         // What fetch sends by default. GitHub refuses a request without a user agent.
         headers: {
           accept: "*/*",
-          "accept-encoding": secure ? "br, gzip, deflate" : "gzip, deflate",
+          "accept-encoding": secure ? "br, gzip" : "gzip",
           "accept-language": "*",
           "sec-fetch-mode": "cors",
           "user-agent": "node",
           ...init.headers,
         },
         method: init.method,
+        onTunnel: (opening) => {
+          tunnel = opening
+        },
         timeout: this.limits.silence,
-      })
+      }
+      const request = (secure ? https : http).request(url, options)
       // The body the caller reads, once the headers have arrived.
       let source: Readable | undefined
       let connection: Socket | undefined
@@ -234,6 +241,8 @@ export class HttpClient {
         reject(error)
         if (source === undefined) {
           request.destroy(error)
+          // The request has no socket of its own until its tunnel is open.
+          tunnel?.destroy()
         } else {
           source.destroy(error)
         }
@@ -311,20 +320,24 @@ export class HttpClient {
     const connect = agent.createConnection.bind(agent)
     const readyEvent = secure ? "secureConnect" : "connect"
 
-    agent.createConnection = (options, callback) => {
+    agent.createConnection = (options: TunnelOptions, callback) => {
+      const { onTunnel } = options
+      // The agent keeps these options with the connection, and the callback would keep its request.
+      options.onTunnel = undefined
       if (proxy === undefined) {
         return limitConnect(connect(options)!, readyEvent, this.limits.connect)
       }
 
       const host = options.host?.includes(":") ? `[${options.host}]` : options.host
-      openTunnel(proxy, `${host}:${options.port}`, this.limits, (error, tunnel) => {
-        if (tunnel === undefined || !secure) {
-          callback?.(error, tunnel!)
+      const tunnel = openTunnel(proxy, `${host}:${options.port}`, this.limits, (error, socket) => {
+        if (socket === undefined || !secure) {
+          callback?.(error, socket!)
           return
         }
 
-        callback?.(null, limitConnect(connect({ ...options, socket: tunnel } as typeof options)!, readyEvent, this.limits.connect))
+        callback?.(null, limitConnect(connect({ ...options, socket } as typeof options)!, readyEvent, this.limits.connect))
       })
+      onTunnel?.(tunnel)
       return undefined
     }
 

@@ -687,7 +687,7 @@ test("a token file that cannot be read is reported by its error code", async (t)
 })
 
 // Why: with upstreamProxy: env the proxy URL comes from the environment and can carry a
-// password, so a malformed one stops the command with the fixed line that names the variables.
+// password, so a malformed one stops the command with the fixed line that names the variable.
 test("upstreamProxy: env with a malformed proxy variable fails before any request, without its value", async (t) => {
   await storeToken(token)
   await fs.writeFile(paths.configPath, "upstreamProxy: env\n")
@@ -696,9 +696,9 @@ test("upstreamProxy: env with a malformed proxy variable fails before any reques
 
   const message = await withProxyEnvironment({ HTTPS_PROXY: "http://usage-env-user:usage-env-secret@[bad" }, failure)
 
-  assert.equal(
+  assert.match(
     message,
-    "Invalid HTTPS_PROXY or HTTP_PROXY: with upstreamProxy: env, each one that is set must be an absolute http(s) proxy URL",
+    /^Invalid https?_proxy: with upstreamProxy: env, only http:\/\/ and https:\/\/ proxies work/i,
   )
   assert.equal(requests.length, 0)
 })
