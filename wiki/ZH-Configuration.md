@@ -289,7 +289,7 @@ copilot base url: https://gateway.example (path/query/fragment hidden)
 
 `youngGenerationMiB` 限制 V8 为新对象保留的内存，单位是 MiB，对它的两个半区分别生效。Node
 自己最多会用到 64。设为 `4` 时，十二个 4 MB 请求的峰值约为 275 MB，而不是 317 MB；稳定后为 230 MB，
-而不是 317 MB。代价是每个请求多几毫秒。空闲的中继都约为 144 MB。
+而不是 317 MB。代价是每个请求多几毫秒。空闲的中继都约为 70 MB。
 
 `start` 和 `restart` 应用它的方式是把进程重新启动一次，pid 不变，并在 `NODE_OPTIONS` 中加上
 `--max-semi-space-size`。日志会写明正在使用的设置：

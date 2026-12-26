@@ -311,7 +311,7 @@ copilot base url: https://gateway.example (path/query/fragment hidden)
 `youngGenerationMiB` limits the memory V8 keeps for new objects, in MiB for each of its two halves.
 Node alone may take up to 64. With `4`, twelve 4 MB requests peaked at about 275 MB instead of 317
 MB and settled at 230 MB instead of 317 MB, for a few more milliseconds per request. An idle relay
-uses about 144 MB either way.
+uses about 70 MB either way.
 
 `start` and `restart` apply it by starting the process again once, with the same pid and with
 `--max-semi-space-size` in `NODE_OPTIONS`. The log says what is in use:
