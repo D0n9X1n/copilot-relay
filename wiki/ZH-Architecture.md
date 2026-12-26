@@ -11,7 +11,7 @@
 
 ```mermaid
 flowchart TD
-    Claude["Claude Code"] -->|"Messages"| Server["接入检查与 Hono 服务"]
+    Claude["Claude Code"] -->|"Messages"| Server["接入检查与 HTTP 服务"]
     Codex["Codex"] -->|"Responses"| Server
     Server --> Routes["路由与请求策略快照"]
     Routes --> Translate["Chat / Responses 翻译"]
@@ -114,7 +114,8 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/cache.ts`、`src/usage.ts` | 从日志读出 prompt 缓存命中率；GitHub 报告的 Copilot 套餐与配额，或 token 与估算费用 |
 | `src/lib/usage-totals.ts`、`src/lib/usage-report.ts` | 每日 token 与费用合计；`usage --by` 报告 |
 | **服务与路由** | |
-| `src/server.ts` | 接入检查、请求日志、探测接口、未知路由 |
+| `src/server.ts` | 接入检查、路由表、请求日志、探测接口、未知路由 |
+| `src/lib/http-server.ts`、`src/lib/event-stream.ts` | 在 Node 自带的 HTTP 服务器上收请求、发应答；读写 server-sent events |
 | `src/routes/claude.ts` | Messages、token 计数、模型列表 |
 | `src/routes/responses.ts` | 供 Codex 使用的 Responses 路由 |
 | **Claude 协议** | |
@@ -212,5 +213,5 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 
 ## 测试策略
 
-单元测试覆盖不需要服务器的逻辑：路由、配置和协议边界情况。集成测试让 Hono 应用对接本地模拟的
-Copilot。任何测试都不调用真实的 Copilot 或 GitHub。命令和 CI 矩阵见[开发指南](ZH-Development.md)。
+单元测试覆盖不需要服务器的逻辑：路由、配置和协议边界情况。集成测试让中继对接本地模拟的
+Copilot，大多在进程内经由 `createServer(config).fetch`。任何测试都不调用真实的 Copilot 或 GitHub。命令和 CI 矩阵见[开发指南](ZH-Development.md)。

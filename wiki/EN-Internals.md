@@ -352,9 +352,17 @@ For a Claude model, `src/codex/messages.ts` translates both ways:
 - **`normalizeChatCompletionStream` in `src/copilot/stream.ts` holds the stop reason until the
   stream ends.** Late usage is kept and cannot replace the reason.
 - **A stream without a stop reason is an error**, never a finished reply.
-- **`handleNativeMessages` in `src/copilot/native.ts` lets go of the conversation once it was sent**,
-  since the reply can stream for minutes (`answerNativeRequest`). Only a turn that offers WebSearch
-  keeps it, because the pass after a search sends it again.
+- **Events that arrive together leave together** (`streamText` in `src/lib/event-stream.ts`). Text
+  written in one turn of the event loop is one chunk; nothing waits for a later turn, so the first
+  event is not held back.
+- **A slow client slows the read from Copilot.** `streamText` and `writeResponse` in
+  `src/lib/http-server.ts` stop asking for more until the client has caught up.
+- **A client that leaves ends the Copilot call.** `createHttpServer` keeps the web `Request` until
+  the connection closes. Once that object is collected as garbage, its abort signal goes silent.
+- **The relay lets go of the conversation once it was sent**, since the reply can stream for minutes:
+  `deliverReply` in `src/routes/claude.ts` and `answerNativeRequest` in `src/copilot/native.ts`. Only
+  a turn that offers WebSearch keeps it, because the pass after a search sends it again. undici
+  still holds the body it sent.
 - **Text the relay builds for an upstream body goes through `flatText`** in `src/lib/flat-text.ts`. One
   joined or sliced string, or one object with a deleted key, makes V8 write the whole body about
   twice as slowly. The bytes are the same.
@@ -543,8 +551,10 @@ GitHub.
 - **A failure capture stays in memory until the request needs it.** It goes to disk when
   `keepFailureCapture` says so, when it holds too much (`maxHeldResponseBytes`, `maxHeldBytes`), or
   at shutdown (`flushCaptures`). A crash loses what is held. A full capture is written as it arrives.
-- **Only a capture that is kept is synced**, its bodies before the final manifest. After a power loss
-  the manifest must not call missing bodies complete.
+- **The pending manifest is synced before the first body is written**, with its folder where the
+  system allows. Cleanup skips a capture whose manifest it cannot read, so after a power loss the
+  bodies would stay for good. The bodies of a kept capture are synced before the final manifest, which
+  must not call missing bodies complete.
 - **Incomplete is never called complete.** The pending manifest stays until the last step, also
   while a clean capture is deleted.
 - **`keepFailureCapture` keeps a capture when in doubt.** A failure seen once counts, whatever comes

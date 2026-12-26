@@ -1,10 +1,17 @@
 // Error wrappers used to preserve upstream HTTP status and response bodies.
+import { inspect } from "node:util"
+
 export class ProxyNotImplementedError extends Error {
   constructor(message: string) {
     super(message)
     this.name = "ProxyNotImplementedError"
   }
 }
+
+// What an error entry prints for a response. Node's own view adds its url and the state of its body
+// stream, which say nothing about the failure.
+const describeForLog = (response: Response) => (_depth: number, options: object): string =>
+  `Response ${inspect({ status: response.status, headers: response.headers, ok: response.ok }, options)}`
 
 export class HTTPError extends Error {
   detail?: string
@@ -15,6 +22,7 @@ export class HTTPError extends Error {
     this.name = "HTTPError"
     this.detail = detail
     this.response = response
+    Object.defineProperty(response, inspect.custom, { configurable: true, value: describeForLog(response) })
   }
 }
 

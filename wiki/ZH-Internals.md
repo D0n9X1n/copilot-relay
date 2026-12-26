@@ -321,8 +321,15 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 - **`src/copilot/stream.ts` 的 `normalizeChatCompletionStream` 把停止原因保留到流结束。** 迟到的
   usage 会保留，且不会替换该原因。
 - **没有停止原因的流是错误**，绝不是完成的回复。
-- **`src/copilot/native.ts` 的 `handleNativeMessages` 发送对话之后就放开它**，因为回复可能流式输出几分
-  钟（`answerNativeRequest`）。只有提供 WebSearch 的轮次才保留对话，因为搜索之后的请求要再次发送它。
+- **一起到达的事件一起发出**（`src/lib/event-stream.ts` 的 `streamText`）。事件循环同一轮中写入的文本
+  合成一块；不会等到下一轮，所以第一个事件不会被压住。
+- **客户端读得慢，中继就从 Copilot 读得慢。** `streamText` 和 `src/lib/http-server.ts` 的
+  `writeResponse` 会等客户端跟上，再继续读取。
+- **客户端离开会结束 Copilot 调用。** `createHttpServer` 把 web `Request` 保留到连接关闭。这个对象一
+  旦被垃圾回收，它的中止信号就不再传递。
+- **中继发送对话之后就放开它**，因为回复可能流式输出几分钟：`src/routes/claude.ts` 的 `deliverReply`
+  和 `src/copilot/native.ts` 的 `answerNativeRequest`。只有提供 WebSearch 的轮次才保留对话，因为搜索之
+  后的请求要再次发送它。undici 仍保留它发送的正文。
 - **中继为上游正文拼出的文本都经过 `src/lib/flat-text.ts` 的 `flatText`。** 只要有一个拼接或切片得到的
   字符串，或一个删除过键的对象，V8 写出整个正文就要慢约一倍。发出的字节相同。
 
@@ -484,8 +491,9 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 - **失败捕获在请求需要它之前留在内存中。** 以下情况会写入磁盘：`keepFailureCapture` 要求保留、占用过多
   （`maxHeldResponseBytes`、`maxHeldBytes`），或关闭时（`flushCaptures`）。崩溃会丢失内存中的内容。
   完整捕获则随到随写。
-- **只有保留下来的捕获才会同步到磁盘**，正文先于最终的 manifest。断电之后，manifest 不能把缺失的正文称为
-  完整。
+- **写入第一个正文之前，先把待定的 manifest 同步到磁盘**，系统允许时也同步它所在的目录。清理会跳过无法
+  读取 manifest 的捕获，否则断电之后正文会一直留下。保留的捕获先同步正文，再写最终的 manifest，后者不能把
+  缺失的正文称为完整。
 - **不完整的捕获从不标为完整。** 待定的 manifest 保留到最后一步，删除无异常的捕获时也一样。
 - **`keepFailureCapture` 在有疑问时保留捕获。** 出现过一次的失败就算失败，不论之后发生什么。例外是同
   一路径上后来的调用已经应答的连接丢失。

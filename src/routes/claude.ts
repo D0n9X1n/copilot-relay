@@ -1,7 +1,4 @@
 // Claude Code route surface: /v1/messages, /v1/messages/count_tokens, and /v1/models.
-import { Hono } from "hono"
-import { streamSSE } from "hono/streaming"
-
 import {
   type ClaudeAssistantContentBlock,
   type ClaudeMessagesPayload,
@@ -39,8 +36,9 @@ import {
 } from "~/claude/web-search"
 import { resolveWebSearchStreamDecision } from "~/claude/web-search-stream"
 import { isEncoding } from "~/lib/bpe"
-import { claudeUpstreamPolicy, type ProxyEnv } from "~/lib/config"
+import { claudeUpstreamPolicy, type ProxyConfig, type RelayContext } from "~/lib/config"
 import { HTTPError, ProxyNotImplementedError } from "~/lib/error"
+import { formatEvent, streamText } from "~/lib/event-stream"
 import { log } from "~/lib/log"
 import { terminalText } from "~/lib/terminal"
 import { getRequestReasoningEffort, getSelectedModelIds, isClaudeModelId, normalizeCopilotModelId, refusedModelField, routeModelId } from "~/lib/models"
@@ -74,8 +72,6 @@ const withoutOutputFormat = (outputConfig: ClaudeMessagesPayload["output_config"
   const { format: _format, ...rest } = outputConfig
   return rest
 }
-
-export const claudeRoutes = new Hono<ProxyEnv>()
 
 const createTokenCountModel = (modelId: string, tokenizer = "o200k_base"): TokenizerModel => ({
   capabilities: { tokenizer },
@@ -258,17 +254,6 @@ type ClaudeStreamEventWriter = (
   event: ClaudeStreamEventData,
 ) => Promise<void>
 
-const createQueuedClaudeStreamWriter = (
-  write: ClaudeStreamEventWriter,
-): ClaudeStreamEventWriter => {
-  let pending = Promise.resolve()
-
-  return (event) => {
-    pending = pending.then(() => write(event))
-    return pending
-  }
-}
-
 const writeClaudeStreamEvents = async (
   events: Array<ClaudeStreamEventData>,
   writeEvent: ClaudeStreamEventWriter,
@@ -280,15 +265,69 @@ const writeClaudeStreamEvents = async (
 
 // Use the same route decision for inference and local token counting. Chat-only hints
 // disappear in the Responses serializer; role changes, in contrast, would survive a retry.
-const translationOptions = (config: ProxyEnv["Variables"]["config"], upstreamModel: string) => ({
+const translationOptions = (config: ProxyConfig, upstreamModel: string) => ({
   ...selectCopilotEndpoint(config, normalizeCopilotModelId(upstreamModel)),
   upstreamModel,
 })
 
+const unexpectedStream = (request: string): HTTPError => {
+  const message = `Claude ${request} request unexpectedly streamed`
+  return new HTTPError(message, new Response(message, { status: 502, headers: { "content-type": "text/plain" } }))
+}
+
+const newStreamState = (): ClaudeStreamState => ({
+  messageStartSent: false,
+  contentBlockIndex: 0,
+  contentBlockOpen: false,
+  thinkingBlockOpen: false,
+  toolCalls: {},
+})
+
+const writeChatStream = async (
+  stream: AsyncIterable<ChatStreamEvent>,
+  state: ClaudeStreamState,
+  toolNameMapper: ReturnType<typeof createClaudeToolNameMapper>,
+  writeEvent: ClaudeStreamEventWriter,
+): Promise<void> => {
+  for await (const event of stream) {
+    if (isChatStreamDone(event)) {
+      return
+    }
+
+    if (!isEmptyChatStreamEvent(event)) {
+      await writeClaudeStreamEvents(translateChunkToClaudeEvents(readChatChunk(event), state, toolNameMapper), writeEvent)
+    }
+  }
+}
+
+// Answers a turn that cannot search with Copilot's reply as it is.
+const deliverReply = async (
+  response: Awaited<ReturnType<typeof createChatCompletions>>,
+  toolNameMapper: ReturnType<typeof createClaudeToolNameMapper>,
+  writeEvent: ClaudeStreamEventWriter | undefined,
+): Promise<ClaudeResponse | undefined> => {
+  if (!isNonStreamingResponse(response)) {
+    if (!writeEvent) {
+      throw unexpectedStream("non-streaming")
+    }
+
+    await writeChatStream(response, newStreamState(), toolNameMapper, writeEvent)
+    return undefined
+  }
+
+  const claudeResponse = translateToClaude(response, toolNameMapper)
+  if (!writeEvent) {
+    return claudeResponse
+  }
+
+  await writeClaudeStreamEvents(eventsFromClaudeResponse(claudeResponse), writeEvent)
+  return undefined
+}
+
 // upstreamModel is the model admission routed and validated; execution never routes the client's
 // name again, so a catalog refreshed during admission cannot send it somewhere else.
 const handleClaudeMessageRequest = async (
-  config: ProxyEnv["Variables"]["config"],
+  config: ProxyConfig,
   receivedPayload: ClaudeMessagesPayload,
   upstreamModel: string,
   initiator: "agent" | "user",
@@ -328,8 +367,7 @@ const handleClaudeMessageRequest = async (
     translationOptions(config, upstreamModel),
   )
   // Stream the preamble while waiting for a search call or terminal; an earlier ordinary tool does not rule search out.
-  const canStreamWebSearchDecision = shouldLetModelDecideWebSearch && !!writeEvent
-  if (shouldLetModelDecideWebSearch && !canStreamWebSearchDecision) {
+  if (shouldLetModelDecideWebSearch && !writeEvent) {
     openAIPayload.stream = false
   }
 
@@ -344,6 +382,12 @@ const handleClaudeMessageRequest = async (
     timeoutMs: config.upstreamTimeoutMs,
   })
 
+  if (!shouldLetModelDecideWebSearch) {
+    // Not awaited: a suspended call keeps its arguments, and a reply can stream for minutes, so this
+    // call ends here and lets go of the conversation. A turn that can search may need it again.
+    return deliverReply(response, toolNameMapper, writeEvent)
+  }
+
   // Streamed decision pass: classify the turn, then either replay the buffered
   // chunks and keep streaming, or hand the accumulated response to the bridge
   // path below exactly as the non-streaming route would have.
@@ -352,18 +396,12 @@ const handleClaudeMessageRequest = async (
   let remainingStream: AsyncIterable<ChatStreamEvent> | undefined
   // Shared with the streaming tail so block indices stay monotonic across a
   // decision pass that streamed some content before a search was detected.
-  const streamState: ClaudeStreamState = {
-    messageStartSent: false,
-    contentBlockIndex: 0,
-    contentBlockOpen: false,
-    thinkingBlockOpen: false,
-    toolCalls: {},
-  }
+  const streamState = newStreamState()
   let streamedBeforeDecision = false
   let preambleText = ""
   let preambleThinking = ""
 
-  if (canStreamWebSearchDecision && !isNonStreamingResponse(response)) {
+  if (writeEvent && !isNonStreamingResponse(response)) {
     const { decision, rest, alreadyStreamed, streamedText, streamedThinking } =
       await resolveWebSearchStreamDecision(
         response,
@@ -375,7 +413,7 @@ const handleClaudeMessageRequest = async (
         async (chunk) => {
           await writeClaudeStreamEvents(
             translateChunkToClaudeEvents(chunk, streamState, toolNameMapper),
-            writeEvent!,
+            writeEvent,
           )
         },
       )
@@ -393,9 +431,7 @@ const handleClaudeMessageRequest = async (
   const effectiveResponse = decidedResponse ?? response
 
   if (isNonStreamingResponse(effectiveResponse)) {
-    const webSearchToolCalls = shouldLetModelDecideWebSearch ?
-      getClaudeWebSearchToolCallsFromChatResponse(effectiveResponse, toolNameMapper, searchResolver, requestId)
-    : []
+    const webSearchToolCalls = getClaudeWebSearchToolCallsFromChatResponse(effectiveResponse, toolNameMapper, searchResolver, requestId)
     let claudeResponse: ClaudeResponse
 
     if (webSearchToolCalls.length > 0) {
@@ -463,13 +499,7 @@ const handleClaudeMessageRequest = async (
         )
 
         if (!isNonStreamingResponse(finalResponse)) {
-          throw new HTTPError(
-            "Claude web search final answer request unexpectedly streamed",
-            new Response("Claude web search final answer request unexpectedly streamed", {
-              status: 502,
-              headers: { "content-type": "text/plain" },
-            }),
-          )
+          throw unexpectedStream("web search final answer")
         }
 
         claudeResponse = mergeWebSearchAndFinalResponse(
@@ -517,31 +547,13 @@ const handleClaudeMessageRequest = async (
     return claudeResponse
   }
 
-  // Only reachable when the decision pass was forced non-streaming and came back
-  // streamed anyway. A streamed decision that found no search falls through to
-  // the normal streaming path below with its buffered chunks.
-  if (shouldLetModelDecideWebSearch && !canStreamWebSearchDecision) {
-    throw new HTTPError(
-      "Claude web search model-decision request unexpectedly streamed",
-      new Response("Claude web search model-decision request unexpectedly streamed", {
-        status: 502,
-        headers: { "content-type": "text/plain" },
-      }),
-    )
-  }
-
+  // Only reachable when the decision pass was forced non-streaming and came back streamed anyway.
   if (!writeEvent) {
-    throw new HTTPError(
-      "Claude non-streaming request unexpectedly streamed",
-      new Response("Claude non-streaming request unexpectedly streamed", {
-        status: 502,
-        headers: { "content-type": "text/plain" },
-      }),
-    )
+    throw unexpectedStream("web search model-decision")
   }
 
-  // Chunks consumed while classifying the turn, replayed in order so the client
-  // sees an unbroken stream.
+  // The decision found no search: the chunks it read while deciding go out first, in order, then the
+  // rest of the same stream.
   for (const chunk of bufferedChunks) {
     await writeClaudeStreamEvents(
       translateChunkToClaudeEvents(chunk, streamState, toolNameMapper),
@@ -549,40 +561,15 @@ const handleClaudeMessageRequest = async (
     )
   }
 
-  // Past the isNonStreamingResponse guard, so this is the streamed form. Either
-  // the remainder left by the decision classifier, or the whole stream when the
-  // turn never advertised WebSearch.
-  const upstreamStream = remainingStream ?? effectiveResponse
-
-  for await (const rawEvent of upstreamStream) {
-    if (isChatStreamDone(rawEvent)) {
-      break
-    }
-
-    if (isEmptyChatStreamEvent(rawEvent)) {
-      continue
-    }
-
-    const chunk = readChatChunk(rawEvent)
-
-    await writeClaudeStreamEvents(
-      translateChunkToClaudeEvents(
-        chunk,
-        streamState,
-        toolNameMapper,
-      ),
-      writeEvent,
-    )
-  }
-
+  await writeChatStream(remainingStream ?? effectiveResponse, streamState, toolNameMapper, writeEvent)
   return undefined
 }
 
-claudeRoutes.get("/models", (c) =>
-  c.json({
+const listModels = (c: RelayContext): Response =>
+  Response.json({
     object: "list",
     data: getSelectedModelIds().map((id) => {
-      const entry = getCachedCopilotModel(c.get("config"), id)
+      const entry = getCachedCopilotModel(c.config, id)
       const limits = entry?.limits
       return {
         id,
@@ -597,20 +584,18 @@ claudeRoutes.get("/models", (c) =>
         }),
       }
     }),
-  }),
-)
+  })
 
-claudeRoutes.post("/messages", async (c) => {
-  const config = c.get("config")
-  const requestId = c.get("requestId")
-  const receivedPayload = await c.req.json<ClaudeMessagesPayload>()
+const createMessage = async (c: RelayContext): Promise<Response> => {
+  const { config, requestId, trace } = c
+  const receivedPayload = await c.request.json() as ClaudeMessagesPayload
   // Decided before the billing line is removed, because that line marks a subagent's requests.
   // The relay's own model probe marks itself in-process, where no client can.
-  const initiator = c.env?.relayProbe === true ? "agent" : getClaudeRequestInitiator(receivedPayload)
-  c.get("requestTrace")?.recordSession(claudeSessionId(receivedPayload.metadata?.user_id))
+  const initiator = c.bindings.relayProbe === true ? "agent" : getClaudeRequestInitiator(receivedPayload)
+  trace?.recordSession(claudeSessionId(receivedPayload.metadata?.user_id))
   // Every route reads the system prompt without Claude Code's billing line.
-  const claudePayload = removeBillingLine(receivedPayload)
-  const requestSignal = createCopilotRequestSignal(c.req.raw.signal)
+  let claudePayload = removeBillingLine(receivedPayload)
+  const requestSignal = createCopilotRequestSignal(c.request.signal)
   let upstreamModel = ""
   try {
     // Rejects a malformed effort control with HTTP 400 before any other work.
@@ -652,14 +637,13 @@ claudeRoutes.post("/messages", async (c) => {
     }
 
     // Counts and labels only, so a refusal's error entry and capture show how earlier thinking was sent.
-    c.get("requestTrace")?.recordRequestShape(describeThinkingReplay(claudePayload.messages, selection.endpoint, upstreamModel))
+    trace?.recordRequestShape(describeThinkingReplay(claudePayload.messages, selection.endpoint, upstreamModel))
   } catch (error) {
     if (!(error instanceof HTTPError)) {
       throw error
     }
 
-    c.set("requestErrorMessage", error.message)
-    const trace = c.get("requestTrace")
+    c.errorMessage = error.message
     if (error.response.status === 400 && trace?.manifest.exchanges.length === 0) {
       trace.recordFailure("local-validation")
     }
@@ -682,28 +666,31 @@ claudeRoutes.post("/messages", async (c) => {
   }
 
   if (claudePayload.stream) {
-    const trace = c.get("requestTrace")
     trace?.deferHandler()
-    return streamSSE(c, async (stream) => {
+    c.streamed = true
+    return new Response(streamText(async (write) => {
       const streamStarted = performance.now()
-      const writeEvent = createQueuedClaudeStreamWriter((event) =>
-        stream.writeSSE({
-          event: event.type,
-          data: JSON.stringify(event),
-        }),
-      )
+      const writeEvent = async (event: ClaudeStreamEventData) => await write(formatEvent(event.type, event))
 
-      try {
-        await handleClaudeMessageRequest(
+      // This callback lives as long as the stream. It hands the conversation over in a call that
+      // returns at once and then forgets it, so the memory can be freed as soon as Copilot has it.
+      const startReply = () => {
+        const conversation = claudePayload
+        claudePayload = { model: conversation.model, max_tokens: 0, messages: [] }
+        return handleClaudeMessageRequest(
           config,
-          claudePayload,
+          conversation,
           upstreamModel,
           initiator,
           requestSignal,
           requestId,
           writeEvent,
-          c.req.raw.headers,
+          c.request.headers,
         )
+      }
+
+      try {
+        await startReply()
       } catch (error) {
         log.error(`request_id=${requestId} Error during Claude stream request:`, error)
         if (error instanceof UpstreamToolInputError) {
@@ -722,11 +709,18 @@ claudeRoutes.post("/messages", async (c) => {
           `request_id=${requestId} stream completed ${Math.round(performance.now() - streamStarted)}ms`,
         )
       }
+    }), {
+      headers: {
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+        "content-type": "text/event-stream",
+        "transfer-encoding": "chunked",
+      },
     })
   }
 
   try {
-    return c.json(await handleClaudeMessageRequest(
+    return Response.json(await handleClaudeMessageRequest(
       config,
       claudePayload,
       upstreamModel,
@@ -734,24 +728,21 @@ claudeRoutes.post("/messages", async (c) => {
       requestSignal,
       requestId,
       undefined,
-      c.req.raw.headers,
+      c.request.headers,
     ))
   } catch (error) {
     if (error instanceof ProxyNotImplementedError) {
-      c.set("requestErrorMessage", error.message)
-      return c.json(
-        { error: { type: error.name, message: error.message } },
-        501,
-      )
+      c.errorMessage = error.message
+      return Response.json({ error: { type: error.name, message: error.message } }, { status: 501 })
     }
 
     if (error instanceof HTTPError) {
       if (error instanceof UpstreamToolInputError) {
-        c.get("requestTrace")?.recordFailure("invalid-tool-input")
+        trace?.recordFailure("invalid-tool-input")
       }
 
       const text = await error.response.text().catch(() => "")
-      c.set("requestErrorMessage", error.detail ?? text.slice(0, 240))
+      c.errorMessage = error.detail ?? text.slice(0, 240)
       return new Response(text, {
         status: error.response.status,
         headers: {
@@ -763,17 +754,17 @@ claudeRoutes.post("/messages", async (c) => {
 
     throw error
   }
-})
+}
 
-claudeRoutes.post("/messages/count_tokens", async (c) => {
+const countTokens = async (c: RelayContext): Promise<Response> => {
   let requestedModel: unknown
   try {
-    const claudeBeta = c.req.header("claude-beta")
+    const claudeBeta = c.request.headers.get("claude-beta")
     // Count the system prompt the routes send, without Claude Code's billing line.
-    const claudePayload = removeBillingLine(await c.req.json<ClaudeMessagesPayload>())
+    const claudePayload = removeBillingLine(await c.request.json() as ClaudeMessagesPayload)
     requestedModel = claudePayload.model
     const routedModel = routeModelId(claudePayload.model)
-    const nativeRoute = shouldUseNativeMessages(c.get("config"), routedModel)
+    const nativeRoute = shouldUseNativeMessages(c.config, routedModel)
     // Validate the messages as the selected route would, before reading them, so a malformed
     // message or tool definition is a 400 rather than a failed count.
     validateClaudeMessages(claudePayload.messages, nativeRoute)
@@ -801,9 +792,9 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
     // Count what the selected route sends: reminder turns on the Claude chat route and, on a
     // translated route, the closing schema instruction.
     const openAIPayload = withOutputSchemaInstruction(
-      translateToOpenAI(countPayload, undefined, undefined, translationOptions(c.get("config"), routedModel)),
+      translateToOpenAI(countPayload, undefined, undefined, translationOptions(c.config, routedModel)),
     )
-    const upstreamModel = getCachedCopilotModel(c.get("config"), openAIPayload.model)
+    const upstreamModel = getCachedCopilotModel(c.config, openAIPayload.model)
     const hasDiscoveredTokenizer =
       upstreamModel?.tokenizer !== undefined && isEncoding(upstreamModel.tokenizer)
     // The routed model names the count, so an extra Claude model gets the Claude multiplier and an
@@ -838,15 +829,17 @@ claudeRoutes.post("/messages/count_tokens", async (c) => {
       (tokenCount.input + tokenCount.output) * multiplier,
     )
 
-    return c.json({ input_tokens: Math.max(1, finalTokenCount) })
+    return Response.json({ input_tokens: Math.max(1, finalTokenCount) })
   } catch (error) {
-    log.error(`request_id=${c.get("requestId")} Error counting tokens:${refusedModelField(error, requestedModel)}`, error)
-    c.get("requestTrace")?.recordFailure(error instanceof HTTPError ? "local-validation" : "internal-error")
+    log.error(`request_id=${c.requestId} Error counting tokens:${refusedModelField(error, requestedModel)}`, error)
+    c.trace?.recordFailure(error instanceof HTTPError ? "local-validation" : "internal-error")
     if (error instanceof HTTPError) {
-      c.set("requestErrorMessage", error.message)
+      c.errorMessage = error.message
       return error.response
     }
 
-    return c.json({ input_tokens: 1 })
+    return Response.json({ input_tokens: 1 })
   }
-})
+}
+
+export const claudeRoutes = { listModels, createMessage, countTokens }

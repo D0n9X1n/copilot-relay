@@ -34,7 +34,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "node scripts/token-tables.mjs && tsdown",
     "prepack": "npm run build",
     "prepare": "node scripts/token-tables.mjs",
     "screenshot": "node --import tsx scripts/readme-screenshot.ts",
@@ -45,9 +45,6 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@hono/node-server": "^1.14.4",
-    "fetch-event-stream": "^0.1.6",
-    "hono": "^4.9.9",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {

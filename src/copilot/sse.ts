@@ -9,8 +9,11 @@ export interface SseEvent {
  * The events of a streamed reply, each as soon as its closing blank line has arrived.
  *
  * Only the fields the relay reads are kept, so an event without event or data is left out, and so is
- * one the stream ends before its blank line. Lines end in LF, CRLF or CR. Nothing is read ahead of the
- * consumer, and a consumer that stops early leaves the body open for its owner to cancel.
+ * one the stream ends before its blank line. Lines end in LF, CRLF or CR.
+ *
+ * One chunk is read ahead, so a consumer that stops at the last event, as it does at an error, has
+ * still seen the body end: the capture then records a complete reply, not one cut short. A consumer
+ * that stops earlier leaves the body unlocked for its owner to cancel.
  */
 export async function* readSseEvents(response: Response): AsyncGenerator<SseEvent> {
   if (!response.body) {
@@ -18,6 +21,14 @@ export async function* readSseEvents(response: Response): AsyncGenerator<SseEven
   }
 
   const reader = response.body.getReader()
+  try {
+    yield* readEvents(reader)
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+async function* readEvents(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncGenerator<SseEvent> {
   const decoder = new TextDecoder()
   let event: SseEvent | undefined
   // The start of a line whose end has not arrived. It grows by joining and is never searched again,
@@ -25,8 +36,20 @@ export async function* readSseEvents(response: Response): AsyncGenerator<SseEven
   let partialLine = ""
   let heldReturn = ""
 
+  // A failed read throws where it is awaited; the empty handler covers a consumer that stops first.
+  const readAhead = (): ReturnType<typeof reader.read> => {
+    const read = reader.read()
+    read.catch(() => {})
+    return read
+  }
+
+  let ahead = readAhead()
   while (true) {
-    const next = await reader.read()
+    const next = await ahead
+    if (!next.done) {
+      ahead = readAhead()
+    }
+
     let text = heldReturn + (next.done ? decoder.decode() : decoder.decode(next.value, { stream: true }))
     heldReturn = ""
 

@@ -1,17 +1,16 @@
 // HTTP server assembly: exposes the Claude Code routes and the OpenAI Responses route Codex uses.
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
+import type { Server } from "node:http"
 import { isIPv4 } from "node:net"
 
-import { createAdaptorServer, type HttpBindings, type ServerType } from "@hono/node-server"
-import { Hono } from "hono"
-
-import { snapshotProxyConfig, type ProxyConfig, type ProxyEnv } from "~/lib/config"
+import { snapshotProxyConfig, type ProxyConfig, type RelayBindings, type RelayContext, type RouteHandler } from "~/lib/config"
+import { createHttpServer, type RelayAnswer, type RelayRequest } from "~/lib/http-server"
 import { isDebugLogging, log } from "~/lib/log"
 import { snapshotRuntimeState, withRuntimeState } from "~/lib/state"
 import { cleanupCapturesIfDue, getReplayRequestId, isReplayTransport, RequestTrace, withRequestTrace } from "~/lib/request-trace"
 import { appVersion } from "~/lib/version"
 import { claudeRoutes } from "~/routes/claude"
-import { responsesRoutes } from "~/routes/responses"
+import { responsesRoute } from "~/routes/responses"
 
 const loggedRequestHeaders = [
   "anthropic-beta",
@@ -21,7 +20,7 @@ const loggedRequestHeaders = [
 ]
 
 const readRequestPayloadForLog = async (request: Request): Promise<unknown> => {
-  const text = await request.clone().text().catch(() => "")
+  const text = await request.text().catch(() => "")
   if (!text) {
     return undefined
   }
@@ -33,10 +32,10 @@ const readRequestPayloadForLog = async (request: Request): Promise<unknown> => {
   }
 }
 
-const getLoggedHeaders = (request: Request): Record<string, string> =>
+const getLoggedHeaders = (headers: Headers): Record<string, string> =>
   Object.fromEntries(
     loggedRequestHeaders.flatMap((name) => {
-      const value = request.headers.get(name)
+      const value = headers.get(name)
       return value ? [[name, value]] : []
     }),
   )
@@ -107,187 +106,24 @@ const presentsApiKey = (headers: Headers, apiKey: string): boolean => {
   return matched
 }
 
-// Static probes: they answer every caller the same way and never contact Copilot, so health
-// checks and Claude Code's reachability probe work without the key. See their handlers below.
 // Routes whose request body is JSON; a body sent with another content type is refused with 415.
 const jsonBodyPaths = new Set(["/v1/messages", "/v1/messages/count_tokens", "/v1/responses"])
 
+// Static probes: they answer every caller the same way and never contact Copilot, so health
+// checks and Claude Code's reachability probe work without the key. See their handlers below.
 const isOpenProbe = (method: string, path: string): boolean =>
   (method === "GET" && path === "/healthz")
   || ((method === "GET" || method === "HEAD") && path === "/api/hello")
 
-export const createServer = (config: ProxyConfig) => {
-  const app = new Hono<ProxyEnv & { Bindings: Partial<HttpBindings> }>()
-  // Hot reload mutates config, but cannot rebind the socket. Admission must
-  // continue describing this listener until it is restarted.
-  const { host, port } = config
-  const configuredHost = parseAuthority(host.includes(":") && !host.startsWith("[") ? `[${host}]` : host, "http:")?.hostname
-
-  app.use("*", async (c, next) => {
-    const requestId = getReplayRequestId() ?? randomUUID()
-    c.set("config", config)
-    c.set("requestId", requestId)
-    c.header("x-copilot-relay-request-id", requestId)
-
-    // Health checks poll the static probes, and their entries would bury real traffic. A probe that
-    // fails still gets its summary at info.
-    const isProbe = isOpenProbe(c.req.method, c.req.path)
-    log[isProbe ? "debug" : "info"](`request_id=${requestId} request received method=${c.req.method} path=${c.req.path}`)
-
-    const started = performance.now()
-    try {
-      await next()
-    } finally {
-      // A route can return a new Response and replace headers prepared before next().
-      c.header("x-copilot-relay-request-id", requestId)
-      const ms = Math.round(performance.now() - started)
-      // Emit exactly one request summary even when downstream route
-      // handling throws; deeper diagnostics belong to debug/error logs.
-      log[isProbe && c.res.status < 400 ? "debug" : "info"](formatStatusLog(
-        requestId,
-        c.req.method,
-        c.req.path,
-        c.res.status,
-        ms,
-        c.get("requestErrorMessage"),
-      ))
-    }
-  })
-
-  // Browser-origin and local-request checks, then the optional apiKey. Without an apiKey, nothing
-  // here authenticates the caller.
-  app.use("*", async (c, next) => {
-    const url = new URL(c.req.url)
-    // The Node adapter supplies the real socket. This also pins an ephemeral
-    // listener; an unbound in-process app with port 0 has no actual port yet.
-    const incoming = c.env?.incoming
-    const boundPort = incoming?.socket.localPort ?? port
-    const rawTarget = incoming?.url
-    // An absolute-form request target names its own authority, which Host must match.
-    const absoluteTarget =
-      rawTarget && !rawTarget.startsWith("/") ?
-        /^(https?):\/\/([^/?#]+)/i.exec(rawTarget)
-      : undefined
-    const authority =
-      absoluteTarget ?
-        parseAuthority(absoluteTarget[2], `${absoluteTarget[1].toLowerCase()}:`)
-      : parseAuthority(url.host, url.protocol)
-    const hostHeader = c.req.header("host")
-    const headerAuthority = hostHeader === undefined ? authority : parseAuthority(hostHeader, url.protocol)
-    if (!authority || !headerAuthority || url.username || url.password
-      || (rawTarget !== undefined && !rawTarget.startsWith("/") && !absoluteTarget)
-      || headerAuthority.origin !== authority.origin
-      || !isAllowedHostname(authority.hostname, configuredHost)
-      || (boundPort !== 0 && effectivePort(authority) !== boundPort)
-      || (incoming && (hostHeader === undefined || url.protocol !== "http:"))) {
-      const message = "Request authority is not allowed"
-      c.set("requestErrorMessage", message)
-      return c.json({ error: { message } }, 403)
-    }
-
-    const origin = c.req.header("origin")
-    if (origin !== undefined) {
-      const match = /^(https?:)\/\/([^/?#]+)$/i.exec(origin)
-      const parsedOrigin = match ? parseAuthority(match[2], match[1].toLowerCase()) : undefined
-      if (!parsedOrigin || parsedOrigin.origin !== authority.origin) {
-        const message = "Request origin is not allowed"
-        c.set("requestErrorMessage", message)
-        return c.json({ error: { message } }, 403)
-      }
-    }
-
-    // Read from the live config on every request, so a hot reload applies to the next one. Checked
-    // before the body or any route, including the unknown-route handler that logs payloads.
-    const apiKey = config.apiKey
-    if (apiKey && !isOpenProbe(c.req.method, c.req.path) && !presentsApiKey(c.req.raw.headers, apiKey)) {
-      // Never echo the presented value.
-      const message = "Missing or invalid API key: send the relay apiKey as x-api-key or Authorization: Bearer"
-      c.set("requestErrorMessage", message)
-      return c.json(
-        { type: "error", error: { type: "authentication_error", message } },
-        401,
-        { "www-authenticate": "Bearer" },
-      )
-    }
-
-    // A message request that carries a body must declare it as JSON.
-    if (
-      c.req.method === "POST"
-      && jsonBodyPaths.has(c.req.path)
-      && (incoming
-        ? Boolean(incoming.headers["transfer-encoding"]) || Number(incoming.headers["content-length"] ?? 0) > 0
-        : c.req.raw.body !== null)
-      && c.req.header("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json"
-    ) {
-      const message = "Content-Type must be application/json"
-      c.set("requestErrorMessage", message)
-      return c.json({ error: { message } }, 415)
-    }
-
-    await next()
-  })
-
-  app.use("/v1/*", async (c, next) => {
-    const runtime = snapshotRuntimeState()
-    runtime.upstreamBaseUrl = config.copilotBaseUrl
-    runtime.modelCatalog = config.modelCatalog
-    if (c.req.method !== "POST") {
-      await withRuntimeState(runtime, next)
-      return
-    }
-
-    if (!isReplayTransport()) {
-      cleanupCapturesIfDue()
-    }
-
-    // Each request keeps the policy it was admitted with, even across a hot reload.
-    const policy = snapshotProxyConfig(config)
-    let capture: boolean | "failures" = false
-    if (!isReplayTransport()) {
-      capture = isDebugLogging() || (policy.captureFailures !== false && "failures")
-    }
-
-    const trace = await RequestTrace.create(
-      c.get("requestId"),
-      c.req.raw,
-      policy,
-      runtime,
-      capture,
-      c.env?.upstreamDeadline,
-    )
-    c.set("config", policy)
-    c.set("requestTrace", trace)
-    c.req.raw = trace.captureRequest(c.req.raw)
-
-    await withRuntimeState(runtime, () => withRequestTrace(trace, next))
-    c.res = trace.captureResponse(c.res)
-    trace.responseReady()
-  })
-
-  app.onError((error, c) => {
-    c.set("requestErrorMessage", error.message)
-    log.error("Unhandled Claude API request error", {
-      requestId: c.get("requestId"),
-      method: c.req.method,
-      path: c.req.path,
-      error,
-    })
-    c.get("requestTrace")?.recordFailure("internal-error")
-    return c.json({ error: { message: `Internal server error (request_id=${c.get("requestId")})` } }, 500)
-  })
-
-  app.get("/", (c) =>
-    c.json({
-      name: "copilot-relay",
-      status: "ok",
-    }),
-  )
+// Every route, by method and path. HEAD is answered as GET without the body.
+const routes = new Map<string, RouteHandler>([
+  ["GET /", () => Response.json({ name: "copilot-relay", status: "ok" })],
 
   // `version` is the build answering this request, which is what makes it
   // worth serving here: `status` already probes /healthz, so reporting the
   // daemon's own version costs no extra round trip and no new route.
   // Still static — process-local data, never an upstream call.
-  app.get("/healthz", (c) => c.json({ ok: true, version: appVersion }))
+  ["GET /healthz", () => Response.json({ ok: true, version: appVersion })],
 
   // Claude Code probes this before and around real traffic. Three call sites in
   // the CLI: a fire-and-forget HEAD connection warmup that reads
@@ -299,35 +135,238 @@ export const createServer = (config: ProxyConfig) => {
   //
   // Static by design, like /healthz: it must not contact Copilot upstream. It
   // proves the relay is reachable, nothing more.
-  app.on(["GET", "HEAD"], "/api/hello", (c) => c.body(null, 200))
+  ["GET /api/hello", () => new Response(null)],
 
-  app.route("/v1", claudeRoutes)
-  app.route("/v1", responsesRoutes)
+  ["GET /v1/models", claudeRoutes.listModels],
+  ["POST /v1/messages", claudeRoutes.createMessage],
+  ["POST /v1/messages/count_tokens", claudeRoutes.countTokens],
+  ["POST /v1/responses", responsesRoute],
+])
 
-  app.notFound(async (c) => {
-    const message = "Unsupported Claude API route"
-    c.set("requestErrorMessage", message)
-    log.error("Unsupported Claude API request", {
-      requestId: c.get("requestId"),
-      method: c.req.method,
-      path: c.req.path,
-      headers: getLoggedHeaders(c.req.raw),
-      payload: await readRequestPayloadForLog(c.req.raw),
-    })
-    return c.json({ error: { message } }, 500)
-  })
+// A URL's path with its percent escapes decoded, except the escapes of reserved characters and %25.
+const readPath = (url: URL): string => url.pathname.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
+  try {
+    return decodeURI(escapes.replaceAll("%25", "%2525"))
+  } catch {
+    return escapes
+  }
+})
 
-  return app
+interface Refusal {
+  status: number
+  message: string
+  // Replaces the plain { error: { message } } body.
+  body?: object
+  headers?: Record<string, string>
 }
 
-export const startServer = (config: ProxyConfig): Promise<ServerType> =>
-  new Promise((resolve, reject) => {
-    const server = createAdaptorServer({
-      fetch: createServer(config).fetch,
-      hostname: config.host,
-      port: config.port,
-    })
+export const createServer = (config: ProxyConfig) => {
+  // Hot reload mutates config, but cannot rebind the socket. Admission must
+  // continue describing this listener until it is restarted.
+  const { host, port } = config
+  const configuredHost = parseAuthority(host.includes(":") && !host.startsWith("[") ? `[${host}]` : host, "http:")?.hostname
 
+  // Browser-origin and local-request checks, then the optional apiKey, then the content type.
+  // Without an apiKey, nothing here authenticates the caller. It reads headers only, so a refused
+  // body is neither read nor logged.
+  const findRefusal = ({ method, headers, incoming, hasBody }: RelayRequest, url: URL, path: string): Refusal | undefined => {
+    // The socket gives the real port. This also pins an ephemeral listener; an unbound
+    // in-process app with port 0 has no actual port yet.
+    const boundPort = incoming?.socket.localPort ?? port
+    const rawTarget = incoming?.url
+    // An absolute-form request target names its own authority, which Host must match.
+    const absoluteTarget =
+      rawTarget && !rawTarget.startsWith("/") ?
+        /^(https?):\/\/([^/?#]+)/i.exec(rawTarget)
+      : undefined
+    const authority =
+      absoluteTarget ?
+        parseAuthority(absoluteTarget[2], `${absoluteTarget[1].toLowerCase()}:`)
+      : parseAuthority(url.host, url.protocol)
+    const hostHeader = headers.get("host")
+    const headerAuthority = hostHeader === null ? authority : parseAuthority(hostHeader, url.protocol)
+    if (!authority || !headerAuthority || url.username || url.password
+      || (rawTarget !== undefined && !rawTarget.startsWith("/") && !absoluteTarget)
+      || headerAuthority.origin !== authority.origin
+      || !isAllowedHostname(authority.hostname, configuredHost)
+      || (boundPort !== 0 && effectivePort(authority) !== boundPort)
+      || (incoming && (hostHeader === null || url.protocol !== "http:"))) {
+      return { status: 403, message: "Request authority is not allowed" }
+    }
+
+    const origin = headers.get("origin")
+    if (origin !== null) {
+      const match = /^(https?:)\/\/([^/?#]+)$/i.exec(origin)
+      const parsedOrigin = match ? parseAuthority(match[2], match[1].toLowerCase()) : undefined
+      if (!parsedOrigin || parsedOrigin.origin !== authority.origin) {
+        return { status: 403, message: "Request origin is not allowed" }
+      }
+    }
+
+    // Read from the live config on every request, so a hot reload applies to the next one. Checked
+    // before the body or any route, including the unknown-route handler that logs payloads.
+    const apiKey = config.apiKey
+    if (apiKey && !isOpenProbe(method, path) && !presentsApiKey(headers, apiKey)) {
+      // Never echo the presented value.
+      const message = "Missing or invalid API key: send the relay apiKey as x-api-key or Authorization: Bearer"
+      return {
+        status: 401,
+        message,
+        body: { type: "error", error: { type: "authentication_error", message } },
+        headers: { "www-authenticate": "Bearer" },
+      }
+    }
+
+    // A message request that carries a body must declare it as JSON.
+    if (
+      method === "POST"
+      && jsonBodyPaths.has(path)
+      && hasBody
+      && headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json"
+    ) {
+      return { status: 415, message: "Content-Type must be application/json" }
+    }
+
+    return undefined
+  }
+
+  const answer = async (received: RelayRequest, bindings: RelayBindings = {}): Promise<RelayAnswer> => {
+    const { method } = received
+    const url = new URL(received.url)
+    const path = readPath(url)
+    const requestId = getReplayRequestId() ?? randomUUID()
+    let request: Request | undefined
+    const context: RelayContext = {
+      config,
+      requestId,
+      bindings,
+      // Made on first use: neither a refusal nor a static answer reads the request.
+      get request() {
+        request ??= received.toRequest()
+        return request
+      },
+      set request(value) {
+        request = value
+      },
+    }
+
+    const answerUnknown: RouteHandler = async () => {
+      const message = "Unsupported Claude API route"
+      context.errorMessage = message
+      log.error("Unsupported Claude API request", {
+        requestId,
+        method,
+        path,
+        headers: getLoggedHeaders(received.headers),
+        payload: await readRequestPayloadForLog(context.request),
+      })
+      return Response.json({ error: { message } }, { status: 500 })
+    }
+
+    const handler = routes.get(`${method === "HEAD" ? "GET" : method} ${path}`) ?? answerUnknown
+
+    // An abort reason is not always an Error. It passes through: the client that caused it has gone.
+    const orInternalError = async (run: RouteHandler): Promise<Response> => {
+      try {
+        return await run(context)
+      } catch (error) {
+        if (!(error instanceof Error)) {
+          throw error
+        }
+
+        context.errorMessage = error.message
+        log.error("Unhandled Claude API request error", { requestId, method, path, error })
+        context.trace?.recordFailure("internal-error")
+        return Response.json({ error: { message: `Internal server error (request_id=${requestId})` } }, { status: 500 })
+      }
+    }
+
+    const respond = async (): Promise<Response> => {
+      const refusal = findRefusal(received, url, path)
+      if (refusal) {
+        const { status, message, body = { error: { message } }, headers } = refusal
+        context.errorMessage = message
+        return Response.json(body, { status, headers })
+      }
+
+      if (!path.startsWith("/v1/") && path !== "/v1") {
+        return orInternalError(handler)
+      }
+
+      const runtime = snapshotRuntimeState()
+      runtime.upstreamBaseUrl = config.copilotBaseUrl
+      runtime.modelCatalog = config.modelCatalog
+      if (method !== "POST") {
+        return withRuntimeState(runtime, () => orInternalError(handler))
+      }
+
+      if (!isReplayTransport()) {
+        cleanupCapturesIfDue()
+      }
+
+      // Each request keeps the policy it was admitted with, even across a hot reload.
+      const policy = snapshotProxyConfig(config)
+      let capture: boolean | "failures" = false
+      if (!isReplayTransport()) {
+        capture = isDebugLogging() || (policy.captureFailures !== false && "failures")
+      }
+
+      const trace = await RequestTrace.create(requestId, context.request, policy, runtime, capture, bindings.upstreamDeadline)
+      context.config = policy
+      context.trace = trace
+      context.request = trace.captureRequest(context.request)
+
+      const response = trace.captureResponse(await withRuntimeState(runtime, () => withRequestTrace(trace, () => orInternalError(handler))))
+      trace.responseReady()
+      return response
+    }
+
+    // Health checks poll the static probes, and their entries would bury real traffic. A probe that
+    // fails still gets its summary at info.
+    const isProbe = isOpenProbe(method, path)
+    log[isProbe ? "debug" : "info"](`request_id=${requestId} request received method=${method} path=${path}`)
+
+    const started = performance.now()
+    // Stays 200 when the client leaves before there is an answer.
+    let status = 200
+    try {
+      const response = await orInternalError(respond)
+      status = response.status
+      response.headers.set("x-copilot-relay-request-id", requestId)
+      return {
+        response: method === "HEAD" ? new Response(null, response) : response,
+        streamed: context.streamed === true,
+      }
+    } finally {
+      const ms = Math.round(performance.now() - started)
+      // Exactly one summary per request, whatever happened in the route; deeper diagnostics belong
+      // to debug and error entries.
+      log[isProbe && status < 400 ? "debug" : "info"](formatStatusLog(requestId, method, path, status, ms, context.errorMessage))
+    }
+  }
+
+  // Answers a request made in this process, without a socket: tests, replay and the model probe.
+  const fetch = async (request: Request, bindings?: RelayBindings): Promise<Response> => {
+    const { response } = await answer({
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      hasBody: request.body !== null,
+      toRequest: () => request,
+    }, bindings)
+    return response
+  }
+
+  return {
+    answer,
+    fetch,
+    request: (target: string, init?: RequestInit): Promise<Response> => fetch(new Request(new URL(target, "http://localhost"), init)),
+  }
+}
+
+export const startServer = (config: ProxyConfig): Promise<Server> =>
+  new Promise((resolve, reject) => {
+    const server = createHttpServer(createServer(config).answer, config.host)
     const onError = (error: Error) => {
       server.off("listening", onListening)
       reject(error)
