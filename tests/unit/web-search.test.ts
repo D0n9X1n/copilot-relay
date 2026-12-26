@@ -416,11 +416,10 @@ for (const source of ["annotation", "action", "text", "call-unreported"] as cons
 
 test("WebSearch logs bounded metadata with tool correlation and no response content", async () => {
   const messages: string[] = []
-  log.setReporters([{
-    log: (entry) => {
-      messages.push(entry.args.join(" "))
-    },
-  }])
+  log.print = (_method, text) => {
+    messages.push(text)
+  }
+
   setLogLevel("info")
   const requestId = "c11bb174-4235-4c3e-b284-18a78bd44e82"
   const body = JSON.stringify({
@@ -486,11 +485,10 @@ test("WebSearch logs bounded metadata with tool correlation and no response cont
 
 test("WebSearch omits hostile metadata and distinguishes missing usage from zero", async () => {
   const messages: string[] = []
-  log.setReporters([{
-    log: (entry) => {
-      messages.push(entry.args.join(" "))
-    },
-  }])
+  log.print = (_method, text) => {
+    messages.push(text)
+  }
+
   setLogLevel("info")
 
   try {

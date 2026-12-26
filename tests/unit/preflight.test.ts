@@ -184,7 +184,7 @@ test("preflight validates the entire selection but probes only the default", asy
   runtimeState.upstreamBaseUrl = mock.baseUrl
   runtimeState.thinkEffort = "max"
   const logged: Array<string> = []
-  for (const level of ["error", "warn", "info"] as const) {
+  for (const level of ["error", "info"] as const) {
     t.mock.method(log, level, (...values: Array<unknown>) => {
       logged.push(values.join(" "))
     })

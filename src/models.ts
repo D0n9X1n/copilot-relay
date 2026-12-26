@@ -5,9 +5,9 @@ import { loadStandaloneModelCatalog, type CopilotModelCatalog } from "~/copilot/
 import { readSelectionDocument, ConfigValidationError, type AppConfig } from "~/lib/app-config"
 import { setupProxyAuth, signInLines } from "~/lib/auth"
 import { readProxyConfig, type ProxyConfig } from "~/lib/config"
+import { consoleTarget } from "~/lib/console-log"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
 import { CopilotUnreachableError, HTTPError } from "~/lib/error"
-import { consola } from "consola"
 
 import { flushLogs, log, registerLogSecret, scrubLogSecrets, setLogLevel, withoutConsoleLogging } from "~/lib/log"
 import { boldText, colorDepth, heading, italicText, printableCell, terminalText, withoutHiddenCharacters } from "~/lib/terminal"
@@ -223,11 +223,10 @@ export const models = defineCommand({
       }
 
       // Token-cache notices are diagnostics: they go to stderr, so stdout holds only the answer.
-      const stdout = consola.options.stdout
-      consola.options.stdout = process.stderr
+      consoleTarget.stderrOnly = true
       const { appConfig, config, catalog } = await (args.deep ? withoutConsoleLogging(prepare) : prepare())
         .finally(() => {
-          consola.options.stdout = stdout
+          consoleTarget.stderrOnly = false
         })
 
       if (args.deep) {

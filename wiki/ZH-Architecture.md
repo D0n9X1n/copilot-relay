@@ -140,7 +140,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/lib/preflight.ts` | 启动检查 |
 | `src/lib/tokenizer.ts`、`src/lib/bpe.ts` | token 计数：聊天格式的开销；各种编码 |
 | `src/lib/lifecycle.ts` | 查找和停止中继进程；pid 文件 |
-| `src/lib/log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
+| `src/lib/log.ts`、`src/lib/console-log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
 | `src/lib/atomic-file.ts`、`src/lib/stable-read.ts`、`src/lib/file-identity.ts` | 安全读取和替换用户文件 |
 | `src/lib/terminal.ts` | 所有视图的表格、标记和颜色 |
 

@@ -250,8 +250,8 @@ for (const captureFailures of [false, undefined]) {
         : line)
       assert.deepEqual(normalizedTurnLines(await readLogs(), trace.requestId), expectedLines)
       if (captureFailures === undefined) {
-        assert.ok(trace.captureDirectory)
-        await assert.rejects(fs.stat(trace.captureDirectory), { code: "ENOENT" })
+        assert.equal(trace.captureDirectory, undefined)
+        await assert.rejects(fs.stat(path.join(home, ".copilot-relay", "failures")), { code: "ENOENT" })
       }
 
       // What `cache --json` prints: the summary rows of this home's log, the turn's log only.

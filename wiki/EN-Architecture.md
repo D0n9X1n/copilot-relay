@@ -149,7 +149,7 @@ translated history.
 | `src/lib/preflight.ts` | Startup checks |
 | `src/lib/tokenizer.ts`, `src/lib/bpe.ts` | Token counting: the chat format's overhead; the encodings |
 | `src/lib/lifecycle.ts` | Finds and stops relay processes; the pid file |
-| `src/lib/log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
+| `src/lib/log.ts`, `src/lib/console-log.ts`, `src/lib/redact.ts`, `src/lib/request-trace.ts` | Log, redaction, captures and outcomes |
 | `src/lib/atomic-file.ts`, `src/lib/stable-read.ts`, `src/lib/file-identity.ts` | Safe reads and replacement of user files |
 | `src/lib/terminal.ts` | Tables, marks and color for every view |
 

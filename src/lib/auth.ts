@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto"
 
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
+import { infoStream } from "~/lib/console-log"
 import { log, registerLogSecret } from "~/lib/log"
 import { ensurePaths, homeRelative, paths } from "~/lib/paths"
 import { terminalText } from "~/lib/terminal"
@@ -438,7 +439,7 @@ const ensureGitHubToken = async (options: AuthOptions = {}) => {
 
     // The logger prints this prompt on the stream it writes info to: stdout, unless a command such
     // as models has sent it to stderr. That stream decides whether the tip is shown.
-    const tip = quickEditTip(log.options.stdout ?? process.stdout)
+    const tip = quickEditTip(infoStream())
     if (tip !== undefined) {
       log.info(tip)
     }

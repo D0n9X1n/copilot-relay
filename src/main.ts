@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
 // CLI entrypoint: wires top-level commands without owning runtime behavior.
-import { defineCommand, runMain } from "citty"
+import { defineCommand } from "citty"
 
 import { auth } from "./auth"
 import { cache } from "./cache"
 import { completion } from "./completion"
-import { showHelp } from "./lib/help"
+import { runMain } from "./lib/help"
 import { launch } from "./launch"
 import { logs } from "./logs"
 import { models } from "./models"
@@ -32,9 +32,9 @@ const main = defineCommand({
 const rawArgs = process.argv.slice(2)
 if (rawArgs[0] === "models" && rawArgs[1] === "select") {
   const { modelsSelect } = await import("./models-select")
-  await runMain(modelsSelect, { rawArgs: rawArgs.slice(2), showUsage: showHelp })
+  await runMain(modelsSelect, rawArgs.slice(2))
 } else {
   // What follows launch's -- belongs to the client it starts, whose --help is not the relay's.
   const end = rawArgs[0] === "launch" ? rawArgs.indexOf("--") : -1
-  await runMain(main, { rawArgs: end === -1 ? rawArgs : rawArgs.slice(0, end), showUsage: showHelp })
+  await runMain(main, end === -1 ? rawArgs : rawArgs.slice(0, end))
 }

@@ -50,7 +50,7 @@ logLevel: info
 
 # Keep raw failure/indeterminate request and response bodies privately in
 # ~/.copilot-relay/failures/<local-date>/<request-id>. Bodies may contain secrets.
-# Success bodies are temporarily written then deleted, without secure erasure.
+# Success bodies stay in memory; a large one is written, then deleted, not erased.
 # false disables failure capture, not full debug captures. Only true/false accepted.
 captureFailures: true
 
