@@ -475,8 +475,9 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 - **失败捕获在请求需要它之前留在内存中。** 以下情况会写入磁盘：`keepFailureCapture` 要求保留、占用过多
   （`maxHeldResponseBytes`、`maxHeldBytes`），或关闭时（`flushCaptures`）。崩溃会丢失内存中的内容。
   完整捕获则随到随写。
-- **只有保留下来的捕获才会同步到磁盘**，正文先于最终的 manifest。断电之后，manifest 不能把缺失的正文称为
-  完整。
+- **写入第一个正文之前，先把待定的 manifest 同步到磁盘**，系统允许时也同步它所在的目录。清理会跳过无法
+  读取 manifest 的捕获，否则断电之后正文会一直留下。保留的捕获先同步正文，再写最终的 manifest，后者不能把
+  缺失的正文称为完整。
 - **不完整的捕获从不标为完整。** 待定的 manifest 保留到最后一步，删除无异常的捕获时也一样。
 - **`keepFailureCapture` 在有疑问时保留捕获。** 出现过一次的失败就算失败，不论之后发生什么。例外是同
   一路径上后来的调用已经应答的连接丢失。

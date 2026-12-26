@@ -33,7 +33,7 @@ const maxQueuedBytes = 8 * 1024 * 1024
 // by the shared limit alone, because the relay holds what it sends for a retry anyway.
 const maxHeldResponseBytes = 256 * 1024
 const maxHeldBytes = 16 * 1024 * 1024
-let heldBytes = 0 // By all requests together.
+let heldBytes = 0 // By all requests together, until dropped or until their write has ended.
 // Capture directories still being written; the retention sweep skips them.
 const activeCaptures = new Set<string>()
 const traceContext = new AsyncLocalStorage<RequestTrace>()
@@ -104,6 +104,10 @@ interface UnwrittenChunk {
   body: CapturedBody
   data: Uint8Array | string
   bytes: number
+}
+
+const releaseChunks = (chunks: UnwrittenChunk[]): void => {
+  heldBytes -= chunks.reduce((sum, chunk) => sum + chunk.bytes, 0)
 }
 
 export interface CapturedExchange {
@@ -577,6 +581,25 @@ const privateDirectory = async (directory: string): Promise<Stats> => {
   }
 }
 
+// Makes a new file's name in the directory survive a power loss too. Windows cannot open a directory
+// for this, and some file systems refuse it.
+const syncDirectory = async (directory: string): Promise<void> => {
+  if (process.platform === "win32") {
+    return
+  }
+
+  const handle = await fs.open(directory, fs.constants.O_RDONLY | noFollow)
+  try {
+    await handle.sync()
+  } catch (error) {
+    if (!["EINVAL", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      throw error
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
 const createPrivateFile = async (file: string): Promise<FileHandle> => {
   // O_EXCL: the file must be new, so an existing file or link at this path makes the open fail.
   const handle = await fs.open(
@@ -808,13 +831,13 @@ export class RequestTrace {
     const handle = await createPrivateFile(path.join(this.captureDirectory!, file))
     try {
       await handle.writeFile(this.serializeManifest())
+      // A power loss must not leave bodies beside an unreadable manifest: cleanup skips such a
+      // capture, and the raw prompts would outlive their retention.
+      await handle.sync()
       const written = await handle.stat()
       this.files.set(file, written)
       if (file === "meta.json") {
         this.metadataStat = written
-      } else {
-        // Only the final manifest calls a capture complete, so only it must survive a power loss.
-        await handle.sync()
       }
     } finally {
       await handle.close()
@@ -847,6 +870,7 @@ export class RequestTrace {
       this.captureDirectory = directory
       activeCaptures.add(directory)
       await this.writeManifest("meta.json")
+      await syncDirectory(directory)
       log.debug(`request_id=${this.requestId} capture=${directory} privacy=full-bodies`)
     } catch {
       this.recording = "off"
@@ -881,10 +905,10 @@ export class RequestTrace {
       || this.unwrittenResponseBytes > maxHeldResponseBytes)
   }
 
+  // The chunks no longer wait, but heldBytes counts them until releaseChunks.
   private takeUnwritten(): UnwrittenChunk[] {
     const chunks = this.unwritten
     this.unwritten = []
-    heldBytes -= this.unwrittenBytes
     this.unwrittenBytes = 0
     this.unwrittenResponseBytes = 0
     return chunks
@@ -1332,18 +1356,18 @@ export class RequestTrace {
     }
   }
 
-  // Writes each file's chunks in order and at once. Rechecks the directory chain and each open file
-  // first. A failure marks the capture incomplete, never the request.
+  // Writes each file's chunks in order and at once, then releases them. Rechecks the directory chain
+  // and each open file first. A failure marks the capture incomplete, never the request.
   private async writeChunks(chunks: UnwrittenChunk[]): Promise<void> {
-    if (this.recording === "held") {
-      await this.openCapture()
-    }
-
-    if (this.recording !== "disk" || chunks.length === 0) {
-      return
-    }
-
     try {
+      if (this.recording === "held") {
+        await this.openCapture()
+      }
+
+      if (this.recording !== "disk" || chunks.length === 0) {
+        return
+      }
+
       await checkDirectories(this.directories)
       for (const [body, parts] of Map.groupBy(chunks, (chunk) => chunk.body)) {
         await this.writeBody(body, parts)
@@ -1351,6 +1375,8 @@ export class RequestTrace {
     } catch {
       this.manifest.captureError = "capture_write_failed"
       this.manifest.captureState = "incomplete"
+    } finally {
+      releaseChunks(chunks)
     }
   }
 
@@ -1526,7 +1552,7 @@ export class RequestTrace {
     // Not kept, so what still waits in memory is not needed. If an earlier write failed after all,
     // the capture is kept, as incomplete.
     if (this.captureRequested === "failures" && !this.keepFailureCapture()) {
-      this.takeUnwritten()
+      releaseChunks(this.takeUnwritten())
     }
 
     // Queued behind every pending write. However it ends, open files are closed and `finished`
@@ -1600,7 +1626,7 @@ export class RequestTrace {
         }
 
         this.recording = "off"
-        this.takeUnwritten()
+        releaseChunks(this.takeUnwritten())
         this.finishedSettling = true
         this.resolveFinished()
       })

@@ -752,6 +752,77 @@ test("held captures share one memory limit, which ended requests give back", asy
   }
 })
 
+test("a capture's pending manifest is on the disk before its first body file exists", async (t) => {
+  const trace = await failureTrace()
+  const directory = failureDirectory(trace)
+  const steps: string[] = []
+  const open = fs.open
+  t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args)
+    const name = path.relative(directory, String(args[0]))
+    if (name.endsWith(".bin")) {
+      steps.push(`open ${name}`)
+    } else if (name === "" || name === "meta.json") {
+      const sync = handle.sync.bind(handle)
+      t.mock.method(handle, "sync", async () => {
+        await sync()
+        steps.push(`sync ${name || "directory"}`)
+      })
+    }
+
+    return handle
+  })
+  await writeEarly(trace)
+  await settle(trace, Response.json({ stop_reason: "end_turn" }))
+
+  // Windows cannot open a directory to sync it.
+  const synced = process.platform === "win32" ? ["sync meta.json"] : ["sync meta.json", "sync directory"]
+  assert.deepEqual(steps, [...synced, "open client-request.bin"])
+})
+
+test("bytes of a write that has not ended still count toward the shared limit, but not as waiting", async (t) => {
+  const body = "x".repeat(6 * 1024 * 1024)
+  const slow = await failureTrace("/v1/messages", body)
+  const send = () => slow.fetch({ method: "POST", path: "/responses", headers: {}, upstreamRequestId: "fixture", body }, async () => Response.json({ status: "completed" }))
+  await (await send()).text()
+
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const open = fs.open
+  t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+    if (String(args[0]) === path.join(failureDirectory(slow), "client-request.bin")) {
+      await blocked
+    }
+
+    return open(...args)
+  })
+  void flushCaptures()
+
+  // 12 MiB are in that write, so 6 MiB more pass the limit of 16 MiB.
+  const other = await failureTrace("/v1/messages", body)
+  const deadline = Date.now() + 2000
+  while (other.captureDirectory === undefined && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+
+  const otherOnDisk = other.captureDirectory !== undefined
+  await (await send()).text()
+  const slowError = slow.manifest.captureError
+  release()
+  await Promise.all([slow, other].map((trace) => settle(trace, Response.json({ stop_reason: "end_turn" }))))
+  assert.equal(otherOnDisk, true)
+  assert.equal(slowError, undefined)
+
+  // Every byte was given back once: the next request may hold 12 MiB again, and a third 6 MiB not.
+  const next = [await failureTrace("/v1/messages", body), await failureTrace("/v1/messages", body), await failureTrace("/v1/messages", body)]
+  await Promise.all(next.map((trace) => (trace as unknown as { queue: Promise<void> }).queue))
+  const onDisk = next.map((trace) => trace.captureDirectory !== undefined)
+  await Promise.all(next.map((trace) => settle(trace, Response.json({ stop_reason: "end_turn" }))))
+  assert.deepEqual(onDisk, [false, false, true])
+})
+
 test("a shutdown writes a held capture of an unfinished request as pending", async () => {
   const trace = await failureTrace()
   const directory = await writeEarly(trace)
