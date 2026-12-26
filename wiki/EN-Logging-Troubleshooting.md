@@ -375,8 +375,11 @@ redacted.** They can hold prompts, code, tool results and any secret in them.
 | `logLevel: debug` | Every `POST /v1/*` that passes the address, key and type checks | `captures/<local-date>/<request-id>/` |
 | `captureFailures: false` with `info` or `error` | Nothing | |
 
-- **The default writes every such request to disk first**, and deletes the good ones when they end.
-  This is not a secure erase. To store no bodies, use the last row.
+- **By default, the bodies of a good request normally never reach the disk.** The relay keeps them in
+  memory and writes them only when the request is one to keep. Two cases are written while the
+  request runs, and deleted if it ends well: an answer over 256 KiB, and requests that together hold
+  over 16 MiB. That is not a secure erase. To store no bodies, use the last row.
+- **A crash can lose the capture of a request that was still running.** A normal stop writes it.
 - Use `debug` only for a short time. It stores all requests, not only the one you look for, and it
   cannot bring back earlier ones.
 - Folders are readable only by you on macOS and Linux. Sign-in headers, tokens and the `apiKey`

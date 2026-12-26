@@ -4,7 +4,7 @@ import fs, { type FileHandle } from "node:fs/promises"
 import type { Stats } from "node:fs"
 import path from "node:path"
 
-import type { ModelPrice } from "~/copilot/models"
+import type { CopilotModelCatalog, ModelPrice } from "~/copilot/models"
 import { parseCompletionLine } from "./cache-report"
 import { claudeUpstreamPolicy, type ProxyConfig } from "./config"
 import { connectionFailureDelivery, type ConnectionFailureDelivery } from "./connection-failure"
@@ -29,22 +29,32 @@ const headerNames = new Set([
   "retry-after",
 ])
 const maxQueuedBytes = 8 * 1024 * 1024
+// How much a failure capture may keep in memory before it writes that to disk. Requests are bounded
+// by the shared limit alone, because the relay holds what it sends for a retry anyway.
+const maxHeldResponseBytes = 256 * 1024
+const maxHeldBytes = 16 * 1024 * 1024
+let heldBytes = 0 // By all requests together.
 // Capture directories still being written; the retention sweep skips them.
 const activeCaptures = new Set<string>()
 const traceContext = new AsyncLocalStorage<RequestTrace>()
 const transportContext = new AsyncLocalStorage<RecordedTransport>()
 const traceObserver = new AsyncLocalStorage<(trace: RequestTrace) => void>()
 const responseExchanges = new WeakMap<Response, CapturedExchange>()
-const pendingCaptures = new Set<Promise<void>>()
+const pendingCaptures = new Set<RequestTrace>()
 // No implicit sweep before a serving command initializes its configured retention.
 let captureRetentionDays: number | undefined
 let nextCleanupAt = 0
 let pendingCleanup: Promise<void> = Promise.resolve()
 
+// For shutdown. A request that has not ended may never do so, so what it holds is written first.
 export const flushCaptures = async (): Promise<void> => {
+  for (const trace of pendingCaptures) {
+    trace.writeSoon()
+  }
+
   await pendingCleanup
   while (pendingCaptures.size) {
-    await Promise.all([...pendingCaptures])
+    await Promise.all([...pendingCaptures].map((trace) => trace.finished))
   }
 }
 
@@ -87,6 +97,13 @@ export interface CapturedBody {
   chunks: number[]
   state: BodyState
   error?: string
+}
+
+// Body bytes that still have to be written, as the relay received or sent them, never a copy.
+interface UnwrittenChunk {
+  body: CapturedBody
+  data: Uint8Array | string
+  bytes: number
 }
 
 export interface CapturedExchange {
@@ -527,6 +544,11 @@ const checkedDirectory = async (directory: string, expected?: Stats): Promise<St
   return stat
 }
 
+// At once, not in turn: each await waits for a turn of the event loop, which is slow under load.
+const checkDirectories = async (directories: Map<string, Stats>): Promise<void> => {
+  await Promise.all([...directories].map(([directory, observed]) => checkedDirectory(directory, observed)))
+}
+
 const privateDirectory = async (directory: string): Promise<Stats> => {
   await fs.mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") {
@@ -594,7 +616,15 @@ export class RequestTrace {
   private releaseDeadline: () => void = () => {}
   private resolveFinished!: () => void
   private queue: Promise<void> = Promise.resolve()
-  private queuedBytes = 0
+  // "held" until the capture directory is made. A full capture makes it at once and writes chunks as
+  // they arrive. A failure capture makes it only when the request fails, ends unclearly or holds too
+  // much, so a request that succeeds normally never touches the disk.
+  private recording: "off" | "held" | "disk" = "off"
+  private writing = false
+  private unwritten: UnwrittenChunk[] = []
+  private unwrittenBytes = 0
+  private unwrittenResponseBytes = 0
+  private catalog?: CopilotModelCatalog
   private sequence = 0
   private openFiles = new Map<string, FileHandle>()
   private directories = new Map<string, Stats>()
@@ -656,7 +686,7 @@ export class RequestTrace {
       return "off"
     }
 
-    if (!this.captureDirectory) {
+    if (this.recording === "off" && !this.captureDirectory) {
       return "failed"
     }
 
@@ -773,25 +803,91 @@ export class RequestTrace {
     })
   }
 
-  private async checkDirectories(): Promise<void> {
-    for (const [directory, observed] of this.directories) {
-      await checkedDirectory(directory, observed)
-    }
-  }
-
-  private async writeManifest(file: string): Promise<void> {
-    await this.checkDirectories()
+  private async writeManifest(file: "meta.json" | "meta.next.json"): Promise<void> {
+    await checkDirectories(this.directories)
     const handle = await createPrivateFile(path.join(this.captureDirectory!, file))
     try {
       await handle.writeFile(this.serializeManifest())
-      await handle.sync()
-      this.files.set(file, await handle.stat())
+      const written = await handle.stat()
+      this.files.set(file, written)
       if (file === "meta.json") {
-        this.metadataStat = await handle.stat()
+        this.metadataStat = written
+      } else {
+        // Only the final manifest calls a capture complete, so only it must survive a power loss.
+        await handle.sync()
       }
     } finally {
       await handle.close()
     }
+  }
+
+  // Creates the capture directory with a pending manifest. A failure marks the capture incomplete
+  // and stops the recording, never the request.
+  private async openCapture(): Promise<void> {
+    this.recording = "disk"
+    this.manifest.runtime.models = this.catalog ? [...this.catalog.models.entries()] : undefined
+
+    try {
+      if (!uuidPattern.test(this.requestId)) {
+        throw new Error("Invalid capture identifier.")
+      }
+
+      // Each level is made private and its identity remembered, so later writes can recheck that
+      // none of them was replaced.
+      const root = path.join(paths.appDir, this.captureRequested === "failures" ? "failures" : "captures")
+      const dayDirectory = path.join(root, formatLogDate(new Date(this.manifest.startedAt)))
+      for (const parent of [paths.appDir, root, dayDirectory]) {
+        this.directories.set(parent, await privateDirectory(parent))
+      }
+
+      // Not recursive: the request's own directory must not exist yet.
+      const directory = path.join(dayDirectory, this.requestId)
+      await fs.mkdir(directory, { mode: 0o700 })
+      this.directories.set(directory, await checkedDirectory(directory))
+      this.captureDirectory = directory
+      activeCaptures.add(directory)
+      await this.writeManifest("meta.json")
+      log.debug(`request_id=${this.requestId} capture=${directory} privacy=full-bodies`)
+    } catch {
+      this.recording = "off"
+      this.manifest.captureState = "incomplete"
+      this.manifest.captureError = "capture_initialization_failed"
+      log.error(`request_id=${this.requestId} capture initialization failed; request continues`)
+    }
+  }
+
+  // Queues a write of what waits in memory, unless one is queued or running already.
+  writeSoon(): void {
+    if (this.writing || this.finalizing || this.recording === "off") {
+      return
+    }
+
+    // Taken now, so that only what arrives from here on counts as waiting behind this write.
+    this.writing = true
+    const chunks = this.takeUnwritten()
+    this.queue = this.queue.then(async () => {
+      await this.writeChunks(chunks)
+      while (this.mustWrite()) {
+        await this.writeChunks(this.takeUnwritten())
+      }
+
+      this.writing = false
+    })
+  }
+
+  private mustWrite(): boolean {
+    return this.unwritten.length > 0 && (this.captureRequested !== "failures"
+      || heldBytes > maxHeldBytes
+      || this.unwrittenResponseBytes > maxHeldResponseBytes)
+  }
+
+  private takeUnwritten(): UnwrittenChunk[] {
+    const chunks = this.unwritten
+    this.unwritten = []
+    heldBytes -= this.unwrittenBytes
+    this.unwrittenBytes = 0
+    this.unwrittenResponseBytes = 0
+    return chunks
   }
 
   readonly requestId: string
@@ -891,44 +987,19 @@ export class RequestTrace {
   ): Promise<RequestTrace> {
     const trace = new RequestTrace(id, request, config, runtime)
     trace.captureRequested = capture
+    trace.catalog = capture ? runtime.modelCatalog ?? config.modelCatalog : undefined
     // A caller-owned deadline already runs independently; never reset it for capture work.
     trace.upstreamDeadline = upstreamDeadline
     // Observers retain a handle; awaiting settlement here would deadlock response consumption.
     traceObserver.getStore()?.(trace)
 
     if (capture) {
-      // Only a capture reads the catalog copy, so a request that records nothing skips it. It is
-      // taken before the first await, while the catalog is still the one the constructor saw.
-      const catalog = runtime.modelCatalog ?? config.modelCatalog
-      trace.manifest.runtime.models = catalog ? [...catalog.models.entries()] : undefined
-
-      try {
-        if (!uuidPattern.test(id)) {
-          throw new Error("Invalid capture identifier.")
-        }
-
-        // Each level is made private and its identity remembered, so later writes can recheck that
-        // none of them was replaced.
-        const root = path.join(paths.appDir, capture === "failures" ? "failures" : "captures")
-        trace.directories.set(paths.appDir, await privateDirectory(paths.appDir))
-        trace.directories.set(root, await privateDirectory(root))
-        const dayDirectory = path.join(root, formatLogDate(new Date()))
-        trace.directories.set(dayDirectory, await privateDirectory(dayDirectory))
-
-        // Not recursive: the request's own directory must not exist yet.
-        const directory = path.join(dayDirectory, id)
-        await fs.mkdir(directory, { mode: 0o700 })
-        trace.directories.set(directory, await checkedDirectory(directory))
-        trace.captureDirectory = directory
-        activeCaptures.add(directory)
-        pendingCaptures.add(trace.finished)
-        void trace.finished.finally(() => pendingCaptures.delete(trace.finished))
-        await trace.writeManifest("meta.json")
-        log.debug(`request_id=${id} capture=${directory} privacy=full-bodies`)
-      } catch {
-        trace.manifest.captureState = "incomplete"
-        trace.manifest.captureError = "capture_initialization_failed"
-        log.error(`request_id=${id} capture initialization failed; request continues`)
+      pendingCaptures.add(trace)
+      void trace.finished.finally(() => pendingCaptures.delete(trace))
+      if (capture === "failures") {
+        trace.recording = "held"
+      } else {
+        await trace.openCapture()
       }
     }
 
@@ -1025,6 +1096,8 @@ export class RequestTrace {
     }
     this.manifest.exchanges.push(exchange)
     this.append(exchange.request, input.body ?? "")
+    // Read here, so that `done` below does not keep the request body in memory while the reply streams.
+    const { outboundModel } = input
 
     try {
       // A replay supplies its recorded transport; otherwise the real request goes out.
@@ -1039,11 +1112,11 @@ export class RequestTrace {
       this.exchangeObservers.set(exchange, observer)
       const done = () => {
         observer.finish()
-        this.observeOutcome(observer, generationPaths.includes(input.path) && !exchange.discarded)
+        this.observeOutcome(observer, generationPaths.includes(exchange.path) && !exchange.discarded)
         exchange.outcome = observer.fields
-        const wireModel = input.outboundModel === observer.fields.model ? undefined : this.metadataValue(input.outboundModel)
+        const wireModel = outboundModel === observer.fields.model ? undefined : this.metadataValue(outboundModel)
         const wireField = wireModel === undefined ? "" : ` wire_model=${wireModel}`
-        this.logCompletion(`request_id=${this.requestId} upstream_request_id=${input.upstreamRequestId} completion path=${input.path} http_status=${response.status} body=${exchange.response!.state} ${this.formatOutcome(observer.fields)}${wireField}`)
+        this.logCompletion(`request_id=${this.requestId} upstream_request_id=${exchange.upstreamRequestId} completion path=${exchange.path} http_status=${response.status} body=${exchange.response!.state} ${this.formatOutcome(observer.fields)}${wireField}`)
       }
 
       if (!response.body) {
@@ -1227,62 +1300,86 @@ export class RequestTrace {
     )
   }
 
-  // A string body is encoded only when it is recorded; otherwise only its UTF-8 length is counted.
+  // Takes the bytes by reference: nobody writes to a chunk once it was read.
   private append(body: CapturedBody, data: Uint8Array | string): void {
-    const byteLength = typeof data === "string" ? Buffer.byteLength(data) : data.byteLength
+    const bytes = typeof data === "string" ? Buffer.byteLength(data) : data.byteLength
     // Counted even when not recorded, so the manifest still says how much passed through.
-    body.bytes += byteLength
-    if (!this.captureDirectory || this.manifest.captureError) {
+    body.bytes += bytes
+    if (this.recording === "off" || this.manifest.captureError) {
       return
     }
 
     // shortcut: a single outbound body above 8 MiB exceeds this queue; stream its recording if
     // complete captures of larger outbound requests become required.
-    // Past 100,000 chunks in one body, or 8 MiB queued but not yet written, recording stops so
+    // Past 100,000 chunks in one body, or 8 MiB waiting behind a slow write, recording stops so
     // memory stays bounded. The body itself keeps flowing to its consumer.
-    if (body.chunks.length >= 100000 || this.queuedBytes + byteLength > maxQueuedBytes) {
+    if (body.chunks.length >= 100000 || (this.writing ? this.unwrittenBytes : 0) + bytes > maxQueuedBytes) {
       this.manifest.captureError = "capture_queue_limit"
       this.manifest.captureState = "incomplete"
       return
     }
 
-    body.chunks.push(byteLength)
-    const buffer = Buffer.from(data)
-    this.queuedBytes += buffer.length
+    body.chunks.push(bytes)
+    this.unwritten.push({ body, data, bytes })
+    heldBytes += bytes
+    this.unwrittenBytes += bytes
+    if (body !== this.manifest.request && typeof data !== "string") {
+      this.unwrittenResponseBytes += bytes
+    }
 
-    // Writes run one at a time, in order. Each rechecks the directory chain and the open file, and
-    // a failure marks the capture incomplete without failing the request.
-    this.queue = this.queue
-      .then(async () => {
-        await this.checkDirectories()
-        const file = path.join(this.captureDirectory!, body.file)
-        let handle = this.openFiles.get(body.file)
-        if (!handle) {
-          handle = await createPrivateFile(file)
-          this.openFiles.set(body.file, handle)
-        }
+    if (this.mustWrite()) {
+      this.writeSoon()
+    }
+  }
 
-        const opened = await handle.stat()
-        const current = await fs.lstat(file)
-        if (
-          !current.isFile()
-          || current.isSymbolicLink()
-          || opened.nlink !== 1
-          || !sameOpenedFile(opened, current)
-        ) {
-          throw new Error("Capture file changed.")
-        }
+  // Writes each file's chunks in order and at once. Rechecks the directory chain and each open file
+  // first. A failure marks the capture incomplete, never the request.
+  private async writeChunks(chunks: UnwrittenChunk[]): Promise<void> {
+    if (this.recording === "held") {
+      await this.openCapture()
+    }
 
-        await handle.writeFile(buffer)
-        this.files.set(body.file, await handle.stat())
-      })
-      .catch(() => {
-        this.manifest.captureError = "capture_write_failed"
-        this.manifest.captureState = "incomplete"
-      })
-      .finally(() => {
-        this.queuedBytes -= buffer.length
-      })
+    if (this.recording !== "disk" || chunks.length === 0) {
+      return
+    }
+
+    try {
+      await checkDirectories(this.directories)
+      for (const [body, parts] of Map.groupBy(chunks, (chunk) => chunk.body)) {
+        await this.writeBody(body, parts)
+      }
+    } catch {
+      this.manifest.captureError = "capture_write_failed"
+      this.manifest.captureState = "incomplete"
+    }
+  }
+
+  private async writeBody(body: CapturedBody, parts: UnwrittenChunk[]): Promise<void> {
+    const file = path.join(this.captureDirectory!, body.file)
+    let handle = this.openFiles.get(body.file)
+    if (!handle) {
+      handle = await createPrivateFile(file)
+      this.openFiles.set(body.file, handle)
+    }
+
+    const opened = await handle.stat()
+    const current = await fs.lstat(file)
+    if (
+      !current.isFile()
+      || current.isSymbolicLink()
+      || opened.nlink !== 1
+      || !sameOpenedFile(opened, current)
+    ) {
+      throw new Error("Capture file changed.")
+    }
+
+    const { bytesWritten } = await handle.writev(parts.map(({ data }) => typeof data === "string" ? Buffer.from(data) : data))
+    // Also catches a chunk whose memory was handed to another owner, which leaves it empty here.
+    if (bytesWritten !== parts.reduce((sum, part) => sum + part.bytes, 0)) {
+      throw new Error("Capture write was incomplete.")
+    }
+
+    this.files.set(body.file, await handle.stat())
   }
 
   // The upstream pass a request's diagnostics describe: the last one that refused, else the last
@@ -1368,7 +1465,7 @@ export class RequestTrace {
   private keepFailureCapture(): boolean {
     return this.failure !== undefined || this.handlerError
       || this.observedFailure || this.observedIndeterminate
-      || this.manifest.captureState !== "complete"
+      || this.settledState() !== "complete"
       || this.manifest.status === undefined || this.manifest.status >= 400
       || this.manifest.refreshes.some((refresh) => refresh.outcome !== "success")
       // A recovered retry may still explain what went wrong; do not hide failed WebSearch calls.
@@ -1383,6 +1480,20 @@ export class RequestTrace {
     return exchange.error !== undefined && exchange.status === undefined
       && this.manifest.exchanges.slice(index + 1).some((later) => later.path === exchange.path
         && !later.discarded && later.error === undefined && later.status !== undefined && later.status < 400)
+  }
+
+  // Incomplete after a capture error or an abort, or when any body did not complete, except an
+  // upstream response the relay discarded on purpose, whose cancellation is expected.
+  private settledState(): "complete" | "incomplete" {
+    const { captureError, abort, request, response, exchanges } = this.manifest
+    const unfinished = (body: CapturedBody | undefined): boolean =>
+      body !== undefined && ["pending", "error", "cancelled"].includes(body.state)
+
+    return captureError || abort || unfinished(request) || unfinished(response)
+      || exchanges.some((exchange) => unfinished(exchange.request)
+        || unfinished(exchange.response) && !(exchange.discarded && exchange.response?.state === "cancelled"))
+      ? "incomplete"
+      : "complete"
   }
 
   private finalizeIfReady(): void {
@@ -1412,51 +1523,44 @@ export class RequestTrace {
       log.error(this.refusalEntry(described, diagnostics))
     }
 
+    // Not kept, so what still waits in memory is not needed. If an earlier write failed after all,
+    // the capture is kept, as incomplete.
+    if (this.captureRequested === "failures" && !this.keepFailureCapture()) {
+      this.takeUnwritten()
+    }
+
     // Queued behind every pending write. However it ends, open files are closed and `finished`
     // resolves.
     void this.queue
       .then(async () => {
-        // Body files reach the disk before the manifest that describes them is published.
-        for (const handle of this.openFiles.values()) {
-          await handle.sync()
+        if (this.captureRequested === "failures" && !this.keepFailureCapture()) {
+          // Leave the original pending manifest until deletion finishes. An interrupted unlink
+          // must never leave a complete-labelled record whose body files are already gone.
+          // Close before unlink (required on Windows); stay active until deletion settles.
+          for (const handle of this.openFiles.values()) {
+            await handle.close()
+          }
+
+          this.openFiles.clear()
+          if (this.captureDirectory) {
+            await deleteCapture(this.captureDirectory, this.directories, this.files)
+          }
+
+          this.notRetained = true
+          this.manifest.captureState = "complete"
+          return
         }
 
-        const bodies = [
-          this.manifest.request,
-          this.manifest.response,
-          ...this.manifest.exchanges.flatMap((exchange) => [exchange.request, exchange.response]),
-        ].filter((body): body is CapturedBody => body !== undefined)
-
-        // Incomplete after a capture error or an abort, or when any body did not complete, except
-        // an upstream response the relay discarded on purpose, whose cancellation is expected.
-        this.manifest.captureState = this.manifest.captureError
-          || this.manifest.abort
-          || bodies.some(
-            (body) => ["pending", "error", "cancelled"].includes(body.state)
-              && !this.manifest.exchanges.some(
-                (exchange) => exchange.response === body && exchange.discarded && body.state === "cancelled",
-              ),
-          )
-          ? "incomplete"
-          : "complete"
-
+        await this.writeChunks(this.takeUnwritten())
+        this.manifest.captureState = this.settledState()
         if (this.captureDirectory) {
-          if (this.captureRequested === "failures" && !this.keepFailureCapture()) {
-            // Leave the original pending manifest until deletion finishes. An interrupted unlink
-            // must never leave a complete-labelled record whose body files are already gone.
-            // Close before unlink (required on Windows); stay active until deletion settles.
-            for (const handle of this.openFiles.values()) {
-              await handle.close()
-            }
-
-            this.openFiles.clear()
-            await deleteCapture(this.captureDirectory, this.directories, this.files)
-            this.notRetained = true
-            return
+          // Body files reach the disk before the manifest that describes them is published.
+          for (const handle of this.openFiles.values()) {
+            await handle.sync()
           }
 
           await this.writeManifest("meta.next.json")
-          await this.checkDirectories()
+          await checkDirectories(this.directories)
           const manifest = path.join(this.captureDirectory, "meta.json")
           const current = await fs.lstat(manifest)
 
@@ -1495,6 +1599,8 @@ export class RequestTrace {
           log.info(`request_id=${this.requestId} capture=${this.captureDirectory} capture_state=${this.manifest.captureState} privacy=full-bodies`)
         }
 
+        this.recording = "off"
+        this.takeUnwritten()
         this.finishedSettling = true
         this.resolveFinished()
       })
@@ -1575,13 +1681,7 @@ const readRetentionManifest = async (file: string): Promise<unknown> => {
 }
 
 const deleteCapture = async (capture: string, directories: Map<string, Stats>, expected?: Map<string, Stats>): Promise<void> => {
-  const checkDirectories = async () => {
-    for (const [directory, stat] of directories) {
-      await checkedDirectory(directory, stat)
-    }
-  }
-
-  await checkDirectories()
+  await checkDirectories(directories)
   const entries = await fs.readdir(capture, { withFileTypes: true })
   if (entries.some((file) => !file.isFile()
     || !/^(?:meta(?:\.next)?\.json|client-(?:request|response)\.bin|upstream-[1-9]\d*-(?:request|response)\.bin)$/.test(file.name)
@@ -1609,12 +1709,12 @@ const deleteCapture = async (capture: string, directories: Map<string, Stats>, e
 
   const ordered = [...files].sort(([left], [right]) => Number(left === "meta.json") - Number(right === "meta.json"))
   for (const [name, stat] of ordered) {
-    await checkDirectories()
+    await checkDirectories(directories)
     await checkFile(name, stat)
     await fs.unlink(path.join(capture, name))
   }
 
-  await checkDirectories()
+  await checkDirectories(directories)
   await fs.rmdir(capture)
 }
 
@@ -1637,12 +1737,6 @@ const sweepCaptures = async (root: string, days: number, now: Date): Promise<voi
   cutoff.setDate(cutoff.getDate() - (days - 1))
   const cutoffName = formatLogDate(cutoff)
 
-  const checkParents = async () => {
-    for (const [directory, observed] of parents) {
-      await checkedDirectory(directory, observed)
-    }
-  }
-
   for (const dayEntry of await fs.readdir(root, { withFileTypes: true })) {
     // YYYY-MM-DD names sort by date, so a name at or after the cutoff is still being kept.
     if (
@@ -1661,7 +1755,7 @@ const sweepCaptures = async (root: string, days: number, now: Date): Promise<voi
     }
 
     const directory = path.join(root, dayEntry.name)
-    await checkParents()
+    await checkDirectories(parents)
     const dayStat = await checkedDirectory(directory)
 
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
@@ -1671,7 +1765,7 @@ const sweepCaptures = async (root: string, days: number, now: Date): Promise<voi
       }
 
       try {
-        await checkParents()
+        await checkDirectories(parents)
         await checkedDirectory(directory, dayStat)
         const captureStat = await checkedDirectory(capture)
         const manifest = await readRetentionManifest(path.join(capture, "meta.json"))
@@ -1693,7 +1787,7 @@ const sweepCaptures = async (root: string, days: number, now: Date): Promise<voi
     }
 
     // rmdir removes only an empty directory, so a day that still holds a kept capture stays.
-    await checkParents()
+    await checkDirectories(parents)
     await checkedDirectory(directory, dayStat)
     await fs.rmdir(directory).catch(() => {})
   }

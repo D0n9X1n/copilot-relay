@@ -72,8 +72,8 @@ export const cache = defineCommand({
         console.log(renderCacheReport(rows, options, depth !== 0, unicodeEnabled(), process.stdout.columns, depth).join("\n"))
       }
     } catch (error) {
-      // Reported here rather than thrown. citty prints a thrown error with consola.error, which
-      // src/lib/log.ts also writes to the log file, and this command only reads that file.
+      // Reported here rather than thrown. runMain prints a thrown error with log.error, which
+      // also writes it to the log file, and this command only reads that file.
       if (error instanceof CacheUsageError) {
         console.error(error.message)
       } else {

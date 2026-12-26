@@ -324,6 +324,10 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
   `writeResponse` 会等客户端跟上，再继续读取。
 - **客户端离开会结束 Copilot 调用。** `createHttpServer` 把 web `Request` 保留到连接关闭。这个对象一
   旦被垃圾回收，它的中止信号就不再传递。
+- **`src/copilot/native.ts` 的 `handleNativeMessages` 发送对话之后就放开它**，因为回复可能流式输出几分
+  钟（`answerNativeRequest`）。只有提供 WebSearch 的轮次才保留对话，因为搜索之后的请求要再次发送它。
+- **中继为上游正文拼出的文本都经过 `src/lib/flat-text.ts` 的 `flatText`。** 只要有一个拼接或切片得到的
+  字符串，或一个删除过键的对象，V8 写出整个正文就要慢约一倍。发出的字节相同。
 
 ## WebSearch
 
@@ -404,8 +408,10 @@ V8 只在进程启动时读取 semi-space 大小，所以 `src/lib/heap.ts` 的 
 
 - **它从不联系 Copilot，并按路由实际发送的内容计数**，包括折叠进来的工具、提醒和 schema 回合。
 - **目录给出 tokenizer 时，就不再使用 Claude 模型的余量。** 额外的 15% 会让 Claude Code 过早压缩。
-- **`gpt-tokenizer` 是开发依赖。** 构建把中继使用的编码打包进来，`tsdown.config.ts` 必须继续复制它的
-  许可证。
+- **第一次计数之前不加载任何东西。** 之后 `src/lib/bpe.ts` 才读取该编码的表，并保存为一个 buffer 加一个
+  哈希索引，约 5 MB。同一张表用 JavaScript 字符串保存要超过 50 MB。
+- **表是生成的，不提交到仓库。** `npm ci` 会运行 `scripts/token-tables.mjs`，它用开发依赖
+  `gpt-tokenizer` 写出 `tokens/`。npm 包带上 `tokens/` 和该库的许可证。
 
 ## 上游连接、重试与截止时间
 
@@ -454,7 +460,7 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 
 - **一次操作只有一个截止时间**（`src/lib/deadline.ts`）：上传、目录发现、搜索和推理共用它。调用方自
   己的截止时间（例如探测的）从不重置。
-- **它在捕获目录就绪之后开始计时**（`RequestTrace.create`）。缓慢的磁盘不能占用上游时间。
+- **它在完整捕获的目录就绪之后开始计时**（`RequestTrace.create`）。缓慢的磁盘不能占用上游时间。
 - **客户端响应结束时释放它。** 否则定时器会让已完成的请求留在内存中。
 
 ## 错误
@@ -470,7 +476,13 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 `src/lib/request-trace.ts` 的 `RequestTrace` 记录请求。目录、上限和重放结果见
 [日志与问题排查](ZH-Logging-Troubleshooting.md)。
 
-- **记录从不改变请求。** 它复制消费方读取的数据块，不多读。缓慢的磁盘或已满的队列会把捕获标为不完整。
+- **记录从不改变请求。** 它按引用保留消费方读取的数据块，不多读。缓慢的磁盘或已满的队列会把捕获标为
+  不完整。
+- **失败捕获在请求需要它之前留在内存中。** 以下情况会写入磁盘：`keepFailureCapture` 要求保留、占用过多
+  （`maxHeldResponseBytes`、`maxHeldBytes`），或关闭时（`flushCaptures`）。崩溃会丢失内存中的内容。
+  完整捕获则随到随写。
+- **只有保留下来的捕获才会同步到磁盘**，正文先于最终的 manifest。断电之后，manifest 不能把缺失的正文称为
+  完整。
 - **不完整的捕获从不标为完整。** 待定的 manifest 保留到最后一步，删除无异常的捕获时也一样。
 - **`keepFailureCapture` 在有疑问时保留捕获。** 出现过一次的失败就算失败，不论之后发生什么。例外是同
   一路径上后来的调用已经应答的连接丢失。
@@ -507,6 +519,10 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 - **空闲一秒后关闭文件。** 目录中有打开的文件时，Windows 无法移动该目录。
 - **写入失败从不使请求失败，日志也从不让请求留在内存中。** 写入器和控制台在请求的异步上下文之外运行
   （`outsideRequests`）。
+- **控制台的一行由 `src/lib/console-log.ts` 生成**：在 CI 中是纯文本前缀，其他情况下是图标，在终端中还有颜色
+  和时间。错误写入 stderr。重复的日志只计数，不再重复输出。
+- **citty 是开发依赖，构建时打包进来**，并用 `src/lib/citty-colors.ts` 代替它导入的 consola。安装后
+  两个包都不会加载。
 - **`status` 从日志文本统计请求**（`src/lib/recent-requests.ts`）。改变措辞会破坏统计；
   `tests/integration/recent-requests.test.ts` 用真实条目检查它。
 

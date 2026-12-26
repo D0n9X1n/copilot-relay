@@ -16,7 +16,6 @@ const tempHome = await fs.mkdtemp(
 process.env.HOME = tempHome
 process.env.USERPROFILE = tempHome
 
-const consola = (await import("consola")).default
 const {
   log,
   setLogLevel,
@@ -30,25 +29,11 @@ const { readAppConfig } = await import("../../src/lib/app-config")
 const { parseCompletionLine } = await import("../../src/lib/cache-report")
 const { configureUpstreamDispatcher } = await import("../../src/lib/upstream-dispatcher")
 
-/**
- * Captures what the console sink would render, without writing to stdout.
- *
- * Non-string arguments are inspected the way a real reporter would, so a secret
- * reaching the console inside an object is caught rather than stringified into
- * "[object Object]" and silently passing.
- */
+// What the console sink would print, without writing to stdout.
 const consoleOutput: Array<string> = []
-consola.setReporters([
-  {
-    log: (logObject: { args: Array<unknown> }) => {
-      consoleOutput.push(
-        logObject.args
-          .map((arg) => (typeof arg === "string" ? arg : inspect(arg)))
-          .join(" "),
-      )
-    },
-  },
-])
+log.print = (_method, text) => {
+  consoleOutput.push(text)
+}
 
 const readActiveLog = async (): Promise<string> => {
   // File writes are fire-and-forget so logging never blocks a request.

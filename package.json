@@ -45,13 +45,12 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "citty": "^0.1.6",
-    "consola": "^3.4.2",
     "smol-toml": "^1.9.1",
     "undici": "^7.30.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "citty": "^0.1.6",
     "gpt-tokenizer": "^3.4.0",
     "tsdown": "^0.15.6",
     "tsx": "^4.20.6",

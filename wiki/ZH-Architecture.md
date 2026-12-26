@@ -132,14 +132,16 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `src/copilot/client.ts` | Header、token、重试、计时 |
 | `src/copilot/chat.ts`、`src/copilot/responses.ts`、`src/copilot/native.ts` | 每条上游路由一个适配器 |
 | `src/copilot/models.ts`、`src/copilot/endpoint.ts` | 目录、限制、effort 和路由选择 |
-| `src/copilot/tool-schema.ts`、`src/copilot/stream.ts` | Copilot 接受的工具 schema；流完整性检查 |
+| `src/copilot/tool-schema.ts` | Copilot 接受的工具 schema |
+| `src/copilot/sse.ts`、`src/copilot/stream.ts` | 读取事件流；流完整性检查 |
 | **共用** | |
 | `src/lib/app-config.ts`、`src/lib/config.ts`、`src/lib/state.ts` | 配置文件、热重载、请求快照 |
 | `src/lib/auth.ts` | GitHub 登录与 Copilot token 刷新 |
 | `src/lib/upstream-dispatcher.ts` | Copilot 与 GitHub 共用的唯一连接池，支持 `upstreamProxy` |
-| `src/lib/preflight.ts`、`src/lib/tokenizer.ts` | 启动检查；token 计数 |
+| `src/lib/preflight.ts` | 启动检查 |
+| `src/lib/tokenizer.ts`、`src/lib/bpe.ts` | token 计数：聊天格式的开销；各种编码 |
 | `src/lib/lifecycle.ts` | 查找和停止中继进程；pid 文件 |
-| `src/lib/log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
+| `src/lib/log.ts`、`src/lib/console-log.ts`、`src/lib/redact.ts`、`src/lib/request-trace.ts` | 日志、脱敏、捕获与请求结果 |
 | `src/lib/atomic-file.ts`、`src/lib/stable-read.ts`、`src/lib/file-identity.ts` | 安全读取和替换用户文件 |
 | `src/lib/terminal.ts` | 所有视图的表格、标记和颜色 |
 
@@ -151,9 +153,8 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 2. `configureUpstreamDispatcher` 按 `upstreamProxy` 建立连接。
 3. `setupProxyAuth` 读取或刷新 GitHub 与 Copilot token。
 4. `validateUpstream` 对照目录检查每个已选 ID 及其路由，只向默认模型发送一次短请求。
-5. `preloadTokenizers` 加载这些模型使用的 tokenizer。
-6. `startServer` 绑定 socket，`writeRelayPidFile` 记录进程。
-7. `watchAppConfig` 监听配置，用于热重载。
+5. `startServer` 绑定 socket，`writeRelayPidFile` 记录进程。
+6. `watchAppConfig` 监听配置，用于热重载。
 
 检查失败时，启动会在绑定 socket 之前停止。其他已选模型不会被试用。GitHub 用户查询与这些步骤并行，
 没有步骤等待它。`start` 从不写客户端设置。
@@ -187,7 +188,7 @@ Copilot，这正是 `copilot-relay status --deep` 存在的原因。
 | `backups/`、`imports/` | 被修改设置的首份原件；Claude Desktop 导入文件 |
 | `usage.json` | 按模型与路由的每日 token 与费用合计 |
 | `update-check.json` | npm 最近一次的答复 |
-| `background/` | 后台任务指向 Node 的链接，名为 `copilot-relay` |
+| `background/` | 后台任务指向 Node 的链接，名为 `Copilot Relay` |
 
 每个捕获目录包含 `meta.json`、`client-request.bin`、`client-response.bin`，以及每次上游调用的
 `upstream-<order>-request.bin` 和 `-response.bin`。
