@@ -94,7 +94,7 @@ const incompleteStreamError = (): HTTPError => {
 }
 
 /**
- * One event of a normalized chat stream. `chunk` is the parsed chunk, so a consumer in this process
+ * One event of a chat stream the relay built or normalized. `chunk` is the parsed chunk, so a consumer in this process
  * reads it without parsing `data` again; `data` is serialized only if something reads it. Consumers
  * read chunks and never modify them.
  */
@@ -103,7 +103,7 @@ interface NormalizedChatEvent {
   readonly chunk?: ChatCompletionChunk
 }
 
-const chunkEvent = (chunk: ChatCompletionChunk): NormalizedChatEvent => {
+export const chunkEvent = (chunk: ChatCompletionChunk): NormalizedChatEvent => {
   let data: string | undefined
   return {
     chunk,
