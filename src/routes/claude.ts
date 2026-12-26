@@ -270,6 +270,60 @@ const translationOptions = (config: ProxyConfig, upstreamModel: string) => ({
   upstreamModel,
 })
 
+const unexpectedStream = (request: string): HTTPError => {
+  const message = `Claude ${request} request unexpectedly streamed`
+  return new HTTPError(message, new Response(message, { status: 502, headers: { "content-type": "text/plain" } }))
+}
+
+const newStreamState = (): ClaudeStreamState => ({
+  messageStartSent: false,
+  contentBlockIndex: 0,
+  contentBlockOpen: false,
+  thinkingBlockOpen: false,
+  toolCalls: {},
+})
+
+const writeChatStream = async (
+  stream: AsyncIterable<ChatStreamEvent>,
+  state: ClaudeStreamState,
+  toolNameMapper: ReturnType<typeof createClaudeToolNameMapper>,
+  writeEvent: ClaudeStreamEventWriter,
+): Promise<void> => {
+  for await (const event of stream) {
+    if (isChatStreamDone(event)) {
+      return
+    }
+
+    if (!isEmptyChatStreamEvent(event)) {
+      await writeClaudeStreamEvents(translateChunkToClaudeEvents(readChatChunk(event), state, toolNameMapper), writeEvent)
+    }
+  }
+}
+
+// Answers a turn that cannot search with Copilot's reply as it is.
+const deliverReply = async (
+  response: Awaited<ReturnType<typeof createChatCompletions>>,
+  toolNameMapper: ReturnType<typeof createClaudeToolNameMapper>,
+  writeEvent: ClaudeStreamEventWriter | undefined,
+): Promise<ClaudeResponse | undefined> => {
+  if (!isNonStreamingResponse(response)) {
+    if (!writeEvent) {
+      throw unexpectedStream("non-streaming")
+    }
+
+    await writeChatStream(response, newStreamState(), toolNameMapper, writeEvent)
+    return undefined
+  }
+
+  const claudeResponse = translateToClaude(response, toolNameMapper)
+  if (!writeEvent) {
+    return claudeResponse
+  }
+
+  await writeClaudeStreamEvents(eventsFromClaudeResponse(claudeResponse), writeEvent)
+  return undefined
+}
+
 // upstreamModel is the model admission routed and validated; execution never routes the client's
 // name again, so a catalog refreshed during admission cannot send it somewhere else.
 const handleClaudeMessageRequest = async (
@@ -313,8 +367,7 @@ const handleClaudeMessageRequest = async (
     translationOptions(config, upstreamModel),
   )
   // Stream the preamble while waiting for a search call or terminal; an earlier ordinary tool does not rule search out.
-  const canStreamWebSearchDecision = shouldLetModelDecideWebSearch && !!writeEvent
-  if (shouldLetModelDecideWebSearch && !canStreamWebSearchDecision) {
+  if (shouldLetModelDecideWebSearch && !writeEvent) {
     openAIPayload.stream = false
   }
 
@@ -329,6 +382,12 @@ const handleClaudeMessageRequest = async (
     timeoutMs: config.upstreamTimeoutMs,
   })
 
+  if (!shouldLetModelDecideWebSearch) {
+    // Not awaited: a suspended call keeps its arguments, and a reply can stream for minutes, so this
+    // call ends here and lets go of the conversation. A turn that can search may need it again.
+    return deliverReply(response, toolNameMapper, writeEvent)
+  }
+
   // Streamed decision pass: classify the turn, then either replay the buffered
   // chunks and keep streaming, or hand the accumulated response to the bridge
   // path below exactly as the non-streaming route would have.
@@ -337,18 +396,12 @@ const handleClaudeMessageRequest = async (
   let remainingStream: AsyncIterable<ChatStreamEvent> | undefined
   // Shared with the streaming tail so block indices stay monotonic across a
   // decision pass that streamed some content before a search was detected.
-  const streamState: ClaudeStreamState = {
-    messageStartSent: false,
-    contentBlockIndex: 0,
-    contentBlockOpen: false,
-    thinkingBlockOpen: false,
-    toolCalls: {},
-  }
+  const streamState = newStreamState()
   let streamedBeforeDecision = false
   let preambleText = ""
   let preambleThinking = ""
 
-  if (canStreamWebSearchDecision && !isNonStreamingResponse(response)) {
+  if (writeEvent && !isNonStreamingResponse(response)) {
     const { decision, rest, alreadyStreamed, streamedText, streamedThinking } =
       await resolveWebSearchStreamDecision(
         response,
@@ -360,7 +413,7 @@ const handleClaudeMessageRequest = async (
         async (chunk) => {
           await writeClaudeStreamEvents(
             translateChunkToClaudeEvents(chunk, streamState, toolNameMapper),
-            writeEvent!,
+            writeEvent,
           )
         },
       )
@@ -378,9 +431,7 @@ const handleClaudeMessageRequest = async (
   const effectiveResponse = decidedResponse ?? response
 
   if (isNonStreamingResponse(effectiveResponse)) {
-    const webSearchToolCalls = shouldLetModelDecideWebSearch ?
-      getClaudeWebSearchToolCallsFromChatResponse(effectiveResponse, toolNameMapper, searchResolver, requestId)
-    : []
+    const webSearchToolCalls = getClaudeWebSearchToolCallsFromChatResponse(effectiveResponse, toolNameMapper, searchResolver, requestId)
     let claudeResponse: ClaudeResponse
 
     if (webSearchToolCalls.length > 0) {
@@ -448,13 +499,7 @@ const handleClaudeMessageRequest = async (
         )
 
         if (!isNonStreamingResponse(finalResponse)) {
-          throw new HTTPError(
-            "Claude web search final answer request unexpectedly streamed",
-            new Response("Claude web search final answer request unexpectedly streamed", {
-              status: 502,
-              headers: { "content-type": "text/plain" },
-            }),
-          )
+          throw unexpectedStream("web search final answer")
         }
 
         claudeResponse = mergeWebSearchAndFinalResponse(
@@ -502,31 +547,13 @@ const handleClaudeMessageRequest = async (
     return claudeResponse
   }
 
-  // Only reachable when the decision pass was forced non-streaming and came back
-  // streamed anyway. A streamed decision that found no search falls through to
-  // the normal streaming path below with its buffered chunks.
-  if (shouldLetModelDecideWebSearch && !canStreamWebSearchDecision) {
-    throw new HTTPError(
-      "Claude web search model-decision request unexpectedly streamed",
-      new Response("Claude web search model-decision request unexpectedly streamed", {
-        status: 502,
-        headers: { "content-type": "text/plain" },
-      }),
-    )
-  }
-
+  // Only reachable when the decision pass was forced non-streaming and came back streamed anyway.
   if (!writeEvent) {
-    throw new HTTPError(
-      "Claude non-streaming request unexpectedly streamed",
-      new Response("Claude non-streaming request unexpectedly streamed", {
-        status: 502,
-        headers: { "content-type": "text/plain" },
-      }),
-    )
+    throw unexpectedStream("web search model-decision")
   }
 
-  // Chunks consumed while classifying the turn, replayed in order so the client
-  // sees an unbroken stream.
+  // The decision found no search: the chunks it read while deciding go out first, in order, then the
+  // rest of the same stream.
   for (const chunk of bufferedChunks) {
     await writeClaudeStreamEvents(
       translateChunkToClaudeEvents(chunk, streamState, toolNameMapper),
@@ -534,32 +561,7 @@ const handleClaudeMessageRequest = async (
     )
   }
 
-  // Past the isNonStreamingResponse guard, so this is the streamed form. Either
-  // the remainder left by the decision classifier, or the whole stream when the
-  // turn never advertised WebSearch.
-  const upstreamStream = remainingStream ?? effectiveResponse
-
-  for await (const rawEvent of upstreamStream) {
-    if (isChatStreamDone(rawEvent)) {
-      break
-    }
-
-    if (isEmptyChatStreamEvent(rawEvent)) {
-      continue
-    }
-
-    const chunk = readChatChunk(rawEvent)
-
-    await writeClaudeStreamEvents(
-      translateChunkToClaudeEvents(
-        chunk,
-        streamState,
-        toolNameMapper,
-      ),
-      writeEvent,
-    )
-  }
-
+  await writeChatStream(remainingStream ?? effectiveResponse, streamState, toolNameMapper, writeEvent)
   return undefined
 }
 
@@ -592,7 +594,7 @@ const createMessage = async (c: RelayContext): Promise<Response> => {
   const initiator = c.bindings.relayProbe === true ? "agent" : getClaudeRequestInitiator(receivedPayload)
   trace?.recordSession(claudeSessionId(receivedPayload.metadata?.user_id))
   // Every route reads the system prompt without Claude Code's billing line.
-  const claudePayload = removeBillingLine(receivedPayload)
+  let claudePayload = removeBillingLine(receivedPayload)
   const requestSignal = createCopilotRequestSignal(c.request.signal)
   let upstreamModel = ""
   try {
@@ -670,10 +672,14 @@ const createMessage = async (c: RelayContext): Promise<Response> => {
       const streamStarted = performance.now()
       const writeEvent = async (event: ClaudeStreamEventData) => await write(formatEvent(event.type, event))
 
-      try {
-        await handleClaudeMessageRequest(
+      // This callback lives as long as the stream. It hands the conversation over in a call that
+      // returns at once and then forgets it, so the memory can be freed as soon as Copilot has it.
+      const startReply = () => {
+        const conversation = claudePayload
+        claudePayload = { model: conversation.model, max_tokens: 0, messages: [] }
+        return handleClaudeMessageRequest(
           config,
-          claudePayload,
+          conversation,
           upstreamModel,
           initiator,
           requestSignal,
@@ -681,6 +687,10 @@ const createMessage = async (c: RelayContext): Promise<Response> => {
           writeEvent,
           c.request.headers,
         )
+      }
+
+      try {
+        await startReply()
       } catch (error) {
         log.error(`request_id=${requestId} Error during Claude stream request:`, error)
         if (error instanceof UpstreamToolInputError) {

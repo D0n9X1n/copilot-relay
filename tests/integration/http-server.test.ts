@@ -135,10 +135,13 @@ const startRelay = async (t: TestContext): Promise<Relay> => {
   }
 }
 
+const requestBody = (route: string, model: string, stream: boolean, text: string): string =>
+  JSON.stringify(route === "/v1/responses"
+    ? { model, stream, input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }] }
+    : { model, stream, max_tokens: 64, messages: [{ role: "user", content: text }] })
+
 const send = (relay: Relay, route: string, model: string, stream: boolean) => {
-  const body = JSON.stringify(route === "/v1/responses"
-    ? { model, stream, input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] }] }
-    : { model, stream, max_tokens: 64, messages: [{ role: "user", content: "hello" }] })
+  const body = requestBody(route, model, stream, "hello")
   const request = httpRequest({
     host: "127.0.0.1",
     port: relay.port,
@@ -240,6 +243,52 @@ for (const [route, model] of routes) {
     }
 
     assert.ok(stalled, `the relay took ${accepted * 256} KiB from Copilot without a reader`)
+    request.destroy()
+    await upstream.closed
+  })
+
+  test(`${route} with ${model} does not hold the conversation while the reply streams`, { timeout: 20_000 }, async (t) => {
+    const relay = await startRelay(t)
+    const upstreamCall = relay.nextUpstream()
+    // The pause lets finished work, such as the previous test's, drop its last references.
+    const readHeapMiB = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      collectGarbage()
+      return process.memoryUsage().heapUsed / 1024 / 1024
+    }
+
+    const before = await readHeapMiB()
+    // Sent in pieces, so that this test holds no copy of the text itself.
+    const [head, tail] = requestBody(route, model, true, "@").split("@")
+    const piece = Buffer.alloc(1024 * 1024, "x ")
+    const conversationMiB = 24
+    const request = httpRequest({
+      host: "127.0.0.1",
+      port: relay.port,
+      path: route,
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": head.length + conversationMiB * piece.length + tail.length,
+      },
+    })
+    const answer = new Promise<IncomingMessage>((resolve) => request.once("response", resolve))
+    request.write(head)
+    for (let count = 0; count < conversationMiB; count++) {
+      request.write(piece)
+    }
+
+    request.end(tail)
+    const upstream = await upstreamCall
+    const script = upstreamStreams[upstream.path]
+    upstream.response.writeHead(200, { "content-type": "text/event-stream" })
+    upstream.response.write([...script.first, script.text("first ")].map(frame).join(""))
+    await readUntil(await answer, "first ")
+
+    const heldMiB = await readHeapMiB() - before
+    // undici keeps the body it sent until the reply ends. Anything more is the relay's own.
+    assert.ok(heldMiB < conversationMiB * 1.5, `${heldMiB.toFixed(1)} MiB held after sending ${conversationMiB} MiB`)
+
     request.destroy()
     await upstream.closed
   })
