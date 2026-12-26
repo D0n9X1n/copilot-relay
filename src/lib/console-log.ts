@@ -1,4 +1,6 @@
 // Prints log entries to the console: "[info] text" without color, or an icon and color in a terminal.
+import fs from "node:fs"
+import os from "node:os"
 import tty from "node:tty"
 import timers from "node:timers"
 import { stripVTControlCharacters } from "node:util"
@@ -33,6 +35,23 @@ export const consoleTarget = { stderrOnly: false }
 
 /** Where info entries go. */
 export const infoStream = (): NodeJS.WriteStream => consoleTarget.stderrOnly ? process.stderr : process.stdout
+
+/**
+ * Whether what is written to an open file is thrown away, as the output of the background job is on
+ * macOS. Formatting and writing each entry there would only cost time. Windows gives its null device
+ * no number to compare.
+ */
+export const isDiscarded = (descriptor: number): boolean => {
+  try {
+    const target = fs.fstatSync(descriptor)
+    return platform !== "win32" && target.isCharacterDevice() && target.rdev === fs.statSync(os.devNull).rdev
+  } catch {
+    // A closed stream: the console copes with it.
+    return false
+  }
+}
+
+const discarded = { stdout: isDiscarded(1), stderr: isDiscarded(2) }
 
 const colored = env.NO_COLOR === undefined && !argv.includes("--no-color") && (
   env.FORCE_COLOR !== undefined
@@ -118,6 +137,11 @@ const printHiddenRepeats = (): void => {
 }
 
 export const printToConsole = (method: LogMethod, text: string): void => {
+  const toStderr = method === "error" || consoleTarget.stderrOnly
+  if (toStderr ? discarded.stderr : discarded.stdout) {
+    return
+  }
+
   const now = new Date()
   const repeated = last?.method === method && last.text === text && now.getTime() - lastLoggedAt < repeatWindowMs
   lastLoggedAt = now.getTime()

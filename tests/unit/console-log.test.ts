@@ -1,8 +1,13 @@
 // What the relay prints on the console, in a terminal and in a pipe, with and without color.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+
+import { isDiscarded } from "../../src/lib/console-log"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const sink = new URL("../../src/lib/console-log.ts", import.meta.url).href
@@ -80,3 +85,17 @@ for (const [arg, message] of [["nope", "Unknown command nope"], ["--version", "N
     assert.equal(result.stderr, `\n ERROR  ${message}\n\n`)
   })
 }
+
+test("only the null device discards what is written to it", { skip: process.platform === "win32" }, () => {
+  const nullDevice = fs.openSync(os.devNull, "w")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "relay-console-"))
+  const file = fs.openSync(path.join(directory, "out"), "w")
+  try {
+    assert.equal(isDiscarded(nullDevice), true)
+    assert.equal(isDiscarded(file), false)
+  } finally {
+    fs.closeSync(nullDevice)
+    fs.closeSync(file)
+    fs.rmSync(directory, { recursive: true })
+  }
+})
