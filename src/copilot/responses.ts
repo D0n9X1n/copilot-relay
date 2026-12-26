@@ -11,6 +11,7 @@ import type {
 } from "~/copilot/types"
 
 import { HTTPError } from "~/lib/error"
+import { flatText } from "~/lib/flat-text"
 import { sanitizeUserIdentifier } from "./chat-payload"
 import { normalizeResponsesToolSchema } from "./tool-schema"
 
@@ -273,7 +274,7 @@ function deriveResponsesCacheKey(
   // The 64-character limit applies to the wire user, not to the source of the digest.
   const user = payload.user
   if (user) {
-    return `cr-${createHash("sha256").update(user).digest("hex").slice(0, 32)}`
+    return flatText(`cr-${createHash("sha256").update(user).digest("hex").slice(0, 32)}`)
   }
 
   const systemPrompt = payload.messages.find((message) => message.role === "system")
@@ -283,7 +284,7 @@ function deriveResponsesCacheKey(
     return undefined
   }
 
-  return `cr-sys-${createHash("sha256").update(systemText).digest("hex").slice(0, 32)}`
+  return flatText(`cr-sys-${createHash("sha256").update(systemText).digest("hex").slice(0, 32)}`)
 }
 
 function getSystemPromptText(systemPrompt: Message | undefined): string {

@@ -1,6 +1,7 @@
 // Internal Copilot chat API wrapper used by the Claude route and startup preflight.
 import type { ProxyConfig } from "~/lib/config"
 import { HTTPError } from "~/lib/error"
+import { flatText } from "~/lib/flat-text"
 import { log } from "~/lib/log"
 import { sanitizeTerminalString } from "~/lib/redact"
 import {
@@ -54,7 +55,7 @@ export const withOutputSchemaInstruction = (payload: ChatCompletionsPayload): Ch
   }
 
   const schema = JSON.stringify(payload.response_format.json_schema.schema)
-  const instruction = `Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${schema}`
+  const instruction = flatText(`Your answer must be a single JSON value that matches this JSON Schema, with no other text and no code fence:\n${schema}`)
   return { ...payload, messages: [...payload.messages, { role: "user", content: instruction }] }
 }
 
@@ -108,7 +109,7 @@ const normalizeFinalAssistantPrefill = (
     return { ...payload, messages }
   }
 
-  const content = lastMessage.content.trimEnd()
+  const content = flatText(lastMessage.content.trimEnd())
   if (!content) {
     messages.pop()
     return { ...payload, messages }

@@ -34,6 +34,7 @@ import {
 import { getClaudeTurnEffort, isEffortOnlyControl, mapOpenAIStopReasonToClaude, parseUpstreamToolInput } from "~/claude/utils"
 import { safetyClassifierNotice } from "~/claude/initiator"
 import { HTTPError } from "~/lib/error"
+import { flatText } from "~/lib/flat-text"
 import {
   createClaudeToolNameMapper,
   getToolNameMapperOptionsForModel,
@@ -480,7 +481,7 @@ function toSystemReminder(content: string | Array<ClaudeTextBlock>): Array<Messa
     return []
   }
 
-  return [{ role: "user", content: `<system-reminder>\n${text}\n</system-reminder>` }]
+  return [{ role: "user", content: flatText(`<system-reminder>\n${text}\n</system-reminder>`) }]
 }
 
 // Claude Code marks the end of each cached prefix with cache_control on a content block.
@@ -633,7 +634,7 @@ const normalizeFinalAssistantPrefill = (
   // Claude Messages allows a final assistant message as a prefill prefix.
   // Copilot rejects that shape, so keep the prefix as context and append a
   // minimal user turn that asks upstream to continue from it.
-  const trimmedContent = lastAssistant.content.trimEnd()
+  const trimmedContent = flatText(lastAssistant.content.trimEnd())
   const nextMessages = [...messages]
   if (trimmedContent) {
     nextMessages[lastAssistantIndex] = {
@@ -689,7 +690,7 @@ function mapContent(
         contentParts.push({
           type: "image_url",
           image_url: {
-            url: `data:${block.source.media_type};base64,${block.source.data}`,
+            url: flatText(`data:${block.source.media_type};base64,${block.source.data}`),
           },
         })
         break
