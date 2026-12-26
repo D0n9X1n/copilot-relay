@@ -59,8 +59,8 @@ export const usage = defineCommand({
         console.log(renderCopilotUsage(report, colorEnabled()).join("\n"))
       }
     } catch (error) {
-      // Reported here rather than thrown. citty prints a thrown error with consola.error, which
-      // src/lib/log.ts also writes to the log file. loadCopilotUsage turns every failure it expects
+      // Reported here rather than thrown. runMain prints a thrown error with log.error, which
+      // also writes it to the log file. loadCopilotUsage turns every failure it expects
       // into a CopilotUsageError, and the --by reports have an error of their own for a flag and for
       // the totals file. Any other error is named but not quoted, so no text it carries reaches the
       // terminal.

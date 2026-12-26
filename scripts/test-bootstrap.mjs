@@ -26,36 +26,31 @@ if (isMainThread) {
   process.env.TMP = temporary
   process.env.TEMP = temporary
 
+  // Silences the logger of this process without silencing the commands it starts: the level reads as
+  // "0" here, but it is not among the variables a child process copies.
+  delete process.env.CONSOLA_LEVEL
+  process.env = new Proxy(process.env, {
+    get: (env, name) => env[name] ?? (name === "CONSOLA_LEVEL" ? "0" : undefined),
+    // process.env refuses the property definition that a proxy makes of a plain assignment.
+    set: (env, name, value) => {
+      env[name] = value
+      return true
+    },
+  })
+
   // rmSync, not rm: Node abandons queued async work once "exit" listeners return.
   process.once("exit", () => {
     rmSync(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   })
 
-  // Latch the in-process logger before any source import, then restore the
-  // environment so CLI subprocesses retain their normal --help output.
-  const inheritedLevel = process.env.CONSOLA_LEVEL
-  process.env.CONSOLA_LEVEL = "0"
-  try {
-    const { default: consola } = await import("consola")
-    consola.level = 0
-  } finally {
-    if (inheritedLevel === undefined) {
-      delete process.env.CONSOLA_LEVEL
-    } else {
-      process.env.CONSOLA_LEVEL = inheritedLevel
-    }
-  }
-
   // A test file's stdout carries the result frames its runner reads back. Plain text there can make
   // Node's runner join two reads out of order and lose the file's results. So in a test file the
-  // runner started, the relay logger and the console write to stderr, which the runner reports as
-  // diagnostics. A process a test starts itself keeps its stdout: that test reads it as data.
+  // runner started, the console, which the relay logger prints with, writes to stderr, which the
+  // runner reports as diagnostics. A process a test starts itself keeps its stdout: that test reads it as data.
   const isRunnerTestFile =
     process.env.NODE_TEST_CONTEXT === "child-v8" && /\.test\.[cm]?[jt]s$/.test(process.argv[1] ?? "")
 
   if (isRunnerTestFile) {
-    const { default: consola } = await import("consola")
-    consola.options.stdout = process.stderr
     globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr })
   }
 }

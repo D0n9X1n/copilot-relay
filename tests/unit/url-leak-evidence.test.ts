@@ -4,7 +4,6 @@ import fs from "node:fs/promises"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
-import { inspect } from "node:util"
 
 import { readLogs } from "../fixtures/logs"
 
@@ -14,32 +13,17 @@ const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-relay-leak-"))
 process.env.HOME = tempHome
 process.env.USERPROFILE = tempHome
 
-const consola = (await import("consola")).default
 const { log, setLogLevel, flushLogs } = await import("../../src/lib/log")
 const { registerSensitiveOrigin } = await import("../../src/lib/redact")
 const { paths } = await import("../../src/lib/paths")
 const { createChatCompletions } = await import("../../src/copilot/chat")
 const { validateUpstream } = await import("../../src/lib/preflight")
 
-/**
- * Captures what the console sink would render, without writing to stdout.
- *
- * Non-string args are inspected the way a real reporter would, so a secret
- * reaching the console inside an object fails the assertion rather than being
- * flattened to "[object Object]" and passing.
- */
+// What the console sink would print, without writing to stdout.
 const consoleOutput: Array<string> = []
-consola.setReporters([
-  {
-    log: (logObject: { args: Array<unknown> }) => {
-      consoleOutput.push(
-        logObject.args
-          .map((arg) => (typeof arg === "string" ? arg : inspect(arg)))
-          .join(" "),
-      )
-    },
-  },
-])
+log.print = (_method, text) => {
+  consoleOutput.push(text)
+}
 
 const readActiveLog = async (): Promise<string> => {
   // File writes are fire-and-forget so logging never blocks a request.
