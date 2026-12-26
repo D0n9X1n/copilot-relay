@@ -286,8 +286,9 @@ for (const [route, model] of routes) {
     await readUntil(await answer, "first ")
 
     const heldMiB = await readHeapMiB() - before
-    // The HTTP client keeps the body it sent until the reply ends. Anything more is the relay's own.
-    assert.ok(heldMiB < conversationMiB * 1.5, `${heldMiB.toFixed(1)} MiB held after sending ${conversationMiB} MiB`)
+    // Nothing needs the conversation any more: not the client's request, its copy for Copilot, or the
+    // body that was sent.
+    assert.ok(heldMiB < conversationMiB / 4, `${heldMiB.toFixed(1)} MiB held after sending ${conversationMiB} MiB`)
 
     request.destroy()
     await upstream.closed

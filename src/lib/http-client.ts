@@ -209,7 +209,10 @@ export class HttpClient {
 
   /** Sends one request and answers once its headers arrive. */
   async send(url: URL, init: Omit<HttpRequestInit, "redirect">): Promise<Response> {
-    const { signal } = init
+    const { headers, method, signal } = init
+    // The listeners below live as long as the reply and keep every variable they can see, so the body
+    // is dropped as soon as it is handed over.
+    let { body } = init
     signal?.throwIfAborted()
 
     return outsideRequests(() => new Promise<Response>((resolve, reject) => {
@@ -224,9 +227,9 @@ export class HttpClient {
           "accept-language": "*",
           "sec-fetch-mode": "cors",
           "user-agent": "node",
-          ...init.headers,
+          ...headers,
         },
-        method: init.method,
+        method,
         onTunnel: (opening) => {
           tunnel = opening
         },
@@ -289,7 +292,8 @@ export class HttpClient {
           fail(error as Error)
         }
       })
-      request.end(init.body)
+      request.end(body)
+      body = undefined
     }))
   }
 
