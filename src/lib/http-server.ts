@@ -118,8 +118,9 @@ const writeResponse = async ({ response, streamed }: RelayAnswer, outgoing: Serv
 
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
       // False when the client reads more slowly than Copilot sends: nothing more is read from
-      // Copilot until the client catches up.
-      if (!outgoing.write(next.value)) {
+      // Copilot until the client catches up. A closed connection never drains; the next read ends
+      // the loop, because closing cancelled the body.
+      if (!outgoing.write(next.value) && !outgoing.destroyed) {
         await new Promise<void>((resolve) => {
           resume = resolve
         })
