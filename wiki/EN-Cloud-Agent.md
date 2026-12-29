@@ -12,15 +12,18 @@ flowchart LR
     handover --> setup["copilot-setup-steps.yml installs the tools"]
     setup --> agent["Copilot writes and tests the change"]
     agent --> pr["Draft pull request"]
-    pr --> review["You read it, run CI and merge"]
+    pr --> review["You read it and start CI"]
+    review -->|"comment, failed CI or conflict"| agent
+    review -->|"all good"| merge["You merge"]
 ```
 
 | Part | What it does |
 | --- | --- |
-| `.github/workflows/assign-copilot.yml` | Hands an issue to Copilot, only when the owner assigns it to themself |
+| `.github/workflows/assign-copilot.yml` | Hands an issue to Copilot, only when the owner assigns it to themself, then lets Copilot follow up on its pull request |
 | `.github/workflows/copilot-setup-steps.yml` | Installs the tools of the Linux CI leg before each session |
 | Environment `copilot-assign` | Holds the token, and admits only the `main` branch |
 | Secret `COPILOT_ASSIGN_TOKEN` | Lets the workflow assign Copilot in your name |
+| Ruleset on `main` | Requires a pull request, and CI on Linux, macOS and Windows |
 | `CLAUDE.md`, "Cloud agent" | The rules Copilot follows here |
 
 ## Start a task
@@ -64,12 +67,27 @@ quota. The workflow checks both the assignee and the person who assigned.
    works on its own `copilot/` branch and asks open questions in the PR.
 2. When it is done, read the diff, above all under `.github/workflows/`. Then select **Approve and run
    workflows** so CI runs.
-3. To answer or ask for changes, write a PR comment that starts with `@copilot`.
-4. Put the PR on the milestone, mark it ready and merge it when all three CI legs pass. Copilot cannot
+3. Leave a review if something should change. Copilot fixes it on the same branch. Approve the workflow
+   runs again after each push.
+4. When all three CI legs pass, put the PR on the milestone, mark it ready and merge it. Copilot cannot
    merge, tag or release.
 
+### What Copilot fixes by itself
+
+The hand-over turns on **Agent Merge**, shown as **Watch and fix** in the merge box. Despite its name,
+it never merges. Copilot starts to work again when:
+
+- you, or someone else with write access, review the PR and ask for a change
+- a Copilot code review finds a problem
+- a required CI check fails
+- the branch conflicts with `main`
+
+Comments from people without write access start nothing. The work uses the Copilot quota of the PR's
+author, which is you. To stop it on one PR, select **Unassign Copilot** in the merge box. To ask for
+something directly, write a PR comment that starts with `@copilot`.
+
 You can also choose **Copilot** itself under **Assignees**. That starts the same work and needs no
-token.
+token, but you then select **Watch and fix** on the PR yourself.
 
 ## Turn it on
 
@@ -121,17 +139,43 @@ gh secret set COPILOT_ASSIGN_TOKEN --env copilot-assign -R D0n9X1n/copilot-relay
 
 Run the same command again to replace the token before it expires.
 
-### 5. Keep the approval of workflow runs
+### 5. Protect `main`
+
+This ruleset requires a pull request and the three CI legs. Copilot fixes only checks that are
+required, so it also needs this.
+
+```sh
+gh api -X POST repos/D0n9X1n/copilot-relay/rulesets --input - <<'JSON'
+{
+  "name": "main: pull request and CI", "target": "branch", "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+  "rules": [
+    {"type": "pull_request", "parameters": {
+      "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
+      "require_code_owner_review": false, "require_last_push_approval": false,
+      "required_review_thread_resolution": false}},
+    {"type": "required_status_checks", "parameters": {
+      "strict_required_status_checks_policy": false,
+      "required_status_checks": [
+        {"context": "Test on ubuntu-latest", "integration_id": 15368},
+        {"context": "Test on macos-latest", "integration_id": 15368},
+        {"context": "Test on windows-latest", "integration_id": 15368}]}}
+  ]
+}
+JSON
+```
+
+### 6. Keep the approval of workflow runs
 
 Under **Settings → Copilot → Cloud agent**, leave **Require approval for workflow runs** on. Without
 it, a workflow that Copilot changed runs before you have read it.
 
-### 6. Try it
+### 7. Try it
 
 Assign a small issue to yourself, then check the run:
 
 ```sh
-gh run list --workflow assign-copilot.yml --limit 3
+gh run list -R D0n9X1n/copilot-relay --workflow assign-copilot.yml --limit 3
 ```
 
 One run must succeed, and the issue must list **Copilot** next to you. A second, skipped run is
@@ -145,7 +189,9 @@ normal: it is the event of Copilot's own assignment.
 | The run fails and asks for `GH_TOKEN` | The secret is missing. Do step 4 |
 | The run fails with HTTP 401 or 403 | The token expired or lacks a permission. Do steps 3 and 4 |
 | The run fails with "GitHub did not assign Copilot" | Do step 1, and check that your Copilot plan has quota left |
-| A tool is missing in the session | Read the **Copilot setup steps** run. If a setup step fails, Copilot still starts, without the rest |
+| A tool is missing in the session | Open the session log from the PR and read its setup steps. If one fails, Copilot still starts, without the rest |
+| The run fails with "Copilot opened no pull request" | Open the session from the issue. If a PR appears later, select **Watch and fix** on it |
+| Copilot does not react to a review | Check that **Watch and fix** is on in the merge box. If not, select it, or write `@copilot` with the request |
 | CI does not run on the PR | Select **Approve and run workflows** on the PR |
 
 After a fix, remove your assignment and assign yourself again. To turn the flow off, disable the
