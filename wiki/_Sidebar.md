@@ -31,6 +31,7 @@
 **Develop**
 
 - [Development](EN-Development.md)
+- [Cloud agent](EN-Cloud-Agent.md)
 
 </details>
 
@@ -67,5 +68,6 @@
 **开发**
 
 - [开发指南](ZH-Development.md)
+- [云端 agent](ZH-Cloud-Agent.md)
 
 </details>

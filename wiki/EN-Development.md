@@ -97,38 +97,8 @@ as `wontfix` or `NOT_PLANNED` get no milestone, because they shipped nothing.
 
 ## Work with the Copilot cloud agent
 
-An issue can become a pull request without a local machine:
-
-1. Write the issue with the wanted result and how to check it, and put it on the milestone. Keep it
-   small: a session stops after 59 minutes.
-2. Assign it to yourself. `.github/workflows/assign-copilot.yml` hands it to Copilot, but only when
-   the owner assigns an issue to themself. Read an issue from someone else before you assign it.
-3. Copilot writes the change and its tests, runs the checks on Linux and opens a draft PR from its
-   own `copilot/` branch. It asks open questions in that PR. Its rules are in `CLAUDE.md`.
-4. Read the diff, above all under `.github/workflows/`, then select **Approve and run workflows** so
-   CI runs.
-5. Answer or ask for changes in a PR comment that starts with `@copilot`. Copilot does not see issue comments
-   added after the assignment.
-6. Put the PR on the milestone, mark it ready and merge it when all three CI legs pass. Copilot
-   cannot merge, tag or release.
-
-If the issue shows no Copilot assignee, open the **Hand issue to Copilot** run in the Actions tab. It
-fails when the token is missing or expired, or when GitHub did not assign Copilot. After a fix, rerun
-it or assign the issue again.
-
-`.github/workflows/copilot-setup-steps.yml` installs the tools of the Linux CI leg before each
-session. If a step fails, Copilot still starts, without the rest.
-
-### One-time setup
-
-1. The `copilot-assign` environment allows only the `main` branch. This keeps the token away from
-   workflows that an agent changes on its own branch.
-2. Create a fine-grained personal access token for this repository only: **Metadata** read, and
-   **Actions**, **Contents**, **Issues** and **Pull requests** read and write.
-3. Save it in that environment as the secret `COPILOT_ASSIGN_TOKEN`, not as a repository secret.
-   Replace it before it expires.
-4. Keep **Require approval for workflow runs** on, under Settings → Copilot → Cloud agent. Without
-   it, a workflow that Copilot changed runs before you have read it.
+An issue you assign to yourself goes to the GitHub Copilot cloud agent, which opens a pull request.
+[Cloud agent](EN-Cloud-Agent.md) shows how to turn this on, use it and fix it.
 
 ## Releasing
 
