@@ -78,6 +78,22 @@ test("test preload isolates static imports per child and cleans only owned tempo
   }
 })
 
+// The relay refuses folders that a group can write to, and some systems let groups write to every new folder.
+test("test preload gives new files the same permissions under a group-sharing umask", { skip: process.platform === "win32" }, async () => {
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "relay-umask-guard-"))
+  const probe = path.join(fixture, "probe.mjs")
+  await fs.writeFile(probe, 'process.stdout.write(process.umask().toString(8))')
+
+  const previous = process.umask(0o002)
+  try {
+    const { stdout } = await execute(process.execPath, ["--import", bootstrap, probe], { cwd: root })
+    assert.equal(stdout, "22")
+  } finally {
+    process.umask(previous)
+    await fs.rm(fixture, { recursive: true, force: true })
+  }
+})
+
 test("bootstrap silences its logger without silencing a spawned CLI help command", async () => {
   const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "relay-help-guard-"))
   const probe = path.join(fixture, "help.mjs")

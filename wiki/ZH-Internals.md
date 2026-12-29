@@ -559,7 +559,8 @@ Copilot token 由 `src/lib/auth.ts` 的 `setupProxyAuth` 管理。
 命令和 CI 矩阵见[开发指南](ZH-Development.md)。
 
 - **每个测试进程都预载 `scripts/test-bootstrap.mjs`**，单独运行一个测试时也一样。它给进程独立的 home
-  和客户端目录。没有它，测试会写入开发者真实的文件。
+  和客户端目录。没有它，测试会写入开发者真实的文件。它还把 umask 设为 022，因为中继拒绝使用组可写的
+  文件夹，而有些系统默认用 002。
 - **自行选择 home 的测试要在导入 `src/` 之前设置它。** `src/lib/paths.ts` 只读取一次 home。`HOME` 和
   `USERPROFILE` 都要设置，Windows 读取后者。
 - **任何测试都不联系 Copilot 或 GitHub。** Copilot 是本地服务器。GitHub 调用不使用全局 `fetch`，所以

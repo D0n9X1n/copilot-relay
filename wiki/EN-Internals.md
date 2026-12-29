@@ -631,6 +631,8 @@ Every command's view is built with `src/lib/terminal.ts`. JSON never passes thro
 
 - **Every test process preloads `scripts/test-bootstrap.mjs`**, a focused run too. It gives the
   process its own home and client folders. Without it, a test writes to the developer's real files.
+  It also sets the umask to 022, because the relay refuses folders that a group can write to, and
+  some systems use 002.
 - **A test that picks its own home sets it before it imports `src/`.** `src/lib/paths.ts` reads the
   home once. Set both `HOME` and `USERPROFILE`; Windows reads the second.
 - **No test contacts Copilot or GitHub.** Copilot is a local server. GitHub calls do not use the
