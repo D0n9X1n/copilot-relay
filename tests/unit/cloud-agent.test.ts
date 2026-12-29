@@ -66,9 +66,11 @@ const runHandover = (assignees: Assignee[], status = 0): { status: number | null
 }
 
 const owner: Assignee = { login: "D0n9X1n", type: "User" }
-const copilot: Assignee = { login: "Copilot", type: "Bot" }
+// The assignees endpoint calls the agent a User, and other endpoints call the same account a Bot.
+const copilot: Assignee = { login: "Copilot", type: "User" }
 
 test("the hand-over assigns the issue to the Copilot agent on the default branch", () => {
+  assert.equal(runHandover([owner, { ...copilot, type: "Bot" }]).status, 0)
   const { status, stderr, args } = runHandover([owner, copilot])
   assert.equal(status, 0, stderr)
   assert.deepEqual(args.slice(0, args.indexOf("--jq")), [
@@ -80,9 +82,9 @@ test("the hand-over assigns the issue to the Copilot agent on the default branch
 })
 
 test("the hand-over fails when GitHub accepts the call without assigning the Copilot agent", () => {
-  const otherBot: Assignee = { login: "copilot-helper", type: "Bot" }
-  const namesake: Assignee = { login: "Copilot", type: "User" }
-  for (const assignees of [[], [owner], [owner, otherBot], [owner, namesake]]) {
+  const otherUser: Assignee = { login: "copilot-helper", type: "User" }
+  const otherBot: Assignee = { login: "other-agent", type: "Bot" }
+  for (const assignees of [[], [owner], [owner, otherUser], [owner, otherBot]]) {
     const { status, stderr } = runHandover(assignees)
     assert.equal(status, 1, JSON.stringify(assignees))
     assert.match(stderr, /did not assign Copilot/)
