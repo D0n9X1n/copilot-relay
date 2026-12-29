@@ -23,7 +23,7 @@ flowchart LR
 | Environment `copilot-assign` | 保存 token，只允许 `main` 分支使用 |
 | Secret `COPILOT_ASSIGN_TOKEN` | 让 workflow 以你的名义指派 Copilot |
 | `main` 上的 ruleset | 要求走 PR，并通过 Linux、macOS 和 Windows 的 CI |
-| `CLAUDE.md` 的 "Cloud agent" 一节 | Copilot 在本仓库遵守的规则 |
+| `AGENTS.md` | Copilot 在每个会话中加载的规则。它让 Copilot 再去读 `CLAUDE.md` 里的项目规则 |
 
 ## 开始一个任务
 

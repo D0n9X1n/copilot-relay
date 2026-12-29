@@ -24,7 +24,7 @@ flowchart LR
 | Environment `copilot-assign` | Holds the token, and admits only the `main` branch |
 | Secret `COPILOT_ASSIGN_TOKEN` | Lets the workflow assign Copilot in your name |
 | Ruleset on `main` | Requires a pull request, and CI on Linux, macOS and Windows |
-| `CLAUDE.md`, "Cloud agent" | The rules Copilot follows here |
+| `AGENTS.md` | The rules Copilot loads in every session. It sends Copilot to `CLAUDE.md` for the project rules |
 
 ## Start a task
 
