@@ -36,18 +36,19 @@ jobs:
         shell: bash
         run: |
           # shellcheck disable=SC2016  # GraphQL variables look like shell ones.
-          # The pull request appears about a minute after the assignment. Only a branch of this repository counts:
-          # anyone can open one from a fork and name its branch copilot/.
+          # The pull request appears about a minute after the assignment. Only one in this repository, from
+          # its own branch, counts: anyone can open one elsewhere or from a fork that says it closes this issue.
           find_pulls() {
             gh api graphql -f "owner=${REPO%%/*}" -f "name=${REPO#*/}" -F "issue=${ISSUE}" -f query='
               query($owner: String!, $name: String!, $issue: Int!) {
                 repository(owner: $owner, name: $name) {
                   issue(number: $issue) {
-                    closedByPullRequestsReferences(first: 20) { nodes { id headRefName isCrossRepository } }
+                    closedByPullRequestsReferences(first: 20) { nodes { id headRefName isCrossRepository repository { nameWithOwner } } }
                   }
                 }
               }' --jq '.data.repository.issue.closedByPullRequestsReferences.nodes[]
-                | select((.isCrossRepository | not) and (.headRefName | startswith("copilot/"))) | .id'
+                | select(.repository.nameWithOwner == env.REPO and (.isCrossRepository | not))
+                | select(.headRefName | startswith("copilot/")) | .id'
           }
           for _ in {1..40}; do
             pulls="$(find_pulls)"

@@ -103,6 +103,9 @@ gh api graphql -f query='{repository(owner:"D0n9X1n",name:"copilot-relay"){sugge
 The list must contain `copilot-swe-agent`. If it does not, turn on the Copilot cloud agent for your
 account and for this repository in the GitHub settings.
 
+In the repository's Copilot settings, **Enable automations** must be on too. Without it, Copilot opens
+the PR but cannot follow up on it.
+
 ### 2. Create the environment
 
 These commands create `copilot-assign` and allow only `main` to use it. A workflow that an agent

@@ -17,13 +17,13 @@ const bash = process.platform === "win32"
   : "/bin/bash"
 
 // The fake records each argument on its own line, and applies the script's own --jq filter to a canned reply. The
-// first GH_EMPTY calls answer with an empty reply.
+// first GH_EMPTY calls answer with an empty reply, and calls after the first GH_SUCCEEDING exit with GH_STATUS.
 const fakeGh = `#!/bin/bash
 printf '%s\\n' "$@" -- >> "$GH_ARGUMENTS"
-if [ "$GH_STATUS" != 0 ]; then
+printf . >> "$GH_ARGUMENTS.calls"
+if [ "$GH_STATUS" != 0 ] && [ "$(wc -c < "$GH_ARGUMENTS.calls")" -gt "$GH_SUCCEEDING" ]; then
   exit "$GH_STATUS"
 fi
-printf . >> "$GH_ARGUMENTS.calls"
 reply="$GH_REPLY"
 if [ "$(wc -c < "$GH_ARGUMENTS.calls")" -le "$GH_EMPTY" ]; then
   reply="$GH_EMPTY_REPLY"
@@ -41,7 +41,7 @@ type Outcome = { status: number | null; stderr: string; calls: string[][] }
 
 const scriptBlock = /^( +)run: \|\n((?:\1 {2}.*\n|\n)+)/gm
 
-const runStep = (step: number, reply: unknown, { status = 0, empty = 0, emptyReply = {} as unknown } = {}): Outcome => {
+const runStep = (step: number, reply: unknown, { status = 0, succeeding = 0, empty = 0, emptyReply = {} as unknown } = {}): Outcome => {
   const block = [...readWorkflow("assign-copilot.yml").matchAll(scriptBlock)][step]
   assert.ok(block, `the hand-over workflow has shell block ${step}`)
   const script = block[2].replace(new RegExp(`^${block[1]}  `, "gm"), "")
@@ -71,6 +71,7 @@ const runStep = (step: number, reply: unknown, { status = 0, empty = 0, emptyRep
         GH_EMPTY: String(empty),
         GH_EMPTY_REPLY: JSON.stringify(emptyReply),
         GH_STATUS: String(status),
+        GH_SUCCEEDING: String(succeeding),
       },
       timeout: 60_000,
     })
@@ -115,19 +116,25 @@ test("the hand-over fails when the GitHub call fails", () => {
   assert.notEqual(runHandover([owner, copilot], 4).status, 0)
 })
 
-type Pull = { id: string; headRefName: string; isCrossRepository: boolean }
+type Pull = { id: string; headRefName: string; isCrossRepository: boolean; repository: { nameWithOwner: string } }
 
 const pullsReply = (nodes: Pull[]): unknown => ({
   data: { repository: { issue: { closedByPullRequestsReferences: { nodes } } } },
 })
 
-const agentPull: Pull = { id: "agent-pull", headRefName: "copilot/fix", isCrossRepository: false }
-const otherPull: Pull = { id: "other-pull", headRefName: "feat/fix", isCrossRepository: false }
-const forkedPull: Pull = { id: "forked-pull", headRefName: "copilot/fix", isCrossRepository: true }
+const agentPull: Pull = {
+  id: "agent-pull", headRefName: "copilot/fix", isCrossRepository: false, repository: { nameWithOwner: "owner/relay" },
+}
+const unrelatedPulls: Pull[] = [
+  { ...agentPull, id: "other-branch", headRefName: "feat/fix" },
+  { ...agentPull, id: "from-a-fork", isCrossRepository: true },
+  // A pull request in any repository can say that it closes this issue.
+  { ...agentPull, id: "in-another-repository", repository: { nameWithOwner: "stranger/relay" } },
+]
 
 test("the follow-up waits for the agent's pull request and lets Copilot fix what blocks it", () => {
-  const { status, stderr, calls } = runStep(1, pullsReply([otherPull, forkedPull, agentPull]), {
-    empty: 2, emptyReply: pullsReply([otherPull, forkedPull]),
+  const { status, stderr, calls } = runStep(1, pullsReply([...unrelatedPulls, agentPull]), {
+    empty: 2, emptyReply: pullsReply(unrelatedPulls),
   })
   assert.equal(status, 0, stderr)
   assert.equal(calls.length, 4, "two lookups without the pull request, one with it, one call to turn it on")
@@ -140,14 +147,18 @@ test("the follow-up waits for the agent's pull request and lets Copilot fix what
 })
 
 test("the follow-up fails when no pull request of the agent appears", () => {
-  const { status, stderr, calls } = runStep(1, pullsReply([otherPull, forkedPull]))
+  const { status, stderr, calls } = runStep(1, pullsReply(unrelatedPulls))
   assert.equal(status, 1)
   assert.match(stderr, /opened no pull request/)
   assert.ok(calls.every((call) => !call.join("\n").includes("enablePullRequestAgentMerge")))
 })
 
-test("the follow-up fails when the GitHub call fails", () => {
-  assert.notEqual(runStep(1, pullsReply([agentPull]), { status: 4 }).status, 0)
+test("the follow-up fails when either GitHub call fails", () => {
+  for (const succeeding of [0, 1]) {
+    const { status, calls } = runStep(1, pullsReply([agentPull]), { status: 4, succeeding })
+    assert.notEqual(status, 0)
+    assert.equal(calls.length, succeeding + 1)
+  }
 })
 
 // Everything outside the scripts, word for word: who starts it, that GITHUB_TOKEN can do nothing, which environment

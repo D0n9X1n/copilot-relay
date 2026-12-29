@@ -92,6 +92,8 @@ gh api graphql -f query='{repository(owner:"D0n9X1n",name:"copilot-relay"){sugge
 
 列表里必须有 `copilot-swe-agent`。如果没有，请在 GitHub 设置里为你的账号和本仓库开启 Copilot 云端 agent。
 
+在本仓库的 Copilot 设置里，**Enable automations** 也必须开启。没有它，Copilot 能开 PR，但不能跟进。
+
 ### 2. 创建 environment
 
 下面的命令创建 `copilot-assign`，并只允许 `main` 使用它。这样，agent 在自己分支上改动的 workflow 就读不到
