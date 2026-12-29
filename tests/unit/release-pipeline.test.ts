@@ -219,13 +219,14 @@ const workflowJobs = (yaml: string): Record<string, string> => Object.fromEntrie
     .map((match) => [match[1], match[2]]),
 )
 
-test("every job that sets up Node, in CI, publishing and Copilot sessions, uses Node 26", async () => {
+test("Node setup uses Node 26 and the supported minimum for Copilot sessions", async () => {
   for (const file of ["ci.yml", "publish.yml", "copilot-setup-steps.yml"]) {
     const workflow = await fs.readFile(path.join(root, ".github/workflows", file), "utf8")
     const setups = workflow.split("actions/setup-node@").slice(1)
     assert.ok(setups.length > 0, file)
     for (const setup of setups) {
-      assert.match(setup, /^v4\r?\n +with:\r?\n +node-version: 26\r?\n/, file)
+      const version = file === "copilot-setup-steps.yml" ? /">=26\.15\.0 <27"/ : /26/
+      assert.match(setup, new RegExp(`^v4\\r?\\n +with:\\r?\\n +node-version: ${version.source}\\r?\\n`), file)
     }
   }
 })
