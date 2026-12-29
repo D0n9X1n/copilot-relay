@@ -29,6 +29,6 @@ jobs:
             -f "assignees[]=copilot-swe-agent[bot]" \
             -f "agent_assignment[target_repo]=${REPO}" \
             -f "agent_assignment[base_branch]=${BASE}" \
-            --jq 'any(.assignees[]; .login == "Copilot" and .type == "Bot")')"
+            --jq 'any(.assignees[]; .login == "Copilot")')"
           test "$assigned" = true \
             || { printf '%s\n' "GitHub did not assign Copilot to issue ${ISSUE}; check the token and the Copilot plan." >&2; exit 1; }
