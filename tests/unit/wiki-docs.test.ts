@@ -70,6 +70,16 @@ test("every EN page has a ZH counterpart and vice versa", () => {
   )
 })
 
+test("Cloud Agent guides explain draft enrollment", () => {
+  const english = readPage("EN-Cloud-Agent.md").split("### 6. Let Copilot follow up")[1]?.split("### 7.")[0] ?? ""
+  const chinese = readPage("ZH-Cloud-Agent.md").split("### 6. 让 Copilot 跟进")[1]?.split("### 7.")[0] ?? ""
+
+  assert.match(english, /If a draft is not enrolled, it is enrolled after you mark it ready for review\./)
+  assert.match(english, /To start earlier, select \*\*Watch and fix\*\* on the draft\./)
+  assert.match(chinese, /如果草稿没有加入，标记为可以审查后就会加入。/)
+  assert.match(chinese, /要提前开始，请在草稿上选择 \*\*Watch and fix\*\*。/)
+})
+
 test("the consolidated documentation pages exist in both languages", () => {
   const pages = new Set(wikiPages())
 
