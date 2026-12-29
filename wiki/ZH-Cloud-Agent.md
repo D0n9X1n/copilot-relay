@@ -163,6 +163,9 @@ GitHub 没有为这一步提供命令。先在本仓库的 Copilot 设置里开�
 这个策略对你在本仓库新开的 PR 生效，也包括 Copilot 开的，因为 Copilot 以你的名义开 PR。它会跳过来自 fork 的 PR
 和由 bot 开的 PR。如果某个 PR 上的 **Watch and fix** 没有开启，请在那里点一下。
 
+如果草稿没有加入，标记为可以审查后就会加入。
+要提前开始，请在草稿上选择 **Watch and fix**。
+
 ### 7. 保留 workflow 运行的批准
 
 在 **Settings → Copilot → Cloud agent** 中保持 **Require approval for workflow runs** 开启。关掉后，Copilot

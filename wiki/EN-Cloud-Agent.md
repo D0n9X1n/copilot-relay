@@ -180,6 +180,9 @@ The policy covers new pull requests that you open in this repository. That inclu
 Copilot opens them in your name. It skips pull requests from forks and those opened by a bot. If
 **Watch and fix** is off on a pull request, select it there.
 
+If a draft is not enrolled, it is enrolled after you mark it ready for review.
+To start earlier, select **Watch and fix** on the draft.
+
 ### 7. Keep the approval of workflow runs
 
 Under **Settings → Copilot → Cloud agent**, leave **Require approval for workflow runs** on. Without
