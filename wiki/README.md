@@ -36,7 +36,8 @@ the background, and working on it. Every page exists in English and 中文.
 
 - [Architecture](EN-Architecture.md) — the map: modules, request flow, boundaries
 - [Internals](EN-Internals.md) — precise mechanics, invariants, and why they hold
-- [Development](EN-Development.md) — setup, tests, CI matrix, workflow, Copilot cloud agent, releasing
+- [Development](EN-Development.md) — setup, tests, CI matrix, workflow, releasing
+- [Cloud agent](EN-Cloud-Agent.md) — turn issues into pull requests with GitHub Copilot, without a local machine
 
 ## 中文
 
@@ -67,4 +68,5 @@ copilot-relay start --background     # 登录时自动启动，崩溃后自动�
 
 - [架构](ZH-Architecture.md) —— 地图：模块、请求流程、边界
 - [内部实现](ZH-Internals.md) —— 精确机制、不变量，以及它们成立的理由
-- [开发指南](ZH-Development.md) —— 环境、测试、CI 矩阵、流程、Copilot 云端 agent、发布
+- [开发指南](ZH-Development.md) —— 环境、测试、CI 矩阵、流程、发布
+- [云端 agent](ZH-Cloud-Agent.md) —— 用 GitHub Copilot 把 issue 变成 PR，不需要本地机器

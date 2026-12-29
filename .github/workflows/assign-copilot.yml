@@ -11,18 +11,18 @@ jobs:
     # Copilot's own assignment raises this event again, and other people's assignments do too; both are skipped.
     if: github.event.assignee.login == 'D0n9X1n' && github.event.sender.login == 'D0n9X1n'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     # Holds the token and admits only main, so a workflow changed on an agent's branch cannot read it.
     environment: copilot-assign
+    env:
+      # Copilot accepts work only from a user's token, never from GITHUB_TOKEN.
+      GH_TOKEN: ${{ secrets.COPILOT_ASSIGN_TOKEN }}
+      REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+      BASE: ${{ github.event.repository.default_branch }}
     steps:
       - name: Assign the Copilot cloud agent
         shell: bash
-        env:
-          # Copilot accepts work only from a user's token, never from GITHUB_TOKEN.
-          GH_TOKEN: ${{ secrets.COPILOT_ASSIGN_TOKEN }}
-          REPO: ${{ github.repository }}
-          ISSUE: ${{ github.event.issue.number }}
-          BASE: ${{ github.event.repository.default_branch }}
         run: |
           # GitHub answers with success even when it ignores an assignee, so the reply must name the agent.
           assigned="$(gh api --method POST "repos/${REPO}/issues/${ISSUE}/assignees" \
@@ -32,3 +32,39 @@ jobs:
             --jq 'any(.assignees[]; .login == "Copilot")')"
           test "$assigned" = true \
             || { printf '%s\n' "GitHub did not assign Copilot to issue ${ISSUE}; check the token and the Copilot plan." >&2; exit 1; }
+      - name: Let Copilot follow up on its pull request
+        shell: bash
+        run: |
+          # shellcheck disable=SC2016  # GraphQL variables look like shell ones.
+          # The pull request appears about a minute after the assignment. Only one in this repository, from
+          # its own branch, counts: anyone can open one elsewhere or from a fork that says it closes this issue.
+          find_pulls() {
+            gh api graphql -f "owner=${REPO%%/*}" -f "name=${REPO#*/}" -F "issue=${ISSUE}" -f query='
+              query($owner: String!, $name: String!, $issue: Int!) {
+                repository(owner: $owner, name: $name) {
+                  issue(number: $issue) {
+                    closedByPullRequestsReferences(first: 20) { nodes { id headRefName isCrossRepository repository { nameWithOwner } } }
+                  }
+                }
+              }' --jq '.data.repository.issue.closedByPullRequestsReferences.nodes[]
+                | select(.repository.nameWithOwner == env.REPO and (.isCrossRepository | not))
+                | select(.headRefName | startswith("copilot/")) | .id'
+          }
+          for _ in {1..40}; do
+            pulls="$(find_pulls)"
+            test -z "$pulls" || break
+            sleep 15
+          done
+          test -n "$pulls" \
+            || { printf '%s\n' "Copilot opened no pull request for issue ${ISSUE} in 10 minutes." >&2; exit 1; }
+          # GitHub calls this Agent Merge. It fixes what blocks the pull request, and never merges it.
+          # shellcheck disable=SC2016  # The same.
+          for pull in $pulls; do
+            gh api graphql -f "pull=${pull}" -f query='
+              mutation($pull: ID!) {
+                enablePullRequestAgentMerge(input: {
+                  pullRequestId: $pull
+                  allowedActions: [FIX_CI, RESOLVE_MERGE_CONFLICTS, RESPOND_TO_REVIEWERS, RESPOND_TO_COPILOT_CODE_REVIEWS]
+                }) { clientMutationId }
+              }'
+          done

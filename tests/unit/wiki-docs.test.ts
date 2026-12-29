@@ -80,6 +80,8 @@ test("the consolidated documentation pages exist in both languages", () => {
     "ZH-Internals.md",
     "EN-Development.md",
     "ZH-Development.md",
+    "EN-Cloud-Agent.md",
+    "ZH-Cloud-Agent.md",
     "EN-Logging-Troubleshooting.md",
     "ZH-Logging-Troubleshooting.md",
     "EN-How-It-Works.md",

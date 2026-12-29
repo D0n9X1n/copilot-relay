@@ -85,32 +85,8 @@ milestone，因为它们没有发布任何东西。
 
 ## 使用 Copilot 云端 agent
 
-不用本地机器，也能把一个 issue 变成 PR：
-
-1. 在 issue 里写清楚想要的结果和检查方法，并挂到 milestone 上。任务要小：一个会话最多运行 59 分钟。
-2. 把它指派给自己。`.github/workflows/assign-copilot.yml` 会把它转交给 Copilot，但只有所有者把 issue
-   指派给自己时才会转交。别人提的 issue，先读完再指派。
-3. Copilot 编写改动和测试，在 Linux 上运行检查，并从自己的 `copilot/` 分支开一个草稿 PR。有疑问时，它在
-   这个 PR 里提问。它遵守的规则在 `CLAUDE.md` 里。
-4. 先看 diff，尤其是 `.github/workflows/` 下的改动，再点 **Approve and run workflows** 让 CI 运行。
-5. 回答问题或需要修改时，在 PR 里写一条以 `@copilot` 开头的评论。Copilot 看不到指派之后新增的 issue 评论。
-6. 把 PR 挂到 milestone 上，标为可审查，三条 CI 腿都通过后再合并。Copilot 不能合并、打 tag 或发布。
-
-如果 issue 的指派人里没有 Copilot，请在 Actions 页打开 **Hand issue to Copilot** 的运行记录。token 缺失、
-过期，或 GitHub 没有指派 Copilot 时，它会失败。修好后重跑，或重新指派这个 issue。
-
-`.github/workflows/copilot-setup-steps.yml` 在每个会话开始前安装 Linux CI 腿所用的工具。如果某一步失败，
-Copilot 仍会启动，但缺少其余的工具。
-
-### 一次性设置
-
-1. `copilot-assign` environment 只允许 `main` 分支。这样，agent 在自己分支上改动的 workflow 就读不到
-   token。
-2. 创建一个只用于本仓库的 fine-grained personal access token：**Metadata** 只读，**Actions**、
-   **Contents**、**Issues** 和 **Pull requests** 读写。
-3. 把它存为该 environment 的 secret `COPILOT_ASSIGN_TOKEN`，不要存为仓库 secret。在过期前更换。
-4. 在 Settings → Copilot → Cloud agent 中保持 **Require approval for workflow runs** 开启。关掉后，
-   Copilot 改过的 workflow 会在你看到之前就运行。
+你指派给自己的 issue 会转交给 GitHub Copilot 云端 agent，由它开 PR。如何启用、使用和排查，见
+[云端 agent](ZH-Cloud-Agent.md)。
 
 ## 发布
 

@@ -17,12 +17,7 @@ Nothing lands on `main` without an issue and a PR. (Some history predates this �
 
 ## Cloud agent
 
-The GitHub Copilot cloud agent takes an issue when the owner assigns it to themself (`.github/workflows/assign-copilot.yml`). These rules replace the local steps above and below for that agent:
-
-- **Do:** solve only the assigned issue, on the session's own branch. Add a failing test first, run the four commands under [Tests](#tests), update both wiki languages when behavior changes, and fill in the PR template. Put `Closes #N` in the PR body.
-- **Ask in the PR.** The agent does not see issue comments added after the assignment. Write the open question in the draft PR and stop there; the owner answers with `@copilot`.
-- **Leave to the owner:** merging, tags, releases, milestones, labels, repository settings, closing issues by hand, and the post-merge cleanup of a local clone.
-- **Say what did not run.** Copilot sessions run on Linux, so macOS and Windows results come only from CI. If a tool is missing, name it in the PR; do not skip or weaken a test.
+The GitHub Copilot cloud agent works on issues the owner assigns to themself. Its extra rules are in `AGENTS.md`, which Copilot loads by itself; `EN-Cloud-Agent` / `ZH-Cloud-Agent` show how to turn the flow on and use it.
 
 ## Releasing
 
@@ -72,6 +67,7 @@ Both audiences live there. High-level architecture *and* precise technical detai
 - `EN-Architecture` / `ZH-Architecture` — the map: modules, request and startup flow, public API, runtime files, boundaries.
 - `EN-Internals` / `ZH-Internals` — precise mechanics and the invariants that hold them: translation, streaming, prompt caching, lifecycle, logging, testing. Name source paths and symbols, not line numbers — line numbers go stale, names do not.
 - `EN-Development` / `ZH-Development` — setup, tests, CI matrix, workflow, releasing.
+- `EN-Cloud-Agent` / `ZH-Cloud-Agent` — the Copilot cloud agent: one-time setup, daily use, what to do when it stops.
 - `EN-Configuration` / `ZH-Configuration` — user-facing config reference.
 - `EN-Models` / `ZH-Models` — choosing and ordering `models`: the default, routing, 1M detection, cost, and explicit client setup.
 - `EN-Commands` / `ZH-Commands` — every CLI command: options, what it reads, writes and contacts, exit codes. `tests/unit/wiki-docs.test.ts` fails when a page misses a command `src/main.ts` registers, or one of its options.
