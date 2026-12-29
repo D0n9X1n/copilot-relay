@@ -203,8 +203,8 @@ const workflowJobs = (yaml: string): Record<string, string> => Object.fromEntrie
     .map((match) => [match[1], match[2]]),
 )
 
-test("every job that sets up Node, in CI and publishing, uses Node 26", async () => {
-  for (const file of ["ci.yml", "publish.yml"]) {
+test("every job that sets up Node, in CI, publishing and Copilot sessions, uses Node 26", async () => {
+  for (const file of ["ci.yml", "publish.yml", "copilot-setup-steps.yml"]) {
     const workflow = await fs.readFile(path.join(root, ".github/workflows", file), "utf8")
     const setups = workflow.split("actions/setup-node@").slice(1)
     assert.ok(setups.length > 0, file)
