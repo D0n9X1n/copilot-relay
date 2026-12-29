@@ -33,6 +33,12 @@ temporary folder **before any source is imported**, so a test cannot touch your 
 node --import ./scripts/test-bootstrap.mjs --import tsx --test tests/unit/wiki-docs.test.ts
 ```
 
+To run one test by name:
+
+```sh
+node --import ./scripts/test-bootstrap.mjs --import tsx --test --test-name-pattern="wiki/ is flat" tests/unit/wiki-docs.test.ts
+```
+
 Use a unit test for logic, and an integration test only when the server or the mocked upstream is
 part of what you check. No test may call the real Copilot or GitHub. Test rules, such as how to
 redirect the home folder and read logs, are in [Internals](EN-Internals.md).
