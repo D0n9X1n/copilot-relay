@@ -173,6 +173,7 @@ automations**. Then open the repository's **Settings**, find **Policies** for pu
 **New pull request policy**:
 
 - Turn on automatic enrollment in **Agent Merge**.
+- Select **Include drafts**, because Copilot opens its pull requests as drafts.
 - Under **Initial actions**, choose failed checks, merge conflicts, reviewers and Copilot code reviews.
 
 The policy covers new pull requests that you open in this repository. That includes Copilot's, because

@@ -157,6 +157,7 @@ GitHub 没有为这一步提供命令。先在本仓库的 Copilot 设置里开�
 **Settings**，找到 pull request 的 **Policies**，点 **New pull request policy**：
 
 - 开启自动加入 **Agent Merge**。
+- 勾选 **Include drafts**，因为 Copilot 开的 PR 都是草稿。
 - 在 **Initial actions** 里选择失败的检查、合并冲突、reviewer 和 Copilot code review。
 
 这个策略对你在本仓库新开的 PR 生效，也包括 Copilot 开的，因为 Copilot 以你的名义开 PR。它会跳过来自 fork 的 PR
