@@ -13,6 +13,10 @@ import { testHomeEnv } from "../tests/fixtures/test-home.mjs"
 process.env.TSX_DISABLE_CACHE = "1"
 
 if (isMainThread) {
+  // The relay refuses folders that others can write to. Under a group-sharing umask, such as 002, the
+  // folders a test makes would be refused, so every test starts from the usual 022.
+  process.umask(0o022)
+
   const owned = mkdtempSync(join(tmpdir(), "copilot-relay-test-"))
   const home = join(owned, "home")
   const temporary = join(owned, "tmp")
