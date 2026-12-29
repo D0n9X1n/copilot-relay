@@ -19,7 +19,8 @@ flowchart LR
 
 | Part | What it does |
 | --- | --- |
-| `.github/workflows/assign-copilot.yml` | Hands an issue to Copilot, only when the owner assigns it to themself, then lets Copilot follow up on its pull request |
+| `.github/workflows/assign-copilot.yml` | Hands an issue to Copilot, only when the owner assigns it to themself |
+| Pull request policy | Lets Copilot follow up on your pull requests |
 | `.github/workflows/copilot-setup-steps.yml` | Installs the tools of the Linux CI leg before each session |
 | Environment `copilot-assign` | Holds the token, and admits only the `main` branch |
 | Secret `COPILOT_ASSIGN_TOKEN` | Lets the workflow assign Copilot in your name |
@@ -74,7 +75,7 @@ quota. The workflow checks both the assignee and the person who assigned.
 
 ### What Copilot fixes by itself
 
-The hand-over turns on **Agent Merge**, shown as **Watch and fix** in the merge box. Despite its name,
+A repository policy turns on **Agent Merge**, shown as **Watch and fix** in the merge box. Despite its name,
 it never merges. Copilot starts to work again when:
 
 - you, or someone else with write access, review the PR and ask for a change
@@ -87,7 +88,7 @@ author, which is you. To stop it on one PR, select **Unassign Copilot** in the m
 something directly, write a PR comment that starts with `@copilot`.
 
 You can also choose **Copilot** itself under **Assignees**. That starts the same work and needs no
-token, but you then select **Watch and fix** on the PR yourself.
+token.
 
 ## Turn it on
 
@@ -102,9 +103,6 @@ gh api graphql -f query='{repository(owner:"D0n9X1n",name:"copilot-relay"){sugge
 
 The list must contain `copilot-swe-agent`. If it does not, turn on the Copilot cloud agent for your
 account and for this repository in the GitHub settings.
-
-In the repository's Copilot settings, **Enable automations** must be on too. Without it, Copilot opens
-the PR but cannot follow up on it.
 
 ### 2. Create the environment
 
@@ -168,12 +166,23 @@ gh api -X POST repos/D0n9X1n/copilot-relay/rulesets --input - <<'JSON'
 JSON
 ```
 
-### 6. Keep the approval of workflow runs
+### 6. Let Copilot follow up
+
+GitHub has no command for this step. In the repository's Copilot settings, turn on **Enable
+automations**. Then open the repository's **Settings**, find **Policies** for pull requests, and select
+**New pull request policy**:
+
+- Turn on automatic enrollment in **Agent Merge**.
+- Under **Initial actions**, choose failed checks, merge conflicts, reviewers and Copilot code reviews.
+
+The policy covers every pull request you open in this repository, not only Copilot's.
+
+### 7. Keep the approval of workflow runs
 
 Under **Settings → Copilot → Cloud agent**, leave **Require approval for workflow runs** on. Without
 it, a workflow that Copilot changed runs before you have read it.
 
-### 7. Try it
+### 8. Try it
 
 Assign a small issue to yourself, then check the run:
 
@@ -193,8 +202,7 @@ normal: it is the event of Copilot's own assignment.
 | The run fails with HTTP 401 or 403 | The token expired or lacks a permission. Do steps 3 and 4 |
 | The run fails with "GitHub did not assign Copilot" | Do step 1, and check that your Copilot plan has quota left |
 | A tool is missing in the session | Open the session log from the PR and read its setup steps. If one fails, Copilot still starts, without the rest |
-| The run fails with "Copilot opened no pull request" | Open the session from the issue. If a PR appears later, select **Watch and fix** on it |
-| Copilot does not react to a review | Check that **Watch and fix** is on in the merge box. If not, select it, or write `@copilot` with the request |
+| Copilot does not react to a review | Check that **Watch and fix** is on in the merge box. If not, select it, and check step 6 |
 | CI does not run on the PR | Select **Approve and run workflows** on the PR |
 
 After a fix, remove your assignment and assign yourself again. To turn the flow off, disable the

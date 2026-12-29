@@ -18,7 +18,8 @@ flowchart LR
 
 | 部分 | 作用 |
 | --- | --- |
-| `.github/workflows/assign-copilot.yml` | 把 issue 转交给 Copilot，只在所有者把 issue 指派给自己时运行；然后让 Copilot 跟进它的 PR |
+| `.github/workflows/assign-copilot.yml` | 把 issue 转交给 Copilot，只在所有者把 issue 指派给自己时运行 |
+| Pull request policy | 让 Copilot 跟进你的 PR |
 | `.github/workflows/copilot-setup-steps.yml` | 在每个会话开始前安装 Linux CI 腿所用的工具 |
 | Environment `copilot-assign` | 保存 token，只允许 `main` 分支使用 |
 | Secret `COPILOT_ASSIGN_TOKEN` | 让 workflow 以你的名义指派 Copilot |
@@ -66,7 +67,7 @@ flowchart LR
 
 ### Copilot 会自己修什么
 
-转交时会开启 **Agent Merge**，它在合并框里显示为 **Watch and fix**。虽然名字里有 Merge，但它从不合并。出现下列
+仓库策略会开启 **Agent Merge**，它在合并框里显示为 **Watch and fix**。虽然名字里有 Merge，但它从不合并。出现下列
 情况时，Copilot 会重新开始工作：
 
 - 你或其他有写权限的人 review 了 PR，并要求修改
@@ -77,8 +78,7 @@ flowchart LR
 没有写权限的人写的评论不会触发任何工作。它使用 PR 作者的 Copilot 额度，也就是你的额度。要在某个 PR 上停止，请在
 合并框里点 **Unassign Copilot**。要直接提出要求，在 PR 里写一条以 `@copilot` 开头的评论。
 
-你也可以在 **Assignees** 里直接选择 **Copilot**。它做同样的工作，而且不需要 token，但你要自己在 PR 上点
-**Watch and fix**。
+你也可以在 **Assignees** 里直接选择 **Copilot**。它做同样的工作，而且不需要 token。
 
 ## 启用
 
@@ -91,8 +91,6 @@ gh api graphql -f query='{repository(owner:"D0n9X1n",name:"copilot-relay"){sugge
 ```
 
 列表里必须有 `copilot-swe-agent`。如果没有，请在 GitHub 设置里为你的账号和本仓库开启 Copilot 云端 agent。
-
-在本仓库的 Copilot 设置里，**Enable automations** 也必须开启。没有它，Copilot 能开 PR，但不能跟进。
 
 ### 2. 创建 environment
 
@@ -153,12 +151,22 @@ gh api -X POST repos/D0n9X1n/copilot-relay/rulesets --input - <<'JSON'
 JSON
 ```
 
-### 6. 保留 workflow 运行的批准
+### 6. 让 Copilot 跟进
+
+GitHub 没有为这一步提供命令。先在本仓库的 Copilot 设置里开启 **Enable automations**。然后打开仓库的
+**Settings**，找到 pull request 的 **Policies**，点 **New pull request policy**：
+
+- 开启自动加入 **Agent Merge**。
+- 在 **Initial actions** 里选择失败的检查、合并冲突、reviewer 和 Copilot code review。
+
+这个策略对你在本仓库开的每个 PR 都生效，不只是 Copilot 开的。
+
+### 7. 保留 workflow 运行的批准
 
 在 **Settings → Copilot → Cloud agent** 中保持 **Require approval for workflow runs** 开启。关掉后，Copilot
 改过的 workflow 会在你看到之前就运行。
 
-### 7. 试一次
+### 8. 试一次
 
 把一个小 issue 指派给自己，然后查看运行结果：
 
@@ -178,8 +186,7 @@ Copilot 自己被指派的事件。
 | 运行失败，显示 HTTP 401 或 403 | token 过期或缺少权限。做第 3、4 步 |
 | 运行失败，显示 "GitHub did not assign Copilot" | 做第 1 步，并确认 Copilot 套餐还有额度 |
 | 会话里缺少某个工具 | 从 PR 打开会话日志，查看其中的安装步骤。某一步失败时，Copilot 仍会启动，但缺少其余的工具 |
-| 运行失败，显示 "Copilot opened no pull request" | 从 issue 打开会话。如果之后出现了 PR，在上面点 **Watch and fix** |
-| Copilot 对 review 没有反应 | 确认合并框里的 **Watch and fix** 已开启。没有就点一下，或写 `@copilot` 加上你的要求 |
+| Copilot 对 review 没有反应 | 确认合并框里的 **Watch and fix** 已开启。没有就点一下，并检查第 6 步 |
 | PR 上的 CI 没有运行 | 在 PR 上点 **Approve and run workflows** |
 
 修好后，取消对自己的指派，再重新指派。要关闭这个流程，请在 Actions 页停用 **Hand issue to Copilot**
