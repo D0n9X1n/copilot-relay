@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
+          node-version: ">=26.15.0 <27"
       # zsh and fish run the shell-completion tests on Linux; macOS has zsh and every runner has pwsh.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh fish

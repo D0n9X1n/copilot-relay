@@ -139,7 +139,5 @@ test("a Copilot session installs what the Linux CI job installs", () => {
   const setup = readWorkflow("copilot-setup-steps.yml")
   assert.match(setup, /^jobs:\n(?: *#.*\n)* {2}copilot-setup-steps:\n {4}runs-on: ubuntu-latest\n/m)
   assert.match(setup, /^ {4}permissions:\n {6}contents: read\n {4}steps:\n/m)
-  const expected = ci.slice(0, ci.indexOf("      - run: npm run typecheck\n"))
-    .replace("node-version: 26\n", 'node-version: ">=26.15.0 <27"\n')
-  assert.equal(steps(setup), expected)
+  assert.equal(steps(setup), ci.slice(0, ci.indexOf("      - run: npm run typecheck\n")))
 })
