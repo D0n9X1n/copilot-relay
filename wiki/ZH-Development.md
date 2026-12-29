@@ -31,6 +31,12 @@ npm run build
 node --import ./scripts/test-bootstrap.mjs --import tsx --test tests/unit/wiki-docs.test.ts
 ```
 
+按名称单独运行一个测试：
+
+```sh
+node --import ./scripts/test-bootstrap.mjs --import tsx --test --test-name-pattern="wiki/ is flat" tests/unit/wiki-docs.test.ts
+```
+
 逻辑用单元测试；只有当服务器或模拟上游本身是检查对象时，才用集成测试。任何测试都不得调用真实的
 Copilot 或 GitHub。如何重定向主目录、如何读取日志等测试规则，见[内部实现](ZH-Internals.md)。
 
