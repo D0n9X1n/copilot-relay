@@ -175,7 +175,9 @@ automations**. Then open the repository's **Settings**, find **Policies** for pu
 - Turn on automatic enrollment in **Agent Merge**.
 - Under **Initial actions**, choose failed checks, merge conflicts, reviewers and Copilot code reviews.
 
-The policy covers every pull request you open in this repository, not only Copilot's.
+The policy covers new pull requests that you open in this repository. That includes Copilot's, because
+Copilot opens them in your name. It skips pull requests from forks and those opened by a bot. If
+**Watch and fix** is off on a pull request, select it there.
 
 ### 7. Keep the approval of workflow runs
 
@@ -191,7 +193,8 @@ gh run list -R D0n9X1n/copilot-relay --workflow assign-copilot.yml --limit 3
 ```
 
 One run must succeed, and the issue must list **Copilot** next to you. A second, skipped run is
-normal: it is the event of Copilot's own assignment.
+normal: it is the event of Copilot's own assignment. When the draft PR opens, **Watch and fix** must be
+on in its merge box. If it is off, check step 6.
 
 ## When it stops
 
@@ -206,6 +209,7 @@ normal: it is the event of Copilot's own assignment.
 | CI does not run on the PR | Select **Approve and run workflows** on the PR |
 
 After a fix, remove your assignment and assign yourself again. To turn the flow off, disable the
-**Hand issue to Copilot** workflow in the Actions tab and delete the secret.
+**Hand issue to Copilot** workflow in the Actions tab, delete the secret and delete the pull request
+policy. Otherwise the policy keeps using your Copilot quota on new pull requests.
 
 The other development rules are in [Development](EN-Development.md).

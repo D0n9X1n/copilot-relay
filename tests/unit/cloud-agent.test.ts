@@ -16,9 +16,9 @@ const bash = process.platform === "win32"
   ? path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe")
   : "/bin/bash"
 
-// The fake records each argument on its own line and applies the script's own --jq filter to a canned reply.
+// The fake records each argument of every call on its own line and applies the script's own --jq filter to a canned reply.
 const fakeGh = `#!/bin/bash
-printf '%s\\n' "$@" > "$GH_ARGUMENTS"
+printf '%s\\n' "$@" >> "$GH_ARGUMENTS"
 if [ "$GH_STATUS" != 0 ]; then
   exit "$GH_STATUS"
 fi
@@ -75,6 +75,7 @@ test("the hand-over assigns the issue to the Copilot agent on the default branch
   assert.equal(runHandover([owner, { ...copilot, type: "Bot" }]).status, 0)
   const { status, stderr, args } = runHandover([owner, copilot])
   assert.equal(status, 0, stderr)
+  assert.equal(args.filter((argument) => argument === "api").length, 1, "one call hands the issue over")
   assert.deepEqual(args.slice(0, args.indexOf("--jq")), [
     "api", "--method", "POST", "repos/owner/relay/issues/assigned-issue/assignees",
     "-f", "assignees[]=copilot-swe-agent[bot]",

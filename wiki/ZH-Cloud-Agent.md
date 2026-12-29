@@ -159,7 +159,8 @@ GitHub 没有为这一步提供命令。先在本仓库的 Copilot 设置里开�
 - 开启自动加入 **Agent Merge**。
 - 在 **Initial actions** 里选择失败的检查、合并冲突、reviewer 和 Copilot code review。
 
-这个策略对你在本仓库开的每个 PR 都生效，不只是 Copilot 开的。
+这个策略对你在本仓库新开的 PR 生效，也包括 Copilot 开的，因为 Copilot 以你的名义开 PR。它会跳过来自 fork 的 PR
+和由 bot 开的 PR。如果某个 PR 上的 **Watch and fix** 没有开启，请在那里点一下。
 
 ### 7. 保留 workflow 运行的批准
 
@@ -175,7 +176,7 @@ gh run list -R D0n9X1n/copilot-relay --workflow assign-copilot.yml --limit 3
 ```
 
 必须有一次运行成功，并且 issue 的指派人里除了你还有 **Copilot**。另有一次被跳过的运行是正常的：它来自
-Copilot 自己被指派的事件。
+Copilot 自己被指派的事件。草稿 PR 出现后，合并框里的 **Watch and fix** 必须是开启的。如果没有，请检查第 6 步。
 
 ## 停下来时
 
@@ -190,6 +191,6 @@ Copilot 自己被指派的事件。
 | PR 上的 CI 没有运行 | 在 PR 上点 **Approve and run workflows** |
 
 修好后，取消对自己的指派，再重新指派。要关闭这个流程，请在 Actions 页停用 **Hand issue to Copilot**
-workflow，并删除这个 secret。
+workflow，并删除这个 secret 和 pull request 策略。否则，这个策略会继续在新的 PR 上使用你的 Copilot 额度。
 
 其他开发规则见[开发指南](ZH-Development.md)。
