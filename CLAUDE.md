@@ -15,6 +15,15 @@ Nothing lands on `main` without an issue and a PR. (Some history predates this â
 
 **Post-merge cleanup is required.** After confirming a PR is merged, remove its inactive local and remote feature branches and temporary worktrees, then prune stale remote-tracking refs. Inspect worktree status, unique commits, and session ownership first; never discard active or unmerged work. Preserve exceptions and report them. Follow the safe sequence in `wiki/EN-Development.md` / `wiki/ZH-Development.md` before calling the PR complete.
 
+## Cloud agent
+
+The GitHub Copilot cloud agent takes an issue when the owner assigns it to themself (`.github/workflows/assign-copilot.yml`). These rules replace the local steps above and below for that agent:
+
+- **Do:** solve only the assigned issue, on the session's own branch. Add a failing test first, run the four commands under [Tests](#tests), update both wiki languages when behavior changes, and fill in the PR template. Put `Closes #N` in the PR body.
+- **Ask in the PR.** The agent does not see issue comments added after the assignment. Write the open question in the draft PR and stop there; the owner answers with `@copilot`.
+- **Leave to the owner:** merging, tags, releases, milestones, labels, repository settings, closing issues by hand, and the post-merge cleanup of a local clone.
+- **Say what did not run.** Copilot sessions run on Linux, so macOS and Windows results come only from CI. If a tool is missing, name it in the PR; do not skip or weaken a test.
+
 ## Releasing
 
 **Pushing a tag is irreversible.** `.github/workflows/publish.yml` fires on a `v[0-9]+.[0-9]+.[0-9]+*` tag and publishes to **npm** and **GitHub Packages**. npm cannot be meaningfully unpublished. There is no dry run.

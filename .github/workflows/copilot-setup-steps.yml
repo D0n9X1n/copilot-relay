@@ -1,0 +1,29 @@
+name: Copilot setup steps
+
+# Copilot runs this job before each session; the other triggers only check a change to this file.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/copilot-setup-steps.yml]
+  pull_request:
+    paths: [.github/workflows/copilot-setup-steps.yml]
+
+jobs:
+  # Copilot finds the job by this exact name.
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      # The shell-completion tests skip silently without zsh and fish.
+      - run: sudo apt-get update && sudo apt-get install -y zsh fish
+      - run: npm ci --no-audit --no-fund
