@@ -135,7 +135,7 @@ export const contextOf = (model: ListedModel, unicode: boolean): string => {
 }
 
 // The table's line budget: a two-space indent and a two-space gutter between columns.
-const lineWidth = 80
+const lineWidth = 120
 const indent = 2
 const gutter = 2
 
@@ -160,17 +160,16 @@ const widthOf = (columns: Array<TableColumn<ListedModel>>, models: ListedModel[]
   return indent + gutter * (columns.length - 1) + widths.reduce((sum, width) => sum + width, 0)
 }
 
-// A note under its row starts two columns in from the row, so it reads as part of that row.
+// A name or note under its row starts two columns in from the row, so it reads as part of that row.
 const noteIndent = "    "
 
 /**
  * The listing as a table. MODEL is the exact ID, the value config.yaml takes, and is never cut so
  * it can be copied. COST and CONTEXT are numbers, right-aligned. The last column shares one place
- * for its selection order and the mark on an ID that cannot be selected. A note wider
- * than the room MODEL, COST and CONTEXT leave on an 80-column line is never cut: it prints whole on
- * its own line under its row, so the order and the mark always show. NAME is shown only when every
- * name then fits whole as well: a cut name such as "Claude Op…" loses what tells two models apart,
- * and MODEL already names each one. Without Unicode every mark is ASCII; no mark relies on color.
+ * for its selection order and the mark on an ID that cannot be selected. NAME is what Copilot calls
+ * the model. A name or note wider than the room that is left on the line is never cut, because a cut
+ * name such as "Claude Op…" loses what tells two models apart: it prints whole on its own line under
+ * its row. Without Unicode every mark is ASCII; no mark relies on color.
  */
 export const renderModelRows = (models: ListedModel[], color: boolean | ColorDepth = false, unicode = unicodeEnabled()): string[] => {
   // true means color at the 16 colors every terminal has; a depth asks for more.
@@ -210,26 +209,33 @@ export const renderModelRows = (models: ListedModel[], color: boolean | ColorDep
     })
   }
 
-  // NAME stays only when some model has a name and every name fits whole beside the others; an ID
-  // is never cut, so a long one can still push a row past 80.
+  // An empty NAME cell still takes a gutter, so the column is there only when it holds a name.
   // NAME repeats the ID in words, so it is muted and the ID leads.
-  const nameColumn: TableColumn<ListedModel> = { header: "NAME", align: "left", cell: (model) => model.name ?? "", tone: () => "muted" }
-  const withName = [columns[0], nameColumn, ...columns.slice(1)]
-  const named = models.some((model) => model.name !== undefined)
-  const shown = named && widthOf(withName, models) <= lineWidth ? withName : columns
+  const nameRoom = lineWidth - widthOf(columns, models) - gutter
+  const besideId = ({ name }: ListedModel): boolean => name !== undefined && displayWidth(name) <= nameRoom
+  const nameColumn: TableColumn<ListedModel> = {
+    header: "NAME",
+    align: "left",
+    cell: (model) => besideId(model) ? model.name! : "",
+    tone: () => "muted",
+  }
+  const shown = models.some(besideId) ? [columns[0], nameColumn, ...columns.slice(1)] : columns
 
   const [header, ...rows] = renderTable(shown, models, colored)
   const lines = [header]
   for (const [index, row] of rows.entries()) {
     const model = models[index]
     const note = noteOf(model, unicode)
-    if (!note) {
-      lines.push(row)
-    } else if (inline(note)) {
-      // NOTE is the last column. Replace only this exact suffix, never an identical ID or name.
-      lines.push(row.slice(0, -note.length) + noteOf(model, unicode, colored))
-    } else {
-      lines.push(row, noteIndent + noteOf(model, unicode, colored))
+    const isNoteInline = note !== "" && inline(note)
+    // NOTE is the last column. Replace only this exact suffix, never an identical ID or name.
+    lines.push(isNoteInline ? row.slice(0, -note.length) + noteOf(model, unicode, colored) : row)
+
+    if (model.name !== undefined && !besideId(model)) {
+      lines.push(noteIndent + colorText(printableCell(model.name), "muted", colored))
+    }
+
+    if (note !== "" && !isNoteInline) {
+      lines.push(noteIndent + noteOf(model, unicode, colored))
     }
   }
 

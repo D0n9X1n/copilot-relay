@@ -7,21 +7,23 @@ import { defineCommand } from "citty"
 import { getRelayBaseUrl, isLoopbackHost } from "~/lib/address"
 import { setupProxyAuth } from "~/lib/auth"
 import { normalizeThinkEffort, readAppConfig, watchAppConfig, type AppConfig } from "~/lib/app-config"
-import { readProxyConfig } from "~/lib/config"
+import { readProxyConfig, type ProxyConfig } from "~/lib/config"
 import { applyYoungGeneration, reportYoungGeneration, type YoungGenerationOutcome } from "~/lib/heap"
 import { clearRelayPidFile, writeRelayPidFile, relayProcessTitle } from "~/lib/lifecycle"
 import { cleanupLogs, flushLogs, log, registerLogSecret, setLogLevel } from "~/lib/log"
 import { paths } from "~/lib/paths"
 import { cleanupCaptures, flushCaptures } from "~/lib/request-trace"
-import { defaultReasoningEffort, getSelectedModelIds } from "~/lib/models"
+import { defaultReasoningEffort, getSelectedModelIds, getUpstreamModelIds } from "~/lib/models"
 import { validateUpstream } from "~/lib/preflight"
 import { checkHealth } from "~/lib/relay-probe"
 import { formatUpstreamProxyForDisplay, formatUrlForDisplay, registerSensitiveOrigin } from "~/lib/redact"
 import { runtimeState } from "~/lib/state"
+import { readJobNode, removeStatusIcon, StatusIcon } from "~/lib/status-icon"
 import { printableCell, terminalText } from "~/lib/terminal"
 import { configureUpstreamDispatcher } from "~/lib/upstream-dispatcher"
 import { setDailyBudget, startUsageTotals, stopUsageTotals } from "~/lib/usage-totals"
 import { appVersion } from "~/lib/version"
+import { getCachedCopilotModel } from "~/copilot/models"
 import { startServer } from "~/server"
 
 /**
@@ -98,6 +100,25 @@ export const prepareStartup = async (): Promise<{ appConfig: AppConfig; youngGen
   const youngGeneration = applyYoungGeneration(appConfig.youngGenerationMiB, { defer: converted })
 
   return { appConfig, youngGeneration }
+}
+
+// Only the background job shows an icon. Another start removes the one a crashed job left behind.
+const startStatusIcon = async (config: ProxyConfig, appConfig: AppConfig): Promise<StatusIcon | undefined> => {
+  const node = readJobNode()
+  if (node === undefined || process.platform === "linux") {
+    await removeStatusIcon().catch(() => {})
+    return undefined
+  }
+
+  const statusIcon = new StatusIcon({
+    node,
+    entry: process.argv[1],
+    settings: appConfig,
+    selected: getUpstreamModelIds,
+    nameOf: (id) => terminalText(getCachedCopilotModel(config, id)?.name ?? "").trim() || undefined,
+  })
+  statusIcon.start()
+  return statusIcon
 }
 
 export async function startRelay(
@@ -226,6 +247,8 @@ export async function startRelay(
     await writeRelayPidFile(config)
   }
 
+  const statusIcon = onPrivatePort ? undefined : await startStatusIcon(config, appConfig)
+
   log.info(`copilot-relay version: ${appVersion}`)
   // Logged whenever the lookup answers. Waiting for it here would hold back config watching and the
   // shutdown handlers below while the relay already accepts requests.
@@ -240,6 +263,7 @@ export async function startRelay(
   const configWatcher = onPrivatePort ? undefined : watchAppConfig((nextConfig) => {
     const previousApiKey = config.apiKey
     applyRuntimeConfig(nextConfig)
+    statusIcon?.configure(nextConfig)
     log.info(
       `Config reloaded: logLevel=${nextConfig.logLevel} thinkEffort=${nextConfig.thinkEffort} upstreamTimeoutSeconds=${nextConfig.upstreamTimeoutSeconds}`,
     )
@@ -302,6 +326,7 @@ export async function startRelay(
     process.off("SIGINT", shutdown)
     process.off("SIGTERM", shutdown)
     clearInterval(configWatcher)
+    await statusIcon?.stop()
     await clearRelayPidFile()
     await flushCaptures()
     await stopUsageTotals()

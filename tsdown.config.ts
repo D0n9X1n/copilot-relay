@@ -18,7 +18,10 @@ export default defineConfig({
     "consola/utils": cittyColors,
     consola: cittyColors,
   },
-  copy: [{ from: "node_modules/citty/LICENSE", to: "dist/citty.LICENSE" }],
+  copy: [
+    { from: "node_modules/citty/LICENSE", to: "dist/citty.LICENSE" },
+    { from: "src/status-icon", to: "dist/status-icon" },
+  ],
   env: {
     NODE_ENV: "production",
   },

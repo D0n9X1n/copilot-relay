@@ -12,8 +12,9 @@ export interface RecentRequests {
 }
 
 // What the log says about one request. Entries are read newest first, so the first upstream answer
-// seen is the last one the request got.
-interface Evidence {
+// seen is the last one the request got. request-history.ts reads them oldest first and uses only
+// whether a request failed, which does not depend on the order.
+export interface Evidence {
   // The HTTP status the client got; absent for a request that was not to a message route.
   status?: number
   error?: string
@@ -25,15 +26,16 @@ interface Evidence {
 
 const windowMs = 60 * 60 * 1000
 const blockBytes = 256 * 1024
-const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+/** Opens a log for reading, and never a link or a pipe in its place. */
+export const logReadFlags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
 
-const entryPattern = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) \w+ (?:request_id=(\S+) (.*))?/
+export const entryPattern = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) \w+ (?:request_id=(\S+) (.*))?/
 const summaryPattern = /^POST \/v1\/(?:messages|responses) -> (\d{3}) \d+ms(?: error="(.*))?/
 const upstreamPattern = /^(?:upstream failed|return from upstream) method=\S+ path=\S+(?: status=(\d{3}))?/
 const outcomePattern = /^request outcome http_status=\S+ body=(\S+) (.*)/
 const streamErrorPattern = /^Error during Claude stream request: (.{0,200})/
 
-const addEvidence = (evidence: Evidence, message: string): void => {
+export const addEvidence = (evidence: Evidence, message: string): void => {
   const summary = summaryPattern.exec(message)
   if (summary) {
     evidence.status = Number(summary[1])
@@ -65,7 +67,8 @@ const addEvidence = (evidence: Evidence, message: string): void => {
   }
 }
 
-const failureCause = ({ status = 0, error = "", upstream, broken, clientLeft }: Evidence): FailureCause | undefined => {
+/** Why a request failed, or undefined when it did not. */
+export const failureCause = ({ status = 0, error = "", upstream, broken, clientLeft }: Evidence): FailureCause | undefined => {
   if (status === 499 || clientLeft || (status < 400 && !broken)) {
     return undefined
   }
@@ -99,7 +102,7 @@ const failureCause = ({ status = 0, error = "", upstream, broken, clientLeft }: 
  * one hour, and then needs a byte limit here.
  */
 const readBackwards = async (file: string, since: string, requests: Map<string, Evidence>): Promise<boolean> => {
-  const handle = await fs.open(file, flags)
+  const handle = await fs.open(file, logReadFlags)
   try {
     const stat = await handle.stat()
     if (!stat.isFile()) {

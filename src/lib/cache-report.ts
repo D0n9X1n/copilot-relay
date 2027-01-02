@@ -438,7 +438,7 @@ const emptyTotals = (bucket: Bucket, model: string, record: CompletionRecord): C
 
 // Chat Completions and Responses count cached input inside input_tokens; Messages reports it
 // apart, in the two cache fields.
-const totalInputOf = (record: CompletionRecord, cacheReadTokens: number): number =>
+export const totalInputOf = (record: CompletionRecord, cacheReadTokens: number): number =>
   record.route === "/v1/messages" ?
     record.inputTokens + cacheReadTokens + (record.cacheWriteTokens ?? 0)
   : record.inputTokens

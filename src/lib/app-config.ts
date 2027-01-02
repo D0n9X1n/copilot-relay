@@ -37,6 +37,9 @@ export interface AppConfig {
   logRetentionDays: number
   models: string[]
   port: number
+  statusIcon: boolean
+  // The share of failed requests, in percent, above which the status icon turns red.
+  statusIconFailurePercent: number
   thinkEffort: ConfiguredReasoningEffort
   updateCheck: boolean
   upstreamTimeoutSeconds: number
@@ -65,6 +68,8 @@ const defaultConfig: AppConfig = {
   logRetentionDays: 3,
   models: [...defaultModelRouting.models],
   port: 4142,
+  statusIcon: true,
+  statusIconFailurePercent: 10,
   thinkEffort: defaultReasoningEffort,
   updateCheck: true,
   upstreamTimeoutSeconds: 180,
@@ -466,6 +471,8 @@ const configAliases: Record<string, string> = {
   copilot_base_url: "copilotBaseUrl",
   log_level: "logLevel",
   log_retention_days: "logRetentionDays",
+  status_icon: "statusIcon",
+  status_icon_failure_percent: "statusIconFailurePercent",
   think_effort: "thinkEffort",
   update_check: "updateCheck",
   upstream_proxy: "upstreamProxy",
@@ -685,6 +692,11 @@ const serializeConfig = (config: AppConfig): string =>
     "# Let status ask npm once a day whether a newer copilot-relay exists. Nothing updates by itself.",
     `updateCheck: ${config.updateCheck}`,
     "",
+    "# Show a status icon in the macOS menu bar or the Windows taskbar while the relay runs in the",
+    "# background. It turns red above this percentage of failed requests in the last hour.",
+    `statusIcon: ${config.statusIcon}`,
+    `statusIconFailurePercent: ${config.statusIconFailurePercent}`,
+    "",
     "# Log verbosity:",
     "#   error - startup/preflight/request failures only",
     "#   info  - errors plus status, model/effort and semantic completion summaries",
@@ -737,6 +749,9 @@ const resolveConfig = (raw: Record<string, unknown>): AppConfig => ({
     ?? defaultConfig.logRetentionDays,
   models: raw.models === undefined ? [...defaultConfig.models] : normalizeModels(raw.models),
   port: normalizeInteger(raw.port, "port", 1, 65_535) ?? defaultConfig.port,
+  statusIcon: normalizeBoolean(raw.statusIcon, "statusIcon") ?? defaultConfig.statusIcon,
+  statusIconFailurePercent: normalizeInteger(raw.statusIconFailurePercent, "statusIconFailurePercent", 1, 100)
+    ?? defaultConfig.statusIconFailurePercent,
   thinkEffort: normalizeThinkEffort(raw.thinkEffort) ?? defaultConfig.thinkEffort,
   updateCheck: normalizeBoolean(raw.updateCheck, "updateCheck") ?? defaultConfig.updateCheck,
   upstreamTimeoutSeconds: normalizeUpstreamTimeoutSeconds(raw.upstreamTimeoutSeconds)

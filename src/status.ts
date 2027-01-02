@@ -220,6 +220,8 @@ const configRowOrder: Record<keyof StatusConfig, number> = {
   captureFailures: 13,
   updateCheck: 14,
   dailyBudgetUsd: 15,
+  statusIcon: 16,
+  statusIconFailurePercent: 17,
 }
 
 const configRowKeys = (

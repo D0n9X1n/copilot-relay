@@ -6,6 +6,7 @@ import { readProxyConfig } from "~/lib/config"
 import { cleanupLogs, log, setLogLevel } from "~/lib/log"
 import { BackgroundJobError, unloadBackgroundJob } from "~/lib/background-job"
 import { stopExistingRelay } from "~/lib/lifecycle"
+import { removeStatusIcon } from "~/lib/status-icon"
 
 // The outcome line. When nothing was stopped there is none: the search has already said it found
 // no relay.
@@ -47,6 +48,7 @@ export const stop = defineCommand({
     })
 
     const stopped = await stopExistingRelay(appConfig ? readProxyConfig(appConfig) : {})
+    await removeStatusIcon().catch(() => log.error("Could not remove the status icon."))
     const outcome = describeStopped(stopped)
     if (outcome !== undefined) {
       log.info(outcome)

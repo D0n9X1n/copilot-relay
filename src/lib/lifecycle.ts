@@ -409,7 +409,7 @@ const processState = (pid: number): "alive" | "gone" | "unknown" => {
 }
 
 // Only ESRCH proves absence; unexpected probe failures must preserve the record.
-const isProcessAlive = (pid: number): boolean => processState(pid) !== "gone"
+export const isProcessAlive = (pid: number): boolean => processState(pid) !== "gone"
 
 // Missing, malformed or legacy records provide no identity evidence; callers must still inspect
 // their process/listener scope.

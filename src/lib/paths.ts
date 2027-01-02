@@ -19,6 +19,8 @@ const pidPath = path.join(appDir, "copilot-relay.pid")
 const codexCatalogPath = path.join(appDir, "codex-models.json")
 // Daily token and cost totals, written by the running relay; see usage-totals.ts.
 const usagePath = path.join(appDir, "usage.json")
+// What the status icon shows. The background relay writes it, and the icon ends when it is gone.
+const statusIconPath = path.join(appDir, "status-icon.json")
 
 /** The name a running relay shows in ps, Activity Monitor and Task Manager, in place of node. */
 export const relayDisplayName = "Copilot Relay"
@@ -64,6 +66,7 @@ export const paths = {
   logFileBaseName,
   logsDir,
   pidPath,
+  statusIconPath,
   usagePath,
 }
 
