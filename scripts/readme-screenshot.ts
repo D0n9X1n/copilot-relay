@@ -18,7 +18,7 @@ const theme = {
 // The 16 named colors as GitHub's dark theme draws them.
 const namedColors: Record<number, string> = {
   30: "#484f58", 31: "#ff7b72", 32: "#3fb950", 33: "#d29922", 34: "#58a6ff", 35: "#bc8cff", 36: "#39c5cf", 37: "#b1bac4",
-  90: "#6e7681", 91: "#ffa198", 92: "#56d364", 93: "#e3b341", 94: "#79c0ff", 95: "#d2a8ff", 96: "#56d4dd", 97: "#ffffff",
+  90: "#8b949e", 91: "#ffa198", 92: "#56d364", 93: "#e3b341", 94: "#79c0ff", 95: "#d2a8ff", 96: "#56d4dd", 97: "#ffffff",
 }
 
 const hex = (red: number, green: number, blue: number): string =>
@@ -133,22 +133,23 @@ export const terminalSvg = (lines: Array<string>, title: string): string => {
 }
 
 // Synthetic catalog, prices in example USD per million tokens; not a current pricing quote.
-const selected = ["gpt-6.2-astra", "claude-opus-5.5"]
+const selected = ["claude-opus-5.6", "gpt-6.3-astra", "gemini-4-neon"]
 const model = (id: string, name: string, input: number, output: number, contextWindow: number): ListedModel => {
   const position = selected.indexOf(id)
   return { id, name, chat: true, contextWindow, price: { input, output }, selected: position < 0 ? undefined : position + 1 }
 }
 
 const catalog = [
-  model("claude-haiku-5.5", "Claude Haiku 5.5", 0.1, 0.5, 200_000),
-  model("claude-opus-5.5", "Claude Opus 5.5", 4, 20, 1_000_000),
-  model("claude-sonnet-5.5", "Claude Sonnet 5.5", 2, 10, 1_000_000),
+  model("claude-haiku-5.5", "Claude Haiku 5.5", 0.1, 0.5, 1_000_000),
+  model("claude-opus-5.6", "Claude Opus 5.6", 4, 20, 1_000_000),
+  model("claude-sonnet-5.6", "Claude Sonnet 5.6", 2, 10, 1_000_000),
+  model("gemini-4-neon", "Gemini 4 Neon", 3, 15, 1_000_000),
   model("gpt-4.1", "GPT-4.1", 0, 0, 128_000),
-  model("gpt-5.3-codex", "GPT-5.3 Codex", 1.75, 14, 400_000),
-  model("gpt-6-luna", "GPT-6 Luna", 0.1, 0.5, 400_000),
-  model("gpt-6.1-terra", "GPT-6.1 Terra", 1, 5, 400_000),
-  model("gpt-6.2-astra", "GPT-6.2 Astra", 8, 40, 1_050_000),
+  model("gpt-5.3-codex", "GPT-5.3-Codex", 1.75, 14, 400_000),
+  model("gpt-6-luna", "GPT-6 Luna", 0.1, 0.5, 1_000_000),
+  model("gpt-6.3-astra", "GPT-6.3 Astra", 8, 40, 1_050_000),
   model("grok-4.7", "Grok 4.7", 2, 6, 500_000),
+  model("mai-code-2.1", "MAI Code 2.1 (Early Access)", 1, 5, 1_050_000),
 ]
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url))

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="512" viewBox="0 0 920 512" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" role="img">
+  <title>The copilot-relay status icon and its window, on macOS and on Windows (example numbers)</title>
+  <defs>
+    <linearGradient id="day" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8fc3c9"/><stop offset="1" stop-color="#f0dfae"/></linearGradient>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f4a54"/><stop offset="1" stop-color="#4a3f2a"/></linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="9" stdDeviation="11" flood-color="#00181c" flood-opacity="0.3"/></filter>
+    <clipPath id="mac"><rect x="24" y="24" width="424" height="424" rx="14"/></clipPath>
+    <clipPath id="windows"><rect x="472" y="24" width="424" height="424" rx="14"/></clipPath>
+  </defs>
+  <g clip-path="url(#mac)">
+    <rect x="24" y="24" width="424" height="424" fill="url(#day)"/>
+    <rect x="24" y="24" width="424" height="30" fill="#f3f8f8"/>
+    <text x="42" y="44" fill="#14242a" font-size="13" font-weight="600" text-anchor="start">Terminal</text><text x="112" y="44" fill="#14242a" font-size="13" font-weight="400" text-anchor="start">Shell</text><text x="158" y="44" fill="#14242a" font-size="13" font-weight="400" text-anchor="start">Edit</text>
+    <rect x="258" y="27" width="32" height="24" rx="5" fill="#dbe7e8"/><svg x="265" y="30" width="18" height="18" viewBox="0 0 128 128"><rect width="128" height="128" rx="29" fill="#007A87"/><path d="M37 98V46a14 14 0 0 1 14-14H70a20 20 0 0 1 0 40H58L73 88" fill="none" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/><circle cx="91" cy="98" r="11" fill="#FFD23F"/></svg>
+    <g fill="none" stroke="#14242a" stroke-width="1.7"><path d="M304 37a10 10 0 0 1 14 0M306.8 40a6 6 0 0 1 8.400 0"/><circle cx="311" cy="43.2" r="1" fill="#14242a" stroke="none"/></g><text x="432" y="44" fill="#14242a" font-size="13" font-weight="400" text-anchor="end">Sat 2 Jan 15:42</text>
+    <rect x="72" y="62" width="360" height="352" rx="12" fill="#fcfefe" stroke="#d3dfe0" filter="url(#shadow)"/>
+    <circle cx="93" cy="84" r="4.5" fill="#1c8a4c"/>
+    <text x="106" y="89" fill="#14242a" font-size="14" font-weight="600" text-anchor="start">Running</text>
+    <text x="416" y="89" fill="#5a6c71" font-size="12" font-weight="400" text-anchor="end">84 requests · <tspan fill="#c8321f" font-weight="600">1 failed</tspan></text>
+    <text x="88" y="118" fill="#5a6c71" font-size="11" font-weight="400" text-anchor="start">Model</text>
+    <text x="258" y="118" fill="#5a6c71" font-size="11" font-weight="400" text-anchor="start">Requests</text>
+    <text x="416" y="118" fill="#5a6c71" font-size="11" font-weight="400" text-anchor="end">Cache</text>
+    <path d="M88 128h328" stroke="#e2eaeb"/>
+    <text x="88" y="151" fill="#14242a" font-size="13" font-weight="600" text-anchor="start">Claude Opus 5.6</text>
+    <text x="88" y="169" fill="#5a6c71" font-size="12" font-weight="400" text-anchor="start">58 requests · <tspan fill="#c8321f" font-weight="600">1 failed</tspan></text>
+    <polygon points="258,166 258.0,157.0 266.7,154.0 275.5,151.0 284.2,151.0 292.9,148.0 301.6,145.0 310.4,151.0 319.1,154.0 327.8,148.0 336.5,148.0 345.3,154.0 354.0,157.0 354,166" fill="#d8ecee"/><polyline points="258.0,157.0 266.7,154.0 275.5,151.0 284.2,151.0 292.9,148.0 301.6,145.0 310.4,151.0 319.1,154.0 327.8,148.0 336.5,148.0 345.3,154.0 354.0,157.0" fill="none" stroke="#007a87" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><circle cx="301.6" cy="145.0" r="3.4" fill="#c8321f" stroke="#fcfefe" stroke-width="1.2"/>
+    <text x="416" y="161" fill="#007a87" font-size="16" font-weight="600" text-anchor="end">95%</text>
+    <path d="M88 182h328" stroke="#e2eaeb"/>
+    <text x="88" y="205" fill="#14242a" font-size="13" font-weight="600" text-anchor="start">GPT-6.3 Astra</text>
+    <text x="88" y="223" fill="#5a6c71" font-size="12" font-weight="400" text-anchor="start">22 requests</text>
+    <polygon points="258,220 258.0,214.8 266.7,214.8 275.5,209.5 284.2,209.5 292.9,209.5 301.6,204.3 310.4,209.5 319.1,214.8 327.8,209.5 336.5,204.3 345.3,209.5 354.0,214.8 354,220" fill="#d8ecee"/><polyline points="258.0,214.8 266.7,214.8 275.5,209.5 284.2,209.5 292.9,209.5 301.6,204.3 310.4,209.5 319.1,214.8 327.8,209.5 336.5,204.3 345.3,209.5 354.0,214.8" fill="none" stroke="#007a87" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="416" y="215" fill="#007a87" font-size="16" font-weight="600" text-anchor="end">92%</text>
+    <path d="M88 236h328" stroke="#e2eaeb"/>
+    <text x="88" y="259" fill="#14242a" font-size="13" font-weight="600" text-anchor="start">Gemini 4 Neon</text>
+    <text x="88" y="277" fill="#5a6c71" font-size="12" font-weight="400" text-anchor="start">4 requests</text>
+    <polygon points="258,274 258.0,274.0 266.7,268.8 275.5,274.0 284.2,274.0 292.9,268.8 301.6,274.0 310.4,268.8 319.1,274.0 327.8,274.0 336.5,268.8 345.3,274.0 354.0,274.0 354,274" fill="#d8ecee"/><polyline points="258.0,274.0 266.7,268.8 275.5,274.0 284.2,274.0 292.9,268.8 301.6,274.0 310.4,268.8 319.1,274.0 327.8,274.0 336.5,268.8 345.3,274.0 354.0,274.0" fill="none" stroke="#007a87" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="416" y="269" fill="#007a87" font-size="16" font-weight="600" text-anchor="end">81%</text>
+    <path d="M72 290h360" stroke="#e2eaeb"/>
+    <path d="M89 304l4 4l-4 4" fill="none" stroke="#5a6c71" stroke-width="1.5"/>
+    <text x="102" y="312" fill="#5a6c71" font-size="12" font-weight="400" text-anchor="start">1 model had no requests</text>
+    <path d="M72 326h360" stroke="#e2eaeb"/>
+    <text x="88" y="348" fill="#5a6c71" font-size="12" font-weight="400" text-anchor="start">Copilot quota left</text>
+    <text x="416" y="348" fill="#14242a" font-size="12" font-weight="600" text-anchor="end">820,000 (82%)</text>
+    <rect x="88" y="358" width="328" height="4" rx="2" fill="#dbe6e7"/>
+    <rect x="88" y="358" width="268.96" height="4" rx="2" fill="#5a6c71"/>
+    <path d="M72 376h360" stroke="#e2eaeb"/>
+    <text x="88" y="400" fill="#14242a" font-size="12" font-weight="500" text-anchor="start">Restart</text>
+    <text x="146" y="400" fill="#14242a" font-size="12" font-weight="500" text-anchor="start">Stop</text>
+    <text x="188" y="400" fill="#14242a" font-size="12" font-weight="500" text-anchor="start">Logs</text>
+    <text x="402" y="400" fill="#14242a" font-size="12" font-weight="500" text-anchor="end">Last hour</text>
+    <path d="M408 398l4-4l4 4" fill="none" stroke="#14242a" stroke-width="1.5"/>
+  </g>
+  <g clip-path="url(#windows)">
+    <rect x="472" y="24" width="424" height="424" fill="url(#night)"/>
+    <rect x="472" y="402" width="424" height="46" fill="#182528"/>
+    <rect x="736" y="409" width="34" height="32" rx="5" fill="#2c3c3f"/><svg x="743" y="415" width="20" height="20" viewBox="0 0 128 128"><rect width="128" height="128" rx="29" fill="#C8321F"/><path d="M37 98V46a14 14 0 0 1 14-14H70a20 20 0 0 1 0 40H58L73 88" fill="none" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/><circle cx="91" cy="98" r="11" fill="#FFD23F"/></svg>
+    <g fill="none" stroke="#ecf3f3" stroke-width="1.7"><path d="M784 423a10 10 0 0 1 14 0M786.8 426a6 6 0 0 1 8.400 0"/><circle cx="791" cy="429.2" r="1" fill="#ecf3f3" stroke="none"/></g><text x="880" y="422" fill="#ecf3f3" font-size="11" font-weight="400" text-anchor="end">15:42</text><text x="880" y="437" fill="#ecf3f3" font-size="11" font-weight="400" text-anchor="end">02/01/2027</text>
+    <rect x="520" y="92" width="360" height="298" rx="12" fill="#1d2a2d" stroke="#3a4c50" filter="url(#shadow)"/>
+    <rect x="536.5" y="109.5" width="9" height="9" rx="1" fill="#ff7a66" transform="rotate(45 541 114)"/>
+    <text x="554" y="119" fill="#ecf3f3" font-size="14" font-weight="600" text-anchor="start">Too many failures</text>
+    <text x="864" y="119" fill="#a0b2b5" font-size="12" font-weight="400" text-anchor="end">98 requests · <tspan fill="#ff7a66" font-weight="600">19 failed</tspan></text>
+    <text x="536" y="148" fill="#a0b2b5" font-size="11" font-weight="400" text-anchor="start">Model</text>
+    <text x="706" y="148" fill="#a0b2b5" font-size="11" font-weight="400" text-anchor="start">Requests</text>
+    <text x="864" y="148" fill="#a0b2b5" font-size="11" font-weight="400" text-anchor="end">Cache</text>
+    <path d="M536 158h328" stroke="#324347"/>
+    <text x="536" y="181" fill="#ecf3f3" font-size="13" font-weight="600" text-anchor="start">Claude Opus 5.6</text>
+    <text x="536" y="199" fill="#a0b2b5" font-size="12" font-weight="400" text-anchor="start">71 requests · <tspan fill="#ff7a66" font-weight="600">14 failed</tspan></text>
+    <polygon points="706,196 706.0,192.1 714.7,190.8 723.5,189.4 732.2,189.4 740.9,188.1 749.6,186.8 758.4,189.4 767.1,190.8 775.8,188.1 784.5,188.1 793.3,190.8 802.0,175.0 802,196" fill="#20464b"/><polyline points="706.0,192.1 714.7,190.8 723.5,189.4 732.2,189.4 740.9,188.1 749.6,186.8 758.4,189.4 767.1,190.8 775.8,188.1 784.5,188.1 793.3,190.8 802.0,175.0" fill="none" stroke="#4cc0cb" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><circle cx="749.6" cy="186.8" r="3.4" fill="#ff7a66" stroke="#1d2a2d" stroke-width="1.2"/><circle cx="802.0" cy="175.0" r="3.4" fill="#ff7a66" stroke="#1d2a2d" stroke-width="1.2"/>
+    <text x="864" y="191" fill="#4cc0cb" font-size="16" font-weight="600" text-anchor="end">95%</text>
+    <path d="M536 212h328" stroke="#324347"/>
+    <text x="536" y="235" fill="#ecf3f3" font-size="13" font-weight="600" text-anchor="start">GPT-6.3 Astra</text>
+    <text x="536" y="253" fill="#a0b2b5" font-size="12" font-weight="400" text-anchor="start">27 requests · <tspan fill="#ff7a66" font-weight="600">5 failed</tspan></text>
+    <polygon points="706,250 706.0,246.5 714.7,246.5 723.5,243.0 732.2,243.0 740.9,243.0 749.6,239.5 758.4,243.0 767.1,246.5 775.8,243.0 784.5,239.5 793.3,243.0 802.0,229.0 802,250" fill="#20464b"/><polyline points="706.0,246.5 714.7,246.5 723.5,243.0 732.2,243.0 740.9,243.0 749.6,239.5 758.4,243.0 767.1,246.5 775.8,243.0 784.5,239.5 793.3,243.0 802.0,229.0" fill="none" stroke="#4cc0cb" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><circle cx="802.0" cy="229.0" r="3.4" fill="#ff7a66" stroke="#1d2a2d" stroke-width="1.2"/>
+    <text x="864" y="245" fill="#4cc0cb" font-size="16" font-weight="600" text-anchor="end">92%</text>
+    <path d="M520 266h360" stroke="#324347"/>
+    <path d="M537 280l4 4l-4 4" fill="none" stroke="#a0b2b5" stroke-width="1.5"/>
+    <text x="550" y="288" fill="#a0b2b5" font-size="12" font-weight="400" text-anchor="start">1 model had no requests</text>
+    <path d="M520 302h360" stroke="#324347"/>
+    <text x="536" y="324" fill="#a0b2b5" font-size="12" font-weight="400" text-anchor="start">Copilot quota left</text>
+    <text x="864" y="324" fill="#ecf3f3" font-size="12" font-weight="600" text-anchor="end">820,000 (82%)</text>
+    <rect x="536" y="334" width="328" height="4" rx="2" fill="#3a4c50"/>
+    <rect x="536" y="334" width="268.96" height="4" rx="2" fill="#a0b2b5"/>
+    <path d="M520 352h360" stroke="#324347"/>
+    <text x="536" y="376" fill="#ecf3f3" font-size="12" font-weight="500" text-anchor="start">Restart</text>
+    <text x="594" y="376" fill="#ecf3f3" font-size="12" font-weight="500" text-anchor="start">Stop</text>
+    <text x="636" y="376" fill="#ecf3f3" font-size="12" font-weight="500" text-anchor="start">Logs</text>
+    <text x="850" y="376" fill="#ecf3f3" font-size="12" font-weight="500" text-anchor="end">Last hour</text>
+    <path d="M856 374l4-4l4 4" fill="none" stroke="#ecf3f3" stroke-width="1.5"/>
+  </g>
+  <text x="236" y="484" fill="#8b949e" font-size="14" font-weight="400" text-anchor="middle">macOS menu bar: all good</text>
+  <text x="684" y="484" fill="#8b949e" font-size="14" font-weight="400" text-anchor="middle">Windows taskbar: too many requests fail</text>
+</svg>

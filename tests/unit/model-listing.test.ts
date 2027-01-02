@@ -92,56 +92,51 @@ test("the listing shows each model's cost and its selection order and default", 
   ])
 })
 
-test("NAME shows every name whole or is left out; an ID is never cut", () => {
-  const longId = "x".repeat(70)
-  const withLongId = renderModelRows([
+test("every name shows whole: beside its ID up to 120 columns, else on its own line under the row", () => {
+  const longName = "A display name far longer than the room that a line of one hundred and twenty columns leaves beside it, even with a short ID"
+  const lines = renderModelRows([
+    { id: "short", name: "Short", chat: true },
+    { id: "wordy", name: longName, chat: true, selected: 1 },
+  ], false, true)
+
+  // One long name moves below and does not take NAME from the other models.
+  assert.deepEqual(lines, [
+    "  MODEL  NAME   COST  CONTEXT  SELECTED",
+    "  short  Short     –        –",
+    "  wordy            –        –  ◀ 1 default",
+    `    ${longName}`,
+  ])
+})
+
+test("an ID that fills the line is never cut, and the names move under their rows", () => {
+  const longId = "x".repeat(110)
+  const lines = renderModelRows([
     { id: longId, name: "Long", chat: true },
     { id: "short", name: "Short", chat: true },
   ], false, true)
 
-  // A 70-column ID leaves no room for NAME, so the column is left out rather than cut.
-  assert.ok(withLongId[0].startsWith("  MODEL "))
-  assert.ok(!withLongId[0].includes("NAME"))
-  assert.match(withLongId[1], new RegExp(`^ {2}${longId} +– +–$`))
-
-  const withLongName = renderModelRows([
-    { id: "short", name: "A display name far longer than any eighty-column line could show beside it", chat: true },
-  ], false, true)
-  assert.ok(!withLongName[0].includes("NAME"))
-  assert.ok(!withLongName.some((line) => line.includes("…")), "no name is shown cut")
+  assert.match(lines[1], new RegExp(`^ {2}${longId} +– +–$`))
+  assert.equal(lines[2], "    Long")
+  assert.match(lines[3], /^ {2}short +– +–$/)
+  assert.equal(lines[4], "    Short")
+  assert.ok(!lines[0].includes("NAME"), "no name is in the column, so it has no header")
 })
 
-test("NAME is left out when Opus names would lose what tells them apart", () => {
-  const lines = renderModelRows([
-    { id: "claude-opus-5.5", name: "Claude Opus 5.5", chat: true, contextWindow: 200_000, price: { input: 5, output: 25 }, selected: 2 },
-    { id: "claude-opus-5.5-1m", name: "Claude Opus 5.5 (1M)", chat: true, contextWindow: 1_000_000, price: { input: 10, output: 37.5 }, unusable: "Protocol policy conflict" },
-    { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", chat: true, contextWindow: 400_000, price: { input: 1.25, output: 10 }, selected: 1 },
-  ], false, true)
-
-  for (const line of lines) {
-    assert.ok(displayWidth(line) <= 80, `${displayWidth(line)} columns: ${line}`)
-    assert.ok(!line.includes("…"), `cut cell: ${line}`)
-  }
-
-  assert.equal(lines[0], "  MODEL                    COST  CONTEXT  NOTE")
-  assert.equal(lines[2], "  claude-opus-5.5-1m  $10/$37.5  1M [1m]  ! protocol policy conflict")
-})
-
-test("selection positions and marks share the last column, so a listing with both fits 80 columns", () => {
+test("a listing with the longest real names, costs, positions and marks fits 120 columns", () => {
   const lines = renderModelRows([
     { id: "claude-opus-5.5", name: "Claude Opus 5.5", chat: true, contextWindow: 1_000_000, price: { input: 4, output: 20 }, selected: 2 },
-    { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", chat: true, contextWindow: 1_050_000, price: { input: 8, output: 40 }, selected: 1 },
-    { id: "text-embedding-ada-002", name: "Embedding V2 Ada", chat: false, unusable: "Not a chat model" },
+    { id: "gpt-5.6-sol-fast", name: "GPT-5.6 Sol Fast (Internal only)", chat: true, contextWindow: 1_100_000, price: { input: 8, output: 40 }, selected: 1 },
+    { id: "text-embedding-3-small-inference", name: "Embedding V3 small (Inference)", chat: false, unusable: "Not a chat model" },
   ], false, true)
 
   for (const line of lines) {
-    assert.ok(displayWidth(line) <= 80, `${displayWidth(line)} columns: ${line}`)
+    assert.ok(displayWidth(line) <= 120, `${displayWidth(line)} columns: ${line}`)
   }
 
-  // Whole, the names would need 82 columns here, so NAME is left out rather than cut.
-  assert.equal(lines[0], "  MODEL                     COST    CONTEXT  NOTE")
-  assert.equal(lines[1], "  claude-opus-5.5         $4/$20    1M [1m]  ◀ 2 selected")
-  assert.equal(lines[3], "  text-embedding-ada-002       –          –  ! not a chat model")
+  assert.equal(lines[0], "  MODEL                             NAME                                COST    CONTEXT  NOTE")
+  assert.equal(lines[1], "  claude-opus-5.5                   Claude Opus 5.5                   $4/$20    1M [1m]  ◀ 2 selected")
+  assert.equal(lines[2], "  gpt-5.6-sol-fast                  GPT-5.6 Sol Fast (Internal only)  $8/$40  1.1M [1m]  ◀ 1 default")
+  assert.equal(lines[3], "  text-embedding-3-small-inference  Embedding V3 small (Inference)         –          –  ! not a chat model")
   // A configured ID that cannot be used shows its selection position and its mark.
   assert.match(renderModelRows([{ id: "ada", chat: false, unusable: "Not a chat model", selected: 1 }], false, true)[1], /◀ 1 default {2}! not a chat model$/)
 })
@@ -160,13 +155,13 @@ test("without Unicode the listing prints only ASCII, with COST right-aligned lik
   const lines = renderModelRows(mixedListing, false, false)
 
   assert.deepEqual(lines, [
-    "  MODEL                        COST  CONTEXT  NOTE",
-    "  claude-opus-5.5            $5/$25     200K  < 2 selected",
-    "  claude-opus-5.5-1m      $10/$37.5  1M [1m]  ! protocol policy conflict",
-    "  gpt-5-mini                  0.33x        -",
-    "  gpt-6.2-astra           $1.25/$10     400K",
-    "  text-embedding-ada-002          -        -  < 1 default  ! not a chat model",
-    "  bare-model                      -        -",
+    "  MODEL                   NAME                       COST  CONTEXT  NOTE",
+    "  claude-opus-5.5         Claude Opus 5.5          $5/$25     200K  < 2 selected",
+    "  claude-opus-5.5-1m      Claude Opus 5.5 (1M)  $10/$37.5  1M [1m]  ! protocol policy conflict",
+    "  gpt-5-mini              GPT-5 mini                0.33x        -",
+    "  gpt-6.2-astra           GPT-6.2 Astra         $1.25/$10     400K",
+    "  text-embedding-ada-002  Embedding V2 Ada              -        -  < 1 default  ! not a chat model",
+    "  bare-model                                            -        -",
     "",
     "! marks a model that cannot be selected.",
   ])
@@ -179,48 +174,24 @@ test("without Unicode the listing prints only ASCII, with COST right-aligned lik
 test("with Unicode the same listing marks selection positions, multipliers and missing values with symbols", () => {
   const lines = renderModelRows(mixedListing, false, true)
 
-  assert.equal(lines[1], "  claude-opus-5.5            $5/$25     200K  ◀ 2 selected")
-  assert.equal(lines[3], "  gpt-5-mini                  0.33×        –")
-  assert.equal(lines[5], "  text-embedding-ada-002          –        –  ◀ 1 default  ! not a chat model")
+  assert.equal(lines[1], "  claude-opus-5.5         Claude Opus 5.5          $5/$25     200K  ◀ 2 selected")
+  assert.equal(lines[3], "  gpt-5-mini              GPT-5 mini                0.33×        –")
+  assert.equal(lines[5], "  text-embedding-ada-002  Embedding V2 Ada              –        –  ◀ 1 default  ! not a chat model")
 })
 
-test("a note too wide for its row prints whole on its own line under the row, its ID whole", () => {
-  for (const unicode of [true, false]) {
-    const lines = renderModelRows([
-      { id: "claude-opus-5.5-1m", name: "Claude Opus 5.5 (1M)", chat: true, contextWindow: 1_000_000, price: { input: 10, output: 37.5 }, unusable: "Protocol policy conflict", selected: 2 },
-      { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", chat: true, contextWindow: 400_000, price: { input: 1.25, output: 10 }, selected: 1 },
-      { id: "text-embedding-ada-002", name: "Embedding V2 Ada", chat: false, unusable: "Not a chat model" },
-    ], false, unicode)
-    const pointer = unicode ? "◀" : "<"
-    const dash = unicode ? "–" : "-"
-
-    for (const line of lines) {
-      assert.ok(displayWidth(line) <= 80, `${displayWidth(line)} columns: ${line}`)
-    }
-
-    assert.deepEqual(lines.slice(0, 5), [
-      "  MODEL                        COST  CONTEXT  NOTE",
-      "  claude-opus-5.5-1m      $10/$37.5  1M [1m]",
-      `    ${pointer} 2 selected  ! protocol policy conflict`,
-      `  gpt-6.2-astra           $1.25/$10     400K  ${pointer} 1 default`,
-      `  text-embedding-ada-002          ${dash}        ${dash}  ! not a chat model`,
-    ])
-  }
-})
-
-test("beside a 52-column ID, a configured model keeps its whole selection position and mark, and ASCII has no ellipsis", () => {
-  const longId = `claude-opus-${"z".repeat(40)}`
+test("beside a 90-column ID, a configured model keeps its whole name, position and mark, and ASCII has no ellipsis", () => {
+  const longId = `claude-opus-${"z".repeat(78)}`
   const lines = renderModelRows([
-    { id: longId, chat: true, contextWindow: 1_000_000, price: { input: 10, output: 37.5 }, unusable: "Protocol policy conflict", selected: 2 },
+    { id: longId, name: "Claude Opus 5.5", chat: true, contextWindow: 1_000_000, price: { input: 10, output: 37.5 }, unusable: "Protocol policy conflict", selected: 2 },
     { id: "text-embedding-ada-002", chat: false, unusable: "Not a chat model" },
   ], false, false)
 
-  assert.equal(longId.length, 52)
-  assert.ok(lines.includes(`  ${longId}  $10/$37.5  1M [1m]`), lines.join("\n"))
-  assert.ok(lines.includes("    < 2 selected  ! protocol policy conflict"), lines.join("\n"))
+  assert.equal(longId.length, 90)
+  // The name comes before the note, so both read as part of the row above.
+  assert.deepEqual(lines.slice(1, 4), [`  ${longId}  $10/$37.5  1M [1m]`, "    Claude Opus 5.5", "    < 2 selected  ! protocol policy conflict"])
   assert.ok(lines.includes("    ! not a chat model"), lines.join("\n"))
   for (const line of lines) {
-    assert.ok(displayWidth(line) <= 80, `${displayWidth(line)} columns: ${line}`)
+    assert.ok(displayWidth(line) <= 120, `${displayWidth(line)} columns: ${line}`)
     assert.match(line, /^[\x20-\x7e]*$/, line)
   }
 })
@@ -282,7 +253,7 @@ test("green identifies the selected ID and its position, not a duplicate name or
 })
 
 test("selection notes beneath a long ID retain selection or warning tones", () => {
-  const models = [{ id: "z".repeat(65), selected: 2 }, { id: "y", unusable: "Policy conflict" }]
+  const models = [{ id: "z".repeat(105), selected: 2 }, { id: "y", unusable: "Policy conflict" }]
   const colored = renderModelRows(models, true, false)
   assert.deepEqual(colored.map(stripVTControlCharacters), renderModelRows(models, false, false))
   assert.ok(colored.includes("    \u001b[32m< 2 selected\u001b[0m"))

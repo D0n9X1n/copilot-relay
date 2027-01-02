@@ -300,8 +300,8 @@ test("models sanitizes terminal controls and redacts sensitive URLs in upstream 
     { id: "a-\u001b[2K\u001b[1Aexample\r\nforged-row" },
     { id: "b-named", name: "Evil\u001b[31m\r\nName" },
     { id: `http://${request.headers.host}${secretPath}/model` },
-    // A long name holding a sensitive URL: too long to show whole, so NAME is left out.
-    { id: "c-long-name", name: `${"n".repeat(60)}http://${request.headers.host}${secretPath}/model` },
+    // A long name holding a sensitive URL: it prints whole under its row, with the path redacted.
+    { id: "c-long-name", name: `${"n".repeat(110)}http://${request.headers.host}${secretPath}/model` },
   ] }))
 
   const result = await harness.run()
@@ -311,8 +311,8 @@ test("models sanitizes terminal controls and redacts sensitive URLs in upstream 
   assert.doesNotMatch(listing, /\u001b|\r/)
   assert.ok(!listing.includes(secretPath.slice(0, 6)), listing)
   assert.match(listing, /^ {2}a-exampleforged-row +– +–$/m)
-  assert.match(listing, /^ {2}b-named +– +–$/m)
-  assert.doesNotMatch(listing, /NAME|n{20}/)
+  assert.match(listing, /^ {2}b-named +EvilName +– +–$/m)
+  assert.match(listing, /^ {2}c-long-name +– +–\n {4}n{110}http:\/\/127\.0\.0\.1:\d+\[redacted\]$/m)
   assert.match(listing, /http:\/\/127\.0\.0\.1:\d+\[redacted\]/)
 })
 
@@ -351,13 +351,13 @@ test("models never prints the relay apiKey from a selected ID, a catalog ID, a d
   catalog = { data: [
     { id: relayKey },
     { id: "named-model", name: `Leaked ${relayKey} name` },
-    { id: "long-named-model", name: `${"x".repeat(60)}${relayKey}` },
+    { id: "long-named-model", name: `${"x".repeat(110)}${relayKey}` },
   ] }
   const advertised = await harness.run()
 
   assert.equal(advertised.code, 0, advertised.output)
-  // The long name leaves NAME out, so no name and no fragment of the key is printed.
-  assert.match(advertised.stdout, /^ {2}long-named-model +– +–\n {2}named-model +– +–\n {2}\[redacted\] +– +– {2}◀ 1 default$/m)
+  // Names print whole, in the column or under the row, and the key in them is redacted whole.
+  assert.match(advertised.stdout, /^ {2}long-named-model +– +–\n {4}x{110}\[redacted\]\n {2}named-model +Leaked \[redacted\] name +– +–\n {2}\[redacted\] +– +– {2}◀ 1 default$/m)
   assert.doesNotMatch(advertised.output, /relay-fixture/)
 
   // A search for the key itself.
