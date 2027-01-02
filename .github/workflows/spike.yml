@@ -1,0 +1,19 @@
+name: spike
+on: { push: { branches: [spike/status-icon] } }
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: ">=26.15.0 <27" }
+      - run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File spike/facts.ps1
+        shell: cmd
+      - run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File spike/task.ps1
+        shell: cmd
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out, path: spike/out }
